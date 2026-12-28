@@ -7,8 +7,13 @@ else:
 
 def fixed_positions(turn, state, roster, *, canonical, observed):
     """Map zero-based command positions to required one-based NP slots."""
+    return resolve_positions(turn, state, roster, canonical=canonical, observed=observed)[0]
+
+
+def resolve_positions(turn, state, roster, *, canonical, observed):
+    """Return required positions and the confirmed NP owner slot eligible for auto fill."""
     if not turn.card_sequence:
-        return dict(enumerate(turn.np_order))
+        return dict(enumerate(turn.np_order)), None
     cards = turn.card_sequence[:3]
     fixed = {index: card.servant_slot for index, card in enumerate(cards)
              if card.kind is PrimitiveKind.SELECT_NP and not card.any_servant}
@@ -19,11 +24,13 @@ def fixed_positions(turn, state, roster, *, canonical, observed):
         automatic = all(c.kind is PrimitiveKind.SELECT_CARD and c.servant_slot == 0 and c.color is None
                         for i, c in enumerate(cards) if i != index)
         expected = canonical(roster[slot - 1])
-        if automatic and cards[index].actor is None and any(
-                c.servant_slot == slot and not c.available and observed(c)
-                and (not expected or canonical(c.owner_servant_id) == expected) for c in state.np_cards):
-            return {}
-    return fixed
+        if automatic and cards[index].actor is None:
+            for card in state.np_cards:
+                if (card.servant_slot == slot and not card.available and observed(card)
+                        and (not expected or canonical(card.owner_servant_id) == expected)):
+                    # 原来的无阵容补牌仍可用，但不能据此推断需要复核的成员。
+                    return {}, slot if expected and card.available is False else None
+    return fixed, None
 
 
 def owner_observed(card, roster, *, canonical, minimum):

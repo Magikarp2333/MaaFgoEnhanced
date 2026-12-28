@@ -14,7 +14,7 @@ sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "agent/custom")]
 from battle.core.decider import RuleDecider
 from battle.core.enums import CardColor, PrimitiveKind, Scene
 from battle.core.models import (BattleAction, BattlePlan, BattleState, CardPick, CommandCard,
-                                Confidence, NpCard, PlannedCard, TurnPlan)
+                                Confidence, FormationSlot, InitialFormation, NpCard, PlannedCard, TurnPlan)
 from battle.core.policy import StrategyProfile
 from battle.data.chaldea_converter import convert_chaldea_actions_to_battle_plan
 from battle.perception import perception
@@ -113,10 +113,10 @@ class FixedOrderTests(unittest.TestCase):
         self.frame = object()
         self.faces = tuple(CommandCard(i, CardColor.BUSTER, 2, CONF) for i in range(1, 6))
 
-    def execute(self, cards, *, plan=None, faces=None, action=None):
+    def execute(self, cards, *, plan=None, faces=None, action=None, formation=None):
         ctx = NS(tasker=NS(stopping=False), run_recognition=Mock(return_value=NS(hit=False)))
         runtime = AutoBattleRuntime(ctx, Mock(), RuleDecider(plan=plan or self.plan),
-                                    StrategyProfile(), roster_servant_ids=ROSTER)
+                                    StrategyProfile(), roster_servant_ids=ROSTER, initial_formation=formation)
         hand = BattleState(Scene.COMMAND_SELECTION, Confidence(1), faces or self.faces, cards, ())
         runtime._observation_image = self.frame
         runtime._observe = Mock(side_effect=[hand, BattleState(Scene.VICTORY, Confidence(1), (), (), ())])
@@ -195,6 +195,39 @@ class FixedOrderTests(unittest.TestCase):
             self.assertEqual(self.execute((), plan=mixed)[0].reason, "planned_np_unconfirmed")
             self.assertEqual(self.execute((sealed,), plan=BattlePlan((TurnPlan(np_order=(1,)),)))[0].reason,
                              "planned_np_unconfirmed")
+
+    def test_auto_fill_reviews_only_the_confirmed_owned_np_after_face_replacement(self):
+        plan = convert_chaldea_actions_to_battle_plan([{
+            "type": "attack", "attacks": [{"isAuto": True}, ATTACK["attacks"][0]],
+        }])
+        slots = tuple(FormationSlot(i, "identified", sid, is_support=i == 2)
+                      for i, sid in enumerate(ROSTER, 1))
+        own = InitialFormation(slots, 1, "test", 1, "now", 1, calibration_id="verified")
+        support = replace(own, slots=tuple(replace(s, is_support=s.slot == 1) for s in slots))
+        sealed = replace(self.first, available=False, blocked_reason="sealed_or_cannot_act")
+        for member, card, expected in ((own, sealed, {int(ROSTER[0])}), (own, self.first, set()),
+                                       (support, sealed, set()), (None, sealed, set())):
+            with self.subTest(support=member is support, snapshot=member is not None, available=card.available):
+                result, run = self.execute((card,), plan=plan, formation=member)
+                self.assertTrue(result.ok, result.reason)
+                picks = run._execute_selection.call_args.args[0].picks
+                self.assertEqual([pick.kind for pick in picks], [FACE, NP if card.available else FACE, FACE])
+                self.assertEqual(run.formation_review_ids, expected)
+
+        bound = convert_chaldea_actions_to_battle_plan([{
+            "type": "attack", "attacks": [{"isAuto": True}, {**ATTACK["attacks"][0], "actor": RETIRE["actor"]}],
+        }])
+        with patch.object(perception, "recheck_np_owners", return_value=()):
+            for request, cards, reason in (
+                (plan, (), "planned_np_unconfirmed"),
+                (plan, (replace(sealed, owner_confidence=Confidence(.70, "composed_card")),), "planned_np_unconfirmed"),
+                (plan, (replace(sealed, owner_servant_id=ROSTER[1]),), "planned_np_identity_mismatch"),
+                (bound, (sealed,), "planned_np_unconfirmed"),
+                (self.plan, (sealed, self.second), "planned_np_unconfirmed"),
+            ):
+                result, run = self.execute(cards, plan=request, formation=own)
+                self.assertEqual(result.reason, reason)
+                self.assertFalse(run.formation_review_ids)
 
     def test_wildcard_and_tactical_override_keep_their_own_fill_policy(self):
         wildcard = TurnPlan(card_sequence=(PlannedCard(NP, 0),))

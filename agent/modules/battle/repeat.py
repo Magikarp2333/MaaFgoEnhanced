@@ -101,21 +101,36 @@ def schedule_support_refresh(node_data, override, entry):
     raise ValueError("找不到本场的助战选择入口，无法先刷新列表。请重新选择「助战方式」后重试。")
 
 
-def rotation_entry_override(node_data):
+def automatic_formation(node_data):
+    edges = (node_data("进本-编队处理") or {}).get("next") or ()
+    if len(edges) != 1:
+        return False
+    edge = edges[0]
+    return (edge.get("name") if isinstance(edge, dict) else edge) == "执行自动编队"
+
+
+def rotation_entry_override(node_data, *, review_ids=()):
     """只影响这一次重进。强制经过编队，随后回到茶壶、身份采集和确认的原路径。"""
     support = support_node(node_data)
     if not support:
         raise ValueError("无法确认本次换人应使用的助战方式。请在任务中重新选择「助战方式」后重试。")
     wait = "羁绊换人-等待助战"
-    return {
+    route = {
         "执行进本": {"next": ["羁绊换人-重进原关卡"], "timeout": 30000, "on_error": []},
         # 上次执行随右侧关卡滚动，任务开始沿用进本流程的识别区域。
         "进本-点击上一次关卡": {"recognition": {"param": {"roi": [350, 35, 830, 685]}}},
         "进本-点击任务开始": {"next": [wait], "max_hit": 3},
         "进本-编队提示-点击开始": {"next": [wait], "max_hit": 3},
         wait: {"anchor": {"羁绊换人助战": support}},
-        "进本-队伍确认": {"next": ["羁绊换人-调整编队"]},
     }
+    if review_ids:
+        # 只借用安全重进和助战锚点，保留原有限制编队、助战兜底及礼装/羁绊补齐链。
+        if not automatic_formation(node_data):
+            raise ValueError("编队方式已改变，无法复核异常成员")
+        route["执行自动编队"] = {"attach": {"formation_review_ids": sorted(review_ids)}}
+    else:
+        route["进本-队伍确认"] = {"next": ["羁绊换人-调整编队"]}
+    return route
 
 
 def finale_inventory_routes(node_data, *, raid_guard=False) -> dict:

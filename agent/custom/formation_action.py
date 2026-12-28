@@ -39,6 +39,7 @@ if _AGENT_DIR not in sys.path:
 from chaldea import fetch_share_data
 from modules import formation
 from modules.formation import FormationCalibration
+from modules.formation.copies import needs_review
 from mystic_code import extract_mystic_code_id, ensure_mystic_code
 from platform_waits import is_android, platform_timeout
 from resource_package import resolve_resource_package
@@ -496,6 +497,7 @@ class AutoFormationFromChaldea(CustomAction):
     equip_fusion_enabled = True
     farm_strict = False
     require_bond_room = False
+    _suspect_ids = ()
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         entered_at = time.monotonic()
@@ -508,6 +510,7 @@ class AutoFormationFromChaldea(CustomAction):
             node = context.get_node_data(argv.node_name) or {}
             attach = node.get("attach") or {}
             self.farm_strict = attach.get("farm_strict") is True
+            self._suspect_ids = tuple(attach.get("formation_review_ids") or ())
             # 仅试炼任务显式启用；其他任务保留原来的编队/冠位行为。
             self.trial_grand_slot_repair_enabled = (
                 attach.get("native_battle_trial_profile") in ("hellish_202611", "hellish_202612")
@@ -703,6 +706,7 @@ class AutoFormationFromChaldea(CustomAction):
         这些属性每次运行都会重新加载，入口处也调用一次，避免本次运行沿用上次的模板或控制器。"""
         for name in (
             "_tpl_scale_cache", "_equip_view_cache", "_selected_copies", "local_templates", "support_templates",
+            "_suspect_ids",
             "identity_templates", "equip_team_templates", "equip_list_templates", "equip_database",
             "support_marker", "grand_empty_marker", "edit_marker", "config_marker", "select_page_markers",
             "formation_confirm_marker", "equip_confirm_marker", "grand_equip_popup_marker",
@@ -1524,7 +1528,8 @@ class AutoFormationFromChaldea(CustomAction):
         deadline = time.monotonic() + SWAP_VERIFY_TIMEOUT_SECONDS
         latest = None
         consecutive = 0
-        while time.monotonic() < deadline:
+        # 窗口内发起的慢截图可能在截止后才首次命中。只补一帧确认，不重拖。
+        while time.monotonic() < deadline or consecutive == 1:
             if self.context.tasker.stopping:
                 return False, latest
             latest = self._detect_slots()
@@ -1618,10 +1623,10 @@ class AutoFormationFromChaldea(CustomAction):
     # ---------- 从者选择、筛选、替换 ----------
 
     def _needs_copy_review(self, expected):
-        # 在队标记及详情坐标按国服 720p 标定。冠位不从普通列表重新分配。
-        return (expected["kind"] == "LOCAL" and "copy_spec" in expected
-                and getattr(self, "_cn_copy_list", True) and (self.sx, self.sy) == (1., 1.)
-                and not expected.get("grand_svt") and not self.require_bond_room)
+        # 羁绊轮换自行检查共享羁绊。普通作业中空的 copy_spec 不代表指定个体。
+        return (not self.require_bond_room
+                and needs_review(expected, strict=self.farm_strict, suspect_ids=self._suspect_ids)
+                and getattr(self, "_cn_copy_list", True) and (self.sx, self.sy) == (1., 1.))
 
     def _replace_local_servants(self, *, indices=None):
         current = None
@@ -1646,11 +1651,13 @@ class AutoFormationFromChaldea(CustomAction):
                 return self._fail(f"servant_not_found: servant_list 中没有 {expected['svt_id']}")
             servant = {**servant, "copy_slot": index, "copy_spec": expected.get("copy_spec"),
                        "copy_np": expected.get("copy_np"), "copy_skills": expected.get("copy_skills", ()),
+                       "require_copy_check": self._needs_copy_review(expected),
                        "already_deployed": already}
             getattr(self, "_selected_copies", {}).pop(index, None)
             for select_attempt in range(MAX_SERVANT_SELECT_ATTEMPTS):
                 mfaalog.info(
-                    f"[自动编队] 替换槽位{index + 1}为 {servant['name']}({servant['id']})，"
+                    f"[自动编队] {'复核在队个体' if already else '替换从者'} 槽位{index + 1} "
+                    f"{servant['name']}({servant['id']})，"
                     f"第{select_attempt + 1}/{MAX_SERVANT_SELECT_ATTEMPTS}次选择"
                 )
                 if not self._enter_servant_select(index):

@@ -32,6 +32,16 @@ class NoAvailableCopy(ValueError):
     """The servant's shared bond is capped, regardless of which copy is selected."""
 
 
+def needs_review(target, *, strict=False, suspect_ids=()):
+    """已确认身份的在队成员，只有作业约束或本任务的异常证据才需要查列表。"""
+    if target["kind"] != "LOCAL" or target.get("grand_svt"):
+        return False
+    return (strict or target.get("svt_id") in suspect_ids
+            or any(v is not None for v in (target.get("copy_spec") or ()))
+            or target.get("copy_np") is not None
+            or any(target.get("copy_skills") or ()))
+
+
 def validate_spec(spec):
     level, stage, face = spec
     if level is not None and (type(level) is not int or not 1 <= level <= 120):

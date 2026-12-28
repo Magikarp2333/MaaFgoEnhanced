@@ -99,6 +99,22 @@ class BondEditorTests(unittest.TestCase):
                     if bonus['equipId'] in (10, 20):
                         self.assertIs(bonus['limitBreak'], True)
 
+    def test_bond_fill_does_not_invent_training_requirements(self):
+        from agent.modules.formation.copies import needs_review
+        from agent.modules.formation.planner import build_expected
+
+        data = self.data()
+        data['team']['onFieldSvts'][0]['skillLvs'] = [10, 10, 10]
+        result = self.planner().optimize(data, {})['data']
+        targets = build_expected(result, lambda sid: {'id': sid})
+        self.assertEqual(targets[0]['copy_skills'], (10, 10, 10))
+        self.assertTrue(needs_review(targets[0]))
+        filled = [target for target in targets[1:] if target['kind'] == 'LOCAL']
+        self.assertEqual(len(filled), 4)
+        for target in filled:
+            self.assertFalse(needs_review(target), target)
+            self.assertTrue(needs_review(target, suspect_ids={target['svt_id']}))
+
     def test_breakdown_rounds_position_before_combining_matching_percentages(self):
         data = self.data()
         data['team']['onFieldSvts'][0]['equip1'] = {'id':20, 'limitBreak':True}

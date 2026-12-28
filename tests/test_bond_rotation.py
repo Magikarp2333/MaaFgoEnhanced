@@ -309,6 +309,67 @@ class RotationTests(unittest.TestCase):
             self.assertFalse(repeat_action.AutoBattleRepeatAction().run(self.ctx, arg).success)
         self.ctx.run_task.assert_not_called()
 
+    def test_anomaly_reentry_preserves_support_and_ordinary_confirmation_only_once(self):
+        from battle.core.models import FormationSlot
+        self.nodes["资源包配置"] = {"attach": {"resource_package": "cn"}}
+        self.nodes["进本-编队处理"] = {"next": [{"name": "执行自动编队"}]}
+        self.nodes[repeat_action._NODE_REPEAT] = {"attach": {"bond_rotation_mode": "off"}}
+        arg = NS(node_name=repeat_action._NODE_REPEAT, custom_action_param={
+            "battle_count": 3, "chaldea_import_source": "test.json"})
+        slots = tuple(FormationSlot(i, "identified", str(100000+i), is_support=i == 2)
+                      for i in range(1, 7))
+        calls = []
+
+        def run(entry, pipeline_override):
+            token = self.nodes[SESSION_NODE]["attach"]["session_id"]
+            calls.append(pipeline_override)
+            battle = len(calls)
+            if battle <= 2:
+                revision = sessions.begin_update(self.root, token)
+                snapshot = sessions.publish_verified(self.root, token, revision, slots)
+                self.assertTrue(pipeline_override["原生自动战斗入口"]["attach"]["formation_review_enabled"])
+                runtime = battle_action.AutoBattleRuntime.__new__(battle_action.AutoBattleRuntime)
+                runtime.initial_formation = snapshot
+                runtime._has_active_plan = lambda: True
+                runtime._member_order = [3, 1, 2, 0, 4, 5]
+                runtime.roster_servant_ids = ("100004", "100002", "999999", None, None, None)
+                runtime.formation_review_ids = set()
+                for slot in (1, 2, 3):
+                    runtime._flag_formation_actor(slot)
+                self.assertEqual(runtime.formation_review_ids, {100004})
+                ids = sessions.request_review(self.root, token, battle, runtime.formation_review_ids | {100002})
+                self.assertEqual(ids, {100004} if battle == 1 else set())
+                pending = guard.NativeBondRotationPending().analyze(self.ctx, NS())
+                self.assertEqual(pending is not None, battle == 1)
+            return NS(status=NS(succeeded=True, failed=False))
+
+        self.ctx.run_task.side_effect = run
+        with patch.object(repeat_action, "_configure_rotation", return_value=False):
+            self.assertTrue(repeat_action.AutoBattleRepeatAction().run(self.ctx, arg).success)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[1]["执行进本"]["next"], ["羁绊换人-重进原关卡"])
+        self.assertEqual(calls[1]["执行自动编队"]["attach"]["formation_review_ids"], [100004])
+        self.assertNotIn("进本-队伍确认", calls[1])
+        self.assertEqual(calls[1]["羁绊换人-等待助战"]["anchor"]["羁绊换人助战"], "Chaldea助战action")
+        self.assertNotIn("执行自动编队", calls[2])
+        self.assertNotIn("羁绊换人-退出连续出击", calls[2])
+        self.assertNotIn("formation_review_enabled", calls[2]["原生自动战斗入口"].get("attach", {}))
+
+    def test_copy_review_never_overrides_manual_or_uncalibrated_tasks(self):
+        arg = NS(node_name=repeat_action._NODE_REPEAT, custom_action_param={
+            "battle_count": 2, "chaldea_import_source": "test.json"})
+        self.ctx.run_task.return_value = NS(status=NS(succeeded=True, failed=False))
+        for entry, region in (("执行手动编队检查", "cn"), ("执行自动编队", "base")):
+            self.nodes["资源包配置"] = {"attach": {"resource_package": region}}
+            self.nodes["进本-编队处理"] = {"next": [entry]}
+            self.ctx.run_task.reset_mock()
+            with patch.object(repeat_action, "_configure_rotation", return_value=False):
+                self.assertTrue(repeat_action.AutoBattleRepeatAction().run(self.ctx, arg).success)
+            for call in self.ctx.run_task.call_args_list:
+                route = call.kwargs["pipeline_override"]
+                self.assertNotIn("羁绊换人-退出连续出击", route)
+                self.assertNotIn("formation_review_enabled", route["原生自动战斗入口"].get("attach", {}))
+
     def test_opt_in_rechecks_every_party_in_one_repeat_session(self):
         self.nodes[repeat_action._NODE_REPEAT] = {"attach": {"verify_party_each_battle": True}}
         self.ctx.run_task.return_value = NS(status=NS(succeeded=True, failed=False))

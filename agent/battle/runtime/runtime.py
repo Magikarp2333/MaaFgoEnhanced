@@ -217,6 +217,7 @@ class AutoBattleRuntime:
         self.candidate_servant_ids = self.roster_servant_ids
         self._initial_servant_ids = self.roster_servant_ids
         self._member_order = list(range(6))
+        self.formation_review_ids: set[int] = set()
         self._retired_instances = set()
         self._identities = BattleIdentities(self._initial_servant_ids)
         self._command_deck = CommandDeck()
@@ -269,17 +270,20 @@ class AutoBattleRuntime:
 
     def _fixed_np_positions(self, state: BattleState | None = None) -> dict[int, int]:
         """出卡位置（0 起）到必需宝具槽位（1 起）。动态选牌和任意从者不固定槽位。"""
+        return self._resolve_np_positions(state)[0]
+
+    def _resolve_np_positions(self, state: BattleState | None) -> tuple[dict[int, int], int | None]:
         # 开局预览还未施放充能技能。阶段策略会在观察后才确定计划行。
         if not features_for(self.decider).turn_plan or getattr(self, "_opening_hand_pending", False):
-            return {}
+            return {}, None
         tactical = getattr(self, "_tactical", None)
         if tactical and (tactical.directive.get("cards") or tactical.directive.get("mode") == "grand"):
-            return {}
+            return {}, None
         turn = self._active_turn()
         if turn is None:
-            return {}
-        return np_rules.fixed_positions(turn, state, self.roster_servant_ids,
-                                        canonical=canonical_servant_id, observed=self._np_observed)
+            return {}, None
+        return np_rules.resolve_positions(turn, state, self.roster_servant_ids,
+                                          canonical=canonical_servant_id, observed=self._np_observed)
 
     def _np_observed(self, card) -> bool:
         return np_rules.owner_observed(card, self.roster_servant_ids,
@@ -319,6 +323,20 @@ class AutoBattleRuntime:
     def _uses_fixed_skill_plan(self) -> bool:
         return (not self._use_positional_skills and not self._reads_cooldowns_after_observation
                 and not self._should_read_skill_cooldowns())
+
+    def _flag_formation_actor(self, slot):
+        """按战斗中的换人序列找回原自有位置。未知身份、助战和同名助战不能互相代替。"""
+        initial = getattr(self, "initial_formation", None)
+        if not initial or not is_slot(slot, 1, 3) or not self._has_active_plan():
+            return
+        index = self._member_order[slot - 1]
+        if not is_slot(index + 1, 1, len(initial.slots)):
+            return
+        member = initial.slots[index]
+        sid = member.servant_id
+        if (member.status == "identified" and member.is_support is False and sid
+                and str(sid).isdecimal() and str(sid) == str(self.roster_servant_ids[slot - 1])):
+            self.formation_review_ids.add(int(sid))
 
     def _tracks_planned_frontline(self) -> bool:
         return ((self._verified_frontline or self._can_reuse_continuous_frontline())
@@ -759,8 +777,9 @@ class AutoBattleRuntime:
                                        if card.available and card.servant_slot not in glare_slots
                                        and card.confidence.passes(MIN_NP_CONFIDENCE)),
                     )
-                required_positions = (self._fixed_np_positions(selection_state)
-                                      if not waiting_action and not self.farm_strict else {})
+                required_positions, fill_np_slot = (
+                    self._resolve_np_positions(selection_state) if not waiting_action and not self.farm_strict
+                    else ({}, None))
                 if required_positions:
                     failure = self._fixed_np_failure(selection_state, required_positions.values())
                     if failure:
@@ -796,6 +815,10 @@ class AutoBattleRuntime:
                         f"invalid_card_action:{verdict.reason}", turns
                     )
                 if not verdict.ok and verdict.reason == "np_not_present":
+                    available = {c.servant_slot for c in state.np_cards if c.available}
+                    for pick in action.picks:
+                        if pick.kind is PrimitiveKind.SELECT_NP and pick.slot not in available:
+                            self._flag_formation_actor(pick.slot)
                     action = self._replace_unavailable_np_picks(action, state)
                     verdict = validate_card_action(action, state, self.profile)
                     mfaalog.info(
@@ -841,6 +864,10 @@ class AutoBattleRuntime:
                 if self._post_attack_returned_to_map:
                     # 剧情后或主线超时补查发现地图/列表，交回调度复核，不直接判胜。
                     return BattleResult(True, "story_returned_to_map", turns + 1)
+                # 普卡补位发生在动作校验前。只在本手实际打完后复核，重选时沿用新一帧的证据。
+                if (fill_np_slot is not None and len(action.picks) == 3
+                        and all(p.kind is PrimitiveKind.SELECT_CARD for p in action.picks)):
+                    self._flag_formation_actor(fill_np_slot)
                 self._command_deck.settle(
                     self._selection_cards, self.roster_servant_ids[:3], self._member_order, turns,
                 )
@@ -1548,6 +1575,8 @@ class AutoBattleRuntime:
             return state
 
         expected = {sk.servant_slot: canonical_servant_id(roster[sk.servant_slot - 1]) for sk in missing}
+        for slot in expected:
+            self._flag_formation_actor(slot)
         for _ in range(_FRONTLINE_RECOVERY_LIMIT):
             if self.ctx.tasker.stopping:
                 return None
@@ -1927,6 +1956,7 @@ class AutoBattleRuntime:
                     default_target=sk.servant_slot,
                     skill=sk,
                 ):
+                    self._flag_formation_actor(sk.servant_slot)
                     return False
                 continue
 
@@ -2069,8 +2099,12 @@ class AutoBattleRuntime:
 
     def _check_card_actor_bindings(self):
         turn = self._active_turn()
-        return turn is None or all(self._actor_matches(card.actor, card.servant_slot)
-                                   for card in turn.card_sequence if card.actor is not None)
+        if turn is not None:
+            for card in turn.card_sequence:
+                if card.actor is not None and not self._actor_matches(card.actor, card.servant_slot):
+                    self._flag_formation_actor(card.servant_slot)
+                    return False
+        return True
 
     def _execute_retirement(self, step):
         """Confirm a natural replacement without sending any game action."""

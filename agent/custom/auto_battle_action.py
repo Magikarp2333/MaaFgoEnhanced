@@ -378,6 +378,12 @@ class AutoBattleAction(CustomAction):
 
         # 已确认胜利后立即交接结算，避免Pipeline默认延迟错过短暂羁绊页。
         if result.ok and result.reason == "victory":
+            if (battle_attach.get("formation_review_enabled") is True
+                    and not (strict or formation_reset or support_fallback or rotation)
+                    and token and not context.tasker.stopping and runtime.formation_review_ids):
+                pending = sessions.request_review(root, token, formation_battle, runtime.formation_review_ids)
+                if pending:
+                    mfaalog.info(f"[自动编队] 战斗中出现异常，下场复核自有从者 {sorted(pending)}")
             if victory_signal is not None and not context.tasker.stopping:
                 victory_signal.set()
             inspect_victory_settlement(context, result, controller)

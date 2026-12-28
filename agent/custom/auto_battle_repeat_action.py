@@ -44,6 +44,7 @@ from maa.custom_recognition import CustomRecognition
 
 import mfaalog
 import finale_inventory
+from resource_package import resolve_resource_package
 from battle.runtime.formation_session import session_override, sessions
 from battle.runtime import run_policy
 from battle.runtime.progress import publish
@@ -227,6 +228,10 @@ class AutoBattleRepeatAction(CustomAction):
                     "on_error": [], "post_delay": 0, "timeout": 1}
             for name, values in raid_loot_guard.overrides().items():
                 battle_override.setdefault(name, {}).update(values)
+        review_enabled = (same_quest and battle_count > 1 and not (check_party or raid_guard or check_inventory)
+                          and bool(inner_param.get("chaldea_import_source")) and not inner_param.get("farm_strict")
+                          and bond_stops.rotation(root) is None and repeat.automatic_formation(context.get_node_data)
+                          and resolve_resource_package(context, caller="战后个体复核") == "cn")
         started = time.monotonic()
         success_count = 0
         last_refresh_at = 0
@@ -301,6 +306,14 @@ class AutoBattleRepeatAction(CustomAction):
             try:
                 rotation = bond_stops.rotation(root)
                 support_entry = _NODE_CONTINUOUS_ENTRY
+                review_ids = sessions.copy_review(root, token, consume=True) if review_enabled else ()
+                if review_enabled and not is_last:
+                    node = "原生自动战斗入口"
+                    original = round_override[node]
+                    round_override[node] = {**original, "attach": {
+                        **original.get("attach", {}), "formation_review_enabled": True,
+                    }}
+                    round_override["羁绊换人-退出连续出击"] = {"enabled": True}
                 if rotation is not None and not is_last:
                     round_override.update(_rotation_settlement_override())
                 if rotation is not None and rotation.pending:
@@ -308,6 +321,10 @@ class AutoBattleRepeatAction(CustomAction):
                     round_override.update(_rotation_entry_override(context))
                     if resumed:
                         round_override["执行进本"]["next"] = [support_entry]
+                elif review_ids:
+                    support_entry = "羁绊换人-等待助战"
+                    round_override.update(_rotation_entry_override(context, review_ids=review_ids))
+                    mfaalog.info(f"[自动编队] 第{current}场重进原关卡，按需复核 {sorted(review_ids)}")
                 elif entry in (_NODE_NEXT_BATTLE, _NODE_LAST_BATTLE):
                     if resumed:
                         # 从主界面返回后已在助战页，选好助战还要经过编队确认。
@@ -542,8 +559,8 @@ def _schedule_support_refresh(context, override, entry):
     context.clear_hit_count(_REFRESH_BEFORE_SUPPORT)
 
 
-def _rotation_entry_override(context):
-    override = repeat.rotation_entry_override(context.get_node_data)
+def _rotation_entry_override(context, *, review_ids=()):
+    override = repeat.rotation_entry_override(context.get_node_data, review_ids=review_ids)
     # 仅重置两个开始按钮的点击预算。苹果次数由原任务累计。
     _reset_hit_counts(context, ["进本-点击任务开始", "进本-编队提示-点击开始"])
     return override

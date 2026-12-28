@@ -57,6 +57,8 @@ class _Session:
     capture_seed: tuple[FormationSlot, ...] = ()
     continuation: InitialFormation | None = None
     continuation_battle: int = 0
+    review_ids: frozenset[int] = frozenset()
+    reviewed_ids: set[int] = field(default_factory=set)
     # 茶壶开关由游戏跨场继承，不随编队快照的更新/失效清除。
     # 只有实际确认目标开关后才写入；无茶壶栏不能写入。
     teapot_state: bool | None = None
@@ -127,6 +129,27 @@ class FormationSessions:
                 return False
             session.teapot_state = desired
             return True
+
+    def request_review(self, task_id, token, battle, ids):
+        """只在同任务的下一场复核，每名自有从者至多触发一次额外重进。"""
+        with self._lock:
+            session = self._get(task_id, token)
+            if (not session.repeat or session.battle != battle or session.restricted
+                    or session.support_fallback or not session.snapshot or session.error):
+                return frozenset()
+            own = {int(s.servant_id) for s in session.snapshot.slots
+                   if s.status == "identified" and s.is_support is False and str(s.servant_id).isdecimal()}
+            session.review_ids |= frozenset(own.intersection(ids) - session.reviewed_ids)
+            return session.review_ids
+
+    def copy_review(self, task_id, token, *, consume=False):
+        with self._lock:
+            session = self._get(task_id, token)
+            ids = session.review_ids
+            if consume:
+                session.reviewed_ids.update(ids)
+                session.review_ids = frozenset()
+            return ids
 
     def formation_entry_time(self, task_id: int, token: str, now: float) -> float:
         """同一场的编队检查与出击前采集共用加载起点，不随换位、补齐等快照更新重置。"""

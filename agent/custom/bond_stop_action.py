@@ -801,6 +801,10 @@ class NativeBondRotationPending(CustomRecognition):
         rotation = bond_stops.rotation(_root(context))
         if rotation is not None and rotation.pending and not context.tasker.stopping:
             return CustomRecognition.AnalyzeResult(box=(0, 0, 1, 1), detail=rotation.pending)
+        if rotation is None and not context.tasker.stopping:
+            root, token = context_session(context)
+            if token and sessions.valid(root, token, repeat=True) and sessions.copy_review(root, token):
+                return CustomRecognition.AnalyzeResult(box=(0, 0, 1, 1), detail="formation_review")
         return None
 
 

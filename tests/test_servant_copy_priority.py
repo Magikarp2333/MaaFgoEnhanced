@@ -138,8 +138,49 @@ class CopyPriorityTests(unittest.TestCase):
         self.assertEqual(self.details.call_args.kwargs["required"], {"np", "1", "2", "3"})
         self.a.controller.post_click.assert_not_called()
 
-    def test_same_id_does_not_bypass_copy_selection_and_never_deselects_best(self):
+    def test_matching_unconstrained_member_does_not_open_list(self):
+        data = {"team": {"backupSvts": [None, None, {"svtId": 504400, "skillLvs": [0, 0, 0]}]}}
+        self.a.expected = self.a._build_expected(data)
+        self.a._detect_slots_stable = Mock(return_value=self.a.expected)
+        self.a._enter_servant_select = Mock()
+        self.assertFalse(self.a._needs_copy_review(self.a.expected[5]))
+        self.assertTrue(self.a._replace_local_servants())
+        self.a._enter_servant_select.assert_not_called()
+        self.details.assert_not_called()
+
+    def test_only_explicit_constraints_or_targeted_anomalies_open_the_list(self):
+        target = {"kind": "LOCAL", "svt_id": 504400, "copy_spec": (None, None, None)}
+        for args in (dict(copy_spec=(1, None, None)), dict(copy_spec=(None, 0, None)),
+                     dict(copy_spec=(65, 4, "f_5044003.png")), dict(copy_skills=(0, 10, 0)),
+                     dict(copy_np=1)):
+            with self.subTest(args=args):
+                self.assertTrue(self.a._needs_copy_review({**target, **args}))
+        self.a._suspect_ids = (504400,)
+        self.assertTrue(self.a._needs_copy_review(target))
+        for args in (dict(kind="SUPPORT"), dict(svt_id=100100), dict(grand_svt=True)):
+            self.assertFalse(self.a._needs_copy_review({**target, **args}))
+        self.a.require_bond_room = True
+        self.assertFalse(self.a._needs_copy_review(target))
+        self.a._release_run_images()
+        self.assertEqual(self.a._suspect_ids, ())
+
+    def test_one_deployed_skill_requirement_only_reviews_that_position(self):
+        self.a.expected = self.a._build_expected({"team": {"onFieldSvts": [
+            {"svtId": 100100}, {"svtId": 504400, "skillLvs": [10, 0, 0]}, {"svtId": 100600}]}})
+        self.a._detect_slots_stable = Mock(return_value=self.a.expected)
+        self.a._enter_servant_select = Mock(return_value=True)
+        self.a._filter_servant_list = Mock(return_value=True)
+        self.rank.return_value = [ROWS[1]]
+        self.a._find_servant_in_still_list.return_value = (*ROWS[1], .30)
+        self.details.side_effect = [HIGH, replace(HIGH, skills=(1, None, None))]
+        self.assertFalse(self.a._replace_local_servants())
+        self.a._enter_servant_select.assert_called_once_with(1)
+        self.assertEqual(self.details.call_args.kwargs["required"], {"1"})
+        self.a.controller.post_click.assert_not_called()
+
+    def test_same_id_with_review_does_not_bypass_copy_selection_and_never_deselects_best(self):
         data = {"team": {"backupSvts": [None, None, {"svtId": 504400}]}}
+        self.a._suspect_ids = (504400,)
         self.a.expected = self.a._build_expected(data)
         self.a._detect_slots_stable = Mock(return_value=self.a.expected)
         self.a._enter_servant_select = Mock(return_value=True)
