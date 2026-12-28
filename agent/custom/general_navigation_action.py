@@ -141,6 +141,7 @@ from maa.custom_action import CustomAction
 from maa.context import Context
 import mfaalog
 from resource_package import resolve_resource_package
+from modules.navigation import map as map_rules
 
 # 方案B常量
 SCALE = 2.0              # 恒定缩放比: 全部地图进图缩放统一 2.0(coords 已归一化)
@@ -371,19 +372,8 @@ class QuestDetector:
             out.append((x1, y1, x2, y2, c, cl))
         return out
 
-    @staticmethod
-    def _iou(a, b):
-        xx1, yy1 = max(a[0], b[0]), max(a[1], b[1])
-        xx2, yy2 = min(a[2], b[2]), min(a[3], b[3])
-        inter = max(0.0, xx2 - xx1) * max(0.0, yy2 - yy1)
-        aa = (a[2] - a[0]) * (a[3] - a[1])
-        bb = (b[2] - b[0]) * (b[3] - b[1])
-        return inter / (aa + bb - inter + 1e-6)
-
-    @staticmethod
-    def _paired(nx, ny, nw, nh, tx, ty, tw, th):
-        """nametag 与 tag 配对判定: tag 左边缘落在 nametag 右侧 40% 区域内, y 方向重叠"""
-        return nx + nw * 0.4 <= tx <= nx + nw + 5 and ty < ny + nh and ty + th > ny
+    _iou = staticmethod(map_rules.iou)
+    _paired = staticmethod(map_rules.paired)
 
     def _recheck(self, img, box, direction, ww=WIN_W, wh=WIN_H):
         """孤框小窗口重检: right=在 nametag 右侧找 tag, left=在 tag 左侧找 nametag
@@ -538,16 +528,7 @@ def mt_exclusive_match(roi_crops, templates, tpl_cache=None, th=MT_RECOG_TH):
         for j in range(m):
             tg, pyr = tpl_cache[tpl_names[j]]
             scores[i, j] = _mt_best(g, enlarged, tg, pyr)
-    used_box, used_tpl = [False] * n, [False] * m
-    assigned = []
-    pairs = [(scores[i, j], i, j) for i in range(n) for j in range(m) if scores[i, j] >= th]
-    pairs.sort(key=lambda x: (-x[0], x[1], x[2]))
-    for s, i, j in pairs:
-        if used_box[i] or used_tpl[j]:
-            continue
-        assigned.append((i, j, s))
-        used_box[i], used_tpl[j] = True, True
-    return assigned
+    return map_rules.exclusive_matches(scores, th)
 
 
 @AgentServer.custom_action("general_navigation")
@@ -598,16 +579,10 @@ class GeneralNavigationAction(CustomAction):
             tpl_cache = build_tpl_cache(templates)
 
             controller = context.tasker.controller
-            t_xy = None          # 当前视角平移 (tx, ty)
-            last_dir = None      # 最近一次滑动方向(单位向量), 空屏盲滑用
-            empty_count = 0      # 连续空屏计数
-            no_progress = 0      # 目标距中心连续不缩小计数
-            last_dist = None     # 上一轮目标距屏幕中心距离
-            wait_count = 0       # 预测到位后原地重试识别轮数
+            route = map_rules.NavigationState(EMPTY_SCREEN_LIMIT, RECOG_WAIT_LIMIT, NO_PROGRESS_LIMIT)
 
             # 步骤3: 主循环 - 识别 -> 反推 t -> 定向滑动
             for round_idx in range(MAX_ROUNDS):
-                t_fresh = False   # 本轮是否成功从有效坐标锚点反推 t(防陈旧 t_xy 驱动预测)
                 mfaalog.info(f"[导航] === 第{round_idx + 1}轮 ===")
                 if round_idx > 0:
                     time.sleep(ROUND_INTERVAL)   # 轮间间隔: 雾气飘动后下一帧画面不同, 提高识别命中
@@ -643,36 +618,20 @@ class GeneralNavigationAction(CustomAction):
                         controller.post_click(sx, sy).wait()
                         return CustomAction.RunResult(success=True)
 
-                if recognized:
-                    # 反推 t: 识别关卡(在 coords 中) 的 屏幕中心 - SCALE*coords 取中位数
-                    xs, ys = [], []
-                    for (name, sx, sy, _sc) in recognized:
-                        p = coords.get(name)
-                        if p is None:
-                            continue
-                        xs.append(sx - SCALE * p[0])
-                        ys.append(sy - SCALE * p[1])
-                    if xs and ys:
-                        t_xy = (float(np.median(xs)), float(np.median(ys)))
-                        t_fresh = True
-                        empty_count = 0
-                        mfaalog.info(f"[导航] 反推视角平移 t=({t_xy[0]:.1f},{t_xy[1]:.1f}) 锚点{len(xs)}个")
-                    else:
+                t_xy, anchor_count = route.translation(recognized, coords, SCALE)
+                if t_xy is not None:
+                    mfaalog.info(f"[导航] 反推视角平移 t=({t_xy[0]:.1f},{t_xy[1]:.1f}) 锚点{anchor_count}个")
+                else:
+                    if recognized:
                         mfaalog.info("[导航] 识别关卡均不在坐标表, 无法反推 t")
-
-                # 本轮未反推出新鲜 t(空屏/识别关卡无坐标锚点) -> 空屏计数, 超限失败; 否则盲滑
-                if t_xy is None or not t_fresh:
-                    empty_count += 1
-                    mfaalog.info(f"[导航] 空屏(无坐标锚点) {empty_count}/{EMPTY_SCREEN_LIMIT}")
-                    if empty_count >= EMPTY_SCREEN_LIMIT:
+                    mfaalog.info(f"[导航] 空屏(无坐标锚点) {route.empty_count}/{EMPTY_SCREEN_LIMIT}")
+                    if route.empty_exhausted:
                         mfaalog.error("[导航] 连续空屏达阈值, 无法继续自动进入目标关卡。请保留当前地图截图，并使用客户端“导出日志”反馈。")
                         return CustomAction.RunResult(success=False)
-                    if last_dir is not None:
-                        start = (int(round(SCREEN_CENTER[0] - SWIPE_SIGN * last_dir[0] * SWIPE_DIST)),
-                                 int(round(SCREEN_CENTER[1] - SWIPE_SIGN * last_dir[1] * SWIPE_DIST)))
-                        end = (int(SCREEN_CENTER[0]), int(SCREEN_CENTER[1]))
+                    if route.last_dir is not None:
+                        start, end = map_rules.swipe_points(SCREEN_CENTER, route.last_dir, SWIPE_DIST, SWIPE_SIGN)
                         controller.post_swipe(*start, *end, SWIPE_DURATION).wait()
-                        mfaalog.info(f"[导航] 空屏盲滑沿上次方向 ({last_dir[0]:.2f},{last_dir[1]:.2f})")
+                        mfaalog.info(f"[导航] 空屏盲滑沿上次方向 ({route.last_dir[0]:.2f},{route.last_dir[1]:.2f})")
                     time.sleep(1.5)
                     prevent_touch(context)   # 盲滑后检查误触进入关卡
                     continue
@@ -726,6 +685,7 @@ class GeneralNavigationAction(CustomAction):
                         if np.hypot(bx0 + bw0 / 2 - p_target[0],
                                     by0 + bh0 / 2 - p_target[1]) < NEAR_RADIUS:
                             nearby.append((int(bx0), int(by0), int(bw0), int(bh0)))
+                    loc = None
                     if nearby:
                         loc = locate_quest_near(img, templates[target_quest],
                                                 float(p_target[0]), float(p_target[1]))
@@ -744,46 +704,28 @@ class GeneralNavigationAction(CustomAction):
                             dist_center = float(np.hypot(*(p_target - SCREEN_CENTER)))
                             mfaalog.info(f"[导航] 模板定位({cx},{cy}) score={lscore:.2f} "
                                          f"靠边不可点, 用真实位置继续滑动居中")
-                        else:
-                            wait_count += 1
-                            mfaalog.info(f"[导航] 预测到位, 附近{NEAR_RADIUS}px有{len(nearby)}个YOLO框 "
-                                         f"但局部模板未命中(<{MT_MIN_SCORE}), 原地重试 {wait_count}/{RECOG_WAIT_LIMIT}")
-                            if wait_count >= RECOG_WAIT_LIMIT:
-                                mfaalog.error(f"[导航] 预测已到位但 {RECOG_WAIT_LIMIT} 轮未识别到目标, 无法继续自动进入目标关卡。请保留当前地图截图，并使用客户端“导出日志”反馈。")
-                                return CustomAction.RunResult(success=False)
-                            time.sleep(1.5)   # 重试前等待, 给画面变化机会, 避免连续重复推理
-                            continue
-                    else:
-                        wait_count += 1
-                        mfaalog.info(f"[导航] 预测到位但附近{NEAR_RADIUS}px内无YOLO框, 原地重试 {wait_count}/{RECOG_WAIT_LIMIT}")
-                        if wait_count >= RECOG_WAIT_LIMIT:
+                    if loc is None:
+                        retry = route.retry_location()
+                        detail = (f"附近{NEAR_RADIUS}px有{len(nearby)}个YOLO框但局部模板未命中(<{MT_MIN_SCORE})"
+                                  if nearby else f"附近{NEAR_RADIUS}px内无YOLO框")
+                        mfaalog.info(f"[导航] 预测到位, {detail}, 原地重试 {route.wait_count}/{RECOG_WAIT_LIMIT}")
+                        if not retry:
                             mfaalog.error(f"[导航] 预测已到位但 {RECOG_WAIT_LIMIT} 轮未识别到目标, 无法继续自动进入目标关卡。请保留当前地图截图，并使用客户端“导出日志”反馈。")
                             return CustomAction.RunResult(success=False)
-                        time.sleep(1.5)   # 重试前等待, 给画面变化机会, 避免连续重复推理
+                        time.sleep(1.5)
                         continue
 
-                # 滑动进展检测: 目标距中心不缩小 -> 判定无进展(边界/方向错) -> 失败
-                if last_dist is not None and dist_center >= last_dist - 3.0:
-                    no_progress += 1
-                    mfaalog.info(f"[导航] 滑动无进展 {no_progress}/{NO_PROGRESS_LIMIT} (距中心 {dist_center:.0f} vs 上轮 {last_dist:.0f})")
-                    if no_progress >= NO_PROGRESS_LIMIT:
-                        mfaalog.error("[导航] 滑动连续无进展, 无法继续自动进入目标关卡。请保留当前地图截图，并使用客户端“导出日志”反馈。")
-                        return CustomAction.RunResult(success=False)
-                else:
-                    no_progress = 0
-                last_dist = dist_center
-
-                # 定向滑动: 地图跟手, 手指沿"目标→中心"方向滑 SWIPE_DIST 距离
-                # 起点=中心朝目标方向100px处(目标侧), 终点=屏幕中心, 每轮固定100px逼近
-                vec = SCREEN_CENTER - p_target
-                len_v = float(np.hypot(*vec))
-                if len_v < 1e-6:
+                last_dist = route.last_dist
+                can_swipe = route.track_distance(dist_center)
+                if route.no_progress:
+                    mfaalog.info(f"[导航] 滑动无进展 {route.no_progress}/{NO_PROGRESS_LIMIT} (距中心 {dist_center:.0f} vs 上轮 {last_dist:.0f})")
+                if not can_swipe:
+                    mfaalog.error("[导航] 滑动连续无进展, 无法继续自动进入目标关卡。请保留当前地图截图，并使用客户端“导出日志”反馈。")
+                    return CustomAction.RunResult(success=False)
+                direc = route.direction(SCREEN_CENTER, p_target, dist_center)
+                if direc is None:
                     continue
-                direc = vec / len_v
-                last_dir = (direc[0], direc[1])
-                start = (int(round(SCREEN_CENTER[0] - SWIPE_SIGN * direc[0] * SWIPE_DIST)),
-                         int(round(SCREEN_CENTER[1] - SWIPE_SIGN * direc[1] * SWIPE_DIST)))
-                end = (int(SCREEN_CENTER[0]), int(SCREEN_CENTER[1]))
+                start, end = map_rules.swipe_points(SCREEN_CENTER, direc, SWIPE_DIST, SWIPE_SIGN)
                 mfaalog.info(f"[导航] 定向滑动 方向 ({direc[0]:.2f},{direc[1]:.2f}) 起点{start}->中心{end}")
                 controller.post_swipe(*start, *end, SWIPE_DURATION).wait()
                 time.sleep(1.5)
