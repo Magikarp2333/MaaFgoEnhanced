@@ -27,6 +27,28 @@ _STARS = re.compile(r"(0|[1-9][0-9]?)")
 _TURN_NUMBER = re.compile(r"([1-9][0-9]{0,3})")
 
 
+def _read_digits(cache, image, area, read):
+    """Remember one successful numeric reading per field, scene and battle, never a whole frame."""
+    if cache is None:
+        return read()
+    x, y, w, h = area
+    pixels = image[y:y+h, x:x+w].tobytes()
+    last = cache.get(area)
+    if last is not None and last[0] == pixels:
+        return last[1]
+    cache.pop(area, None)
+    value = read()
+    if value is not None and (not isinstance(value, tuple) or value[0] is not None):
+        cache[area] = pixels, value
+    return value
+
+
+def _hp(ctx, image, roi, cache):
+    x, y, w, h = roi
+    # Include the alternate crop used for a dot between digits.
+    return _read_digits(cache, image, (x, y-1, w, h+2), lambda: _number(ctx, image, roi))
+
+
 def _line(ctx, image, roi):
     # Send only the crop through AgentServer for each OCR invocation.
     x, y, w, h = roi
@@ -78,13 +100,13 @@ def _number(ctx, image, roi, pattern=_HP):
 
 def _np_reading(ctx, image, roi):
     """同一帧的弱读数只允许用两个不同裁剪交叉核对，不能借用上一帧。"""
-    value = _number(ctx, image, roi, _NP)
-    if value is not None:
-        return value, None
     x, y, w, h = roi
     strip = image[y:y+h, x:x+w]
     if strip.size == 0 or np.ptp(strip, axis=(0, 1)).max() < 25:
         return None, "not_visible"
+    value = _number(ctx, image, roi, _NP)
+    if value is not None:
+        return value, None
     a = _number(ctx, image, (x-3, y-2, w+6, h+4), _NP)
     if a is None:
         return None, "ocr_unconfirmed"
@@ -245,9 +267,49 @@ def _wide_frame(header):
                 and strip[19:21].mean() > strip[17].mean() + 5)
 
 
-def _enemies(ctx, image):
+@lru_cache(maxsize=1)
+def _single_gauge_template():
+    root = Path(__file__).resolve().parents[3]
+    for resources in (root / "assets/resource", root / "resource", root.parent / "resource"):
+        path = resources / "base/image/battle/敌人血条右端.png"
+        if path.is_file():
+            try:
+                cap = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+                if cap is not None and cap.shape == (13, 7, 3):
+                    return cv2.resize(cap, (8, 15), interpolation=cv2.INTER_CUBIC)
+            except (OSError, cv2.error):
+                pass
+            break
+    return None
+
+
+def _single_gauges(header, remaining):
+    """国服单排面板。逐槽确认右端和下边框，剩余数只用于否决，不推断连续站位。"""
+    if remaining not in (1, 2, 3) or _wide_frame(header):
+        return None
+    template = _single_gauge_template()
+    if template is None:
+        return None
+    slots = {}
+    for slot in config.SINGLE_ROW_ENEMY_SLOTS:
+        x = (slot - 1) * 250
+        cap = header[36:51, x+227:x+235]
+        score = float(cv2.matchTemplate(cap, template, cv2.TM_CCOEFF_NORMED)[0, 0])
+        error = cv2.absdiff(cap, template).mean()
+        rim = header[52:54, x+91:x+137]
+        aligned = (rim.std(axis=1).max() <= 12
+                   and np.abs(rim.mean(axis=1) - ((42, 49, 59), (53, 63, 74))).max() <= 12)
+        if score >= .82 and error < 20 and aligned:
+            slots[slot] = score
+        elif aligned or score >= .55 or error < 22:
+            return None
+    return slots if len(slots) == remaining else None
+
+
+def _enemies(ctx, image, *, remaining=None, cache=None):
     header = image[:190, :752].copy()
-    detected = perception._detect_enemies(ctx, header)
+    gauges = _single_gauges(header, remaining)
+    detected = perception._detect_enemies(ctx, header, single_gauges=gauges)
     selected = {e.slot: e.targeted for e in detected}
     double = any(e.double_row for e in detected)
     # A single full-width boss has a crest on the left and its HP at the
@@ -273,7 +335,7 @@ def _enemies(ctx, image):
             layout, roi = "wide", _SPECIAL_HP[9]
         else:
             layout, roi = "single", (78 + 250*(slot-1), 39, 143, 25)
-        hp = _number(ctx, header, roi)
+        hp = _hp(ctx, header, roi, cache)
         if slot not in selected:
             # Only after the native detector established a two-row layout.
             # On the command screen an NP may cover a gauge's right cap.
@@ -311,7 +373,7 @@ def _unknown(row, path=""):
         yield path
 
 
-def read_hud(ctx, image, state):
+def read_hud(ctx, image, state, *, cache=None):
     """One observation only. Never click, switch menus, capture or change a plan."""
     result = dict(wave=None, totalWaves=None, turn=None, remainingEnemies=None,
                   criticalStars=None, targetSlot=None, servants=[], enemies=[], masterSkills=[])
@@ -322,14 +384,19 @@ def read_hud(ctx, image, state):
         return {**result, "available": False, "sources": {}, "unknownFields": list(result),
                 "unknownReasons": dict.fromkeys(result, reason)}
 
-    wave = read_battle_wave(ctx, image)
+    region = config.card_region(ctx)
+    cache = cache.setdefault((region, state.scene), {}) if cache is not None and region in ("CN", "JP") else None
+    # Wave and turn keys include every retry crop, not only the first read.
+    wave = _read_digits(cache, image, (875, 8, 66, 32), lambda: read_battle_wave(ctx, image))
     if wave:
         result["wave"], result["totalWaves"] = wave
-    region = config.card_region(ctx)
-    result["turn"] = _turn(ctx, image, region, wave)
-    result["remainingEnemies"] = _counter(ctx, image, (876, 43, 100, 34), _REMAINING)
-    result["criticalStars"] = _counter(ctx, image, (1011, 665, 53, 33), _STARS)
-    result["enemies"], result["targetSlot"] = _enemies(ctx, image)
+    result["turn"] = _read_digits(cache if wave else None, image, (865, 77, 109, 34),
+                                  lambda: _turn(ctx, image, region, wave))
+    for key, area, pattern in (("remainingEnemies", (876, 43, 100, 34), _REMAINING),
+                               ("criticalStars", (1011, 665, 53, 33), _STARS)):
+        result[key] = _read_digits(cache, image, area, lambda: _counter(ctx, image, area, pattern))
+    result["enemies"], result["targetSlot"] = _enemies(
+        ctx, image, remaining=result["remainingEnemies"] if region == "CN" else None, cache=cache)
 
     templates = _digits(region) if state.scene is Scene.MAIN_BATTLE and region in ("CN", "JP") else ()
     reasons = {}
@@ -340,11 +407,13 @@ def read_hud(ctx, image, state):
         x = _FRONTLINE_X[slot-1]
         skills = _skills(image, ((x+cx, 580) for cx in (74, 162, 250)), templates,
                          reasons, f"servants[{slot}].skills", skipped)
-        np_value, reason = _np_reading(ctx, image, (225+x, 654, 69, 28))
+        # Both confirmation windows and all punctuation retries must still be identical.
+        np_value, reason = _read_digits(cache, image, (222+x, 647, 75, 39),
+                                        lambda: _np_reading(ctx, image, (225+x, 654, 69, 28)))
         if reason:
             reasons[f"servants[{slot}].npPercent"] = reason
         result["servants"].append({
-            "slot": slot, "hp": _number(ctx, image, (198+x, 618, 96, 29)),
+            "slot": slot, "hp": _hp(ctx, image, (198+x, 618, 96, 29), cache),
             "npPercent": np_value, "skills": skills,
         })
 

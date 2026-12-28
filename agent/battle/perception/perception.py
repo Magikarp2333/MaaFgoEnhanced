@@ -576,7 +576,8 @@ def _detect_np(context, img, servant_slot: int, owner=None) -> Optional[NpCard]:
     )
 
 
-def _detect_enemies(context, img, *, slots: Sequence[int] | None = None) -> Tuple[EnemyState, ...]:
+def _detect_enemies(context, img, *, slots: Sequence[int] | None = None,
+                    single_gauges: dict[int, float] | None = None) -> Tuple[EnemyState, ...]:
     out: List[EnemyState] = []
     # 常规点名不检查特殊阵型。确认职阶后只读指定部位，不把已消失的角映射到其他血条。
     if slots is None or any(slot in OLGA_TARGETS for slot in slots):
@@ -616,6 +617,14 @@ def _detect_enemies(context, img, *, slots: Sequence[int] | None = None) -> Tupl
 
     for slot in config.SINGLE_ROW_ENEMY_SLOTS:
         if slots is not None and slot not in slots:
+            continue
+        # Only the read-only HUD supplies corroborated single-row gauges. Actual targeting
+        # always runs its native checks. Special and double-row layouts above take priority.
+        if single_gauges is not None and slots is None:
+            if slot in single_gauges:
+                target = _reco(context, config.ENEMY_TARGET_NODE.format(slot=slot), img)
+                out.append(EnemyState(slot, True, bool(target and target.hit),
+                                      Confidence(single_gauges[slot], "hud")))
             continue
         alive_r = _reco(context, config.ENEMY_NODE.format(slot=slot), img)
         alive = bool(alive_r and alive_r.hit)

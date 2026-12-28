@@ -1,5 +1,6 @@
 """通用原生战斗的出卡后下载失败恢复；真实模板识别与内存控制器点击。"""
 from pathlib import Path
+import os
 import sys
 from types import SimpleNamespace as NS
 import unittest
@@ -13,6 +14,8 @@ from maa.tasker import Tasker
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'agent'), str(ROOT / 'agent/custom')]
 from battle.runtime.runtime import AutoBattleRuntime
+from battle.runtime.recovery import confirmation_panel
+from battle.runtime import runtime as battle_runtime
 from test_main_story_framework import FrameworkResources, ScreenController
 
 
@@ -59,15 +62,18 @@ class PostAttackDownloadTests(FrameworkResources, unittest.TestCase):
         frame = self.fixture('battle_preset_fallback_cn/partial_cards.png')
 
         def check(ctx, controller):
-            def steps(result):
-                return [item["algorithm"] for item in result.raw_detail]
+            def steps(items):
+                result = []
+                for item in items:
+                    if item["algorithm"] in ("And", "Or"):
+                        result.extend(steps(item["detail"]))
+                    else:
+                        result.append(item["algorithm"])
+                return result
 
             retry = ctx.run_recognition("战斗-出卡后下载重试", frame)
             entry = ctx.run_recognition("进本-断网重连", frame)
-            inner = retry.raw_detail[0]
-            trace = ([item["algorithm"] for item in inner["detail"]]
-                     if inner["algorithm"] == "Or" else steps(retry))
-            return retry.hit, trace, entry.hit, steps(entry)
+            return retry.hit, steps(retry.raw_detail), entry.hit, steps(entry.raw_detail)
 
         for server in ("cn", "jp"):
             with self.subTest(server=server):
@@ -82,6 +88,7 @@ class PostAttackDownloadTests(FrameworkResources, unittest.TestCase):
         def check(ctx, controller):
             for dx, dy in ((0, 0), (-12, -12), (12, 12)):
                 frame = np.roll(error, (dy, dx), axis=(0, 1))
+                self.assertTrue(confirmation_panel(frame))
                 for name in ("进本-断网重连", "战斗-出卡后下载重试"):
                     result = ctx.run_recognition(name, frame)
                     self.assertTrue(result.hit, (name, dx, dy))
@@ -118,3 +125,110 @@ class PostAttackDownloadTests(FrameworkResources, unittest.TestCase):
         hits, clicks = self.probe(error, check)
         self.assertEqual(hits, [False, False])
         self.assertEqual(clicks, [])
+
+    def test_entry_wait_recovers_from_a_verified_dialog_without_restarting(self):
+        error = self.fixture('strengthening/cn_download_error.png')
+        main = self.fixture('battle_preset_fallback_cn/main_after_cancel.png')
+        def check(ctx, controller):
+            rt = AutoBattleRuntime.__new__(AutoBattleRuntime)
+            rt.ctx, rt.controller = ctx, controller
+            rt._vision = Mock()
+            result = rt._wait_until(battle_runtime._KNOWN_SCENES, 5)
+            rt._vision.unknown_scene.assert_not_called()
+            return result
+        ok, clicks = self.probe(error, check, click_destination=main)
+        self.assertTrue(ok)
+        self.assertEqual(len(clicks), 1)
+        self.assertGreater(clicks[0][0], 700)
+
+    def test_partial_panel_and_stale_button_do_not_authorize_clicks(self):
+        error = self.fixture('strengthening/cn_download_error.png')
+        no_text = error.copy()
+        no_text[265:425, 306:976] = 0
+        no_button = error.copy()
+        no_button[500:615, 280:1000] = 0
+        def check(ctx, controller):
+            candidates = [ctx.run_recognition('战斗-网络重试候选', img).hit for img in (no_text, no_button)]
+            self.assertEqual(candidates, [True, False])
+            for frame in (no_text, no_button, self.fixture('interlude/cn_retreat_confirmation.png'),
+                          self.fixture('interlude/cn_defeat_continue.png'), self.fixture('bond_flame/cn_confirm.png')):
+                for name in ('进本-断网重连', '战斗-出卡后下载重试', '战斗-复核已打开的剧情跳过'):
+                    self.assertFalse(ctx.run_recognition(name, frame).hit)
+            rt = AutoBattleRuntime.__new__(AutoBattleRuntime)
+            rt.ctx, rt.controller = ctx, controller
+            rt.executor = NS(tap_top_right_close=Mock())
+            with patch('battle.runtime.runtime._ANIMATION_TIMEOUT_S', 5):
+                self.assertFalse(rt._wait_turn_settled())
+            rt.executor.tap_top_right_close.assert_not_called()
+            return rt._post_attack_failure_reason
+        reason, clicks = self.probe(no_button, check)
+        self.assertEqual(reason, 'unconfirmed_battle_dialog')
+        self.assertEqual(clicks, [])
+
+    def test_persistent_failure_does_not_click_again(self):
+        error = self.fixture('strengthening/cn_download_error.png')
+        def check(ctx, controller):
+            rt = AutoBattleRuntime.__new__(AutoBattleRuntime)
+            rt.ctx, rt.controller = ctx, controller
+            rt.executor = NS(tap_top_right_close=Mock())
+            with patch('battle.runtime.runtime._ANIMATION_TIMEOUT_S', 5):
+                self.assertFalse(rt._wait_turn_settled())
+            rt.executor.tap_top_right_close.assert_not_called()
+            return rt._post_attack_failure_reason
+        reason, clicks = self.probe(error, check)
+        self.assertEqual(reason, 'download_retry_stalled')
+        self.assertEqual(len(clicks), 1)
+
+    def test_network_message_is_verified_again_on_the_action_frame(self):
+        error = self.fixture('strengthening/cn_download_error.png')
+        changed = error.copy()
+        changed[295:420, 260:1020] = 0
+        def check(ctx, controller):
+            rt = AutoBattleRuntime.__new__(AutoBattleRuntime)
+            rt.ctx, rt.controller = ctx, controller
+            rt.executor = NS(tap_top_right_close=Mock())
+            with patch.object(rt, "_fresh_battle_frame", return_value=error), \
+                    patch('battle.runtime.runtime._ANIMATION_TIMEOUT_S', 5):
+                self.assertFalse(rt._wait_turn_settled())
+            rt.executor.tap_top_right_close.assert_not_called()
+            return rt._post_attack_failure_reason
+        reason, clicks = self.probe(changed, check)
+        self.assertEqual(reason, "download_retry_failed")
+        self.assertEqual(clicks, [])
+
+    def test_pipeline_entry_requires_button_disappearance(self):
+        error = self.fixture('strengthening/cn_download_error.png')
+        main = self.fixture('battle_preset_fallback_cn/main_after_cancel.png')
+        def check(ctx, controller):
+            detail = ctx.run_task('进本-断网重连')
+            return bool(detail and detail.status.succeeded)
+        for destination, expected in ((main, True), (error, False)):
+            ok, clicks = self.probe(error, check, click_destination=destination)
+            self.assertEqual(ok, expected)
+            self.assertEqual(len(clicks), 1)
+            self.assertGreater(clicks[0][0], 700)
+
+    @unittest.skipUnless(os.environ.get("MAAFGO_RANK_SETTLEMENT_FRAMES"), "需本机迪拜剧情确认原图")
+    def test_story_confirmation_is_rechecked_when_frame_changes_during_skip(self):
+        folder = Path(os.environ["MAAFGO_RANK_SETTLEMENT_FRAMES"])
+        if not (folder / "dbskip-0.png").is_file():
+            self.skipTest("缺少本机剧情确认原图")
+        prompt = cv2.resize(cv2.imdecode(np.fromfile(folder / "dbskip-0.png", np.uint8), 1), (1280, 720))
+        skip = prompt.copy()
+        skip[75:648, 151:1132] = 60  # Keep only the original SKIP marker.
+        ambiguous = prompt.copy()
+        ambiguous[240:375, 300:960] = 60  # The right-hand Yes button alone is not consent.
+
+        def check(ctx, controller):
+            rt = AutoBattleRuntime.__new__(AutoBattleRuntime)
+            rt.ctx, rt.controller = ctx, controller
+            return rt._handle_post_attack_story(skip)
+
+        ok, clicks = self.probe(ambiguous, check)
+        self.assertFalse(ok)
+        self.assertEqual(clicks, [])
+        ok, clicks = self.probe(skip, check, click_destination=prompt)
+        self.assertTrue(ok)
+        self.assertEqual(len(clicks), 2)
+        self.assertTrue(clicks[0][0] > 1100 and clicks[0][1] < 100)
+        self.assertTrue(756 <= clicks[1][0] <= 900 and 535 <= clicks[1][1] <= 584)

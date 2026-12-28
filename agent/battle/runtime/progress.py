@@ -136,7 +136,7 @@ def _visible_state(state):
     return result
 
 
-def sample_frame(ctx, image, state, identity_reader, observed_at):
+def sample_frame(ctx, image, state, identity_reader, observed_at, *, hud_cache=None):
     """Read a single frame without touching the controller or the decision state."""
     start = time.monotonic()
     errors = []
@@ -151,8 +151,10 @@ def sample_frame(ctx, image, state, identity_reader, observed_at):
             if hasattr(image, "to_numpy"):
                 image = image.to_numpy()
             from ..perception.battle_hud import read_hud
-            hud = read_hud(ctx, image, state)
+            hud = read_hud(ctx, image, state, cache=hud_cache)
         except Exception as exc:
+            if hud_cache is not None:
+                hud_cache.clear()
             errors.append("hud:" + type(exc).__name__)
         try:
             from ..perception.battle_icons import read_icons
@@ -182,7 +184,8 @@ def observe(runtime, state, settled, *, allow_pause=True):
     observed_at = getattr(runtime, "_observation_time", None) or time.time()
     tactical = getattr(runtime, "_tactical", None)
     image = getattr(runtime, "_observation_image", None)
-    frame = sample_frame(runtime.ctx, image, state, runtime.identity_snapshot, observed_at)
+    frame = sample_frame(runtime.ctx, image, state, runtime.identity_snapshot, observed_at,
+                         hud_cache=getattr(runtime, "_hud_ocr", None))
     if state.scene in BATTLE_SCENES:
         try:
             _record_sample(image, frame)

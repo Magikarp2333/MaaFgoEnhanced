@@ -28,6 +28,7 @@ from ..core.special_skills import SPECIAL_SKILL_GROUPS, TD, SpecialSkillChoiceEr
 from . import BATTLE_ENTRY_TIMEOUT_S
 from .formation_session import restriction_settings
 from .command_deck import CommandDeck
+from .recovery import BattleReconnect, confirmation_panel
 from .identity import BattleIdentities, IdentityConflict, support_badges
 from .special_skills import DEFAULT_NP_MENU_ROOTS, NP_IDENTITY_GUARD, SpecialSkillDispatcher
 from ..core.enums import CardColor, PrimitiveKind, Scene
@@ -80,6 +81,9 @@ _SKILL_ANIM_TIMEOUT_S = 60.0        # 施放技能后动画结束回到主界面
 # 将首帧提前到 800ms，前 2s 以 100ms 为周期，超过后沿用普通轮询间隔。
 _SKILL_SETTLE_MS = 800
 _SKILL_POLL_S = 0.1
+# 普通技能返回每 500ms 发起一次截图，慢帧识别后仍留至少 200ms。
+_SKILL_NORMAL_POLL_S = 0.5
+_SKILL_MIN_IDLE_S = 0.2
 # 国服终章在 50ms 保护下仍出现孔明一技能未弹出选人框，额外留一个轮询周期观察漏触率。
 _SKILL_RETURN_GUARD_S = 0.15
 _SKILL_POLL_WINDOW_S = 2.0 - _SKILL_SETTLE_MS / 1000
@@ -490,6 +494,7 @@ class AutoBattleRuntime:
 
     def run(self) -> BattleResult:
         counts = self._wait_counts = Counter()
+        self._hud_ocr = {}
         self._vision = None
         if not self.farm_strict and not is_android():
             from ..vision.fallback import configured
@@ -518,6 +523,7 @@ class AutoBattleRuntime:
             mfaalog.error(f"[maaTactics] {exc}")
             return BattleResult.fail(f"tactics:{exc}", self._settled_count)
         finally:
+            self._hud_ocr = None
             self._wait_counts = None
             mfaalog.diagnostic(
                 f"[AutoBattle] wait_stats skill_waits={counts['skill_waits']} skill_frames={counts['skill_frames']} "
@@ -525,6 +531,14 @@ class AutoBattleRuntime:
                 f"new_cd={counts['new_cd']} fast_casts={counts['fast_casts']} recoveries={counts['recoveries']} "
                 f"terminal_reuse={counts['terminal_reuse']}"
             )
+
+    def _unobstructed(self, state):
+        # A translucent modal can leave native markers visible underneath. Check
+        # each new decision frame, including rereads before and after vision.
+        if (state.scene in (Scene.MAIN_BATTLE, Scene.COMMAND_SELECTION)
+                and confirmation_panel(getattr(self, "_observation_image", None))):
+            return BattleState(Scene.UNKNOWN, Confidence(0), (), (), ())
+        return state
 
     def _run_battle(self) -> BattleResult:
         from .progress import begin_battle
@@ -583,12 +597,12 @@ class AutoBattleRuntime:
             return BattleResult.fail("invalid_opening_hand_config_or_missing_plan", turns)
         while turns < self.profile.max_turns:
             self._turn_index = plan_turn
-            state = self._observe(settle_main=True)
+            state = self._unobstructed(self._observe(settle_main=True))
             vision = getattr(self, "_vision", None)
             if vision is not None and state.scene is Scene.COMMAND_SELECTION:
                 def fresh_cards():
                     current = self._observe(settle_main=True, settled_cards=True)
-                    return current, self._observation_image
+                    return self._unobstructed(current), self._observation_image
 
                 state = vision.cards(state, self._observation_image, self.roster_servant_ids, turns,
                                      lambda: self.ctx.tasker.stopping, fresh_cards, self._needs_card_fallback)
@@ -953,7 +967,8 @@ class AutoBattleRuntime:
                     if not self.ctx.tasker.stopping:
                         mfaalog.error("[AutoBattle] 未能确认进入战斗。请检查游戏是否仍在加载或有弹窗，"
                                       "等战斗画面出现后再启动“直接战斗”。")
-                    return BattleResult.fail("battle_entry_not_confirmed", turns)
+                    return BattleResult.fail(getattr(self, "_wait_failure_reason", None)
+                                             or "battle_entry_not_confirmed", turns)
                 battle_entered = True
                 continue
 
@@ -961,7 +976,7 @@ class AutoBattleRuntime:
             mfaalog.info(f"[AutoBattle] Unknown scene, waiting up to {_UNKNOWN_TIMEOUT_S}s for known scene...")
             if not self._wait_until(_KNOWN_SCENES, _UNKNOWN_TIMEOUT_S):
                 mfaalog.info(f"[AutoBattle] Stuck in unknown scene for {_UNKNOWN_TIMEOUT_S}s. turns={turns}")
-                return BattleResult.fail("stuck_unknown_scene", turns)
+                return BattleResult.fail(getattr(self, "_wait_failure_reason", None) or "stuck_unknown_scene", turns)
             mfaalog.info("[AutoBattle] Recovered from unknown scene, continuing")
 
         mfaalog.info(f"[AutoBattle] Max turns ({self.profile.max_turns}) exceeded")
@@ -2743,14 +2758,17 @@ class AutoBattleRuntime:
         if not enabled:
             return True
         mfaalog.info("[AutoBattle] 出卡后检测到剧情，处理跳过后继续等待战斗或结算")
+        verified, blocked = "战斗-复核已打开的剧情跳过", "战斗-跳过确认未核实"
         detail = self.ctx.run_task("战斗-出卡后剧情处理", pipeline_override={
-            name: {"next": ["跳过剧情-确认跳过", "跳过剧情-确认跳过-已消失"]},
-            "跳过剧情-确认跳过": {"next": ["战斗-剧情切换等待"]},
+            "战斗-出卡后剧情处理": {"next": [verified, blocked, name]},
+            name: {"next": [verified, "跳过剧情-确认跳过-已消失"], "on_error": []},
+            verified: {"post_delay": 0, "next": ["战斗-剧情切换等待"]},
             "跳过剧情-确认跳过-已消失": {
                 "next": ["战斗-剧情切换等待"], "on_error": []
             },
         })
-        ok = bool(detail and detail.status.succeeded and not self.ctx.tasker.stopping)
+        ok = bool(detail and detail.status.succeeded and not self.ctx.tasker.stopping
+                  and not any(getattr(node, "name", None) == blocked for node in (getattr(detail, "nodes", None) or ())))
         if not ok:
             mfaalog.error("[AutoBattle] 出卡后剧情处理失败，保留现场停止等待")
         return ok
@@ -2820,6 +2838,8 @@ class AutoBattleRuntime:
             scenes is _KNOWN_SCENES or waiting_for_cards)
         reopen_cards = False
         local_misses = 0
+        self._wait_failure_reason = None
+        reconnect = BattleReconnect() if retry_download or scenes is _KNOWN_SCENES else None
         vision = getattr(self, "_vision", None) if scenes is _KNOWN_SCENES and not tap_close else None
         if vision is not None:
             vision.tracker.reset()
@@ -2859,6 +2879,29 @@ class AutoBattleRuntime:
                 scene = (perception.detect_scene(self.ctx, img) if Scene.ORDER_CHANGE in scenes
                          else perception.detect_scene(self.ctx, img, check_order_change=False))
             local_misses = local_misses + 1 if local_only and scene is Scene.UNKNOWN else 0
+            if reconnect and scene not in (Scene.VICTORY, Scene.DEFEAT):
+                panel = confirmation_panel(img)
+                if panel or (retry_download and scene not in scenes):
+                    recovery = reconnect.poll(self.ctx, img, deadline, panel=panel, handle_story=handle_story)
+                    if recovery in ("wait", "story"):
+                        story_seen = story_seen or recovery == "story"
+                        # Neither a download nor a modal proves turn completion. Confirm
+                        # the next scene on a new frame without advancing any cursors.
+                        map_since = command_selection_since = None
+                        command_selection_observations = 0
+                        if vision is not None:
+                            vision.tracker.reset()
+                        continue
+                    if recovery:
+                        self._wait_failure_reason = recovery
+                        if retry_download:
+                            self._post_attack_failure_reason = recovery
+                        if not self.ctx.tasker.stopping:
+                            mfaalog.error(f"[自动战斗] 弹窗或网络恢复未确认（{recovery}），保留画面停止。")
+                        return False
+                elif scene is Scene.UNKNOWN:
+                    # Entry/unknown-scene waits never poll network OCR on ordinary frames.
+                    reconnect.cleared()
             if vision is not None and scene is Scene.UNKNOWN:
                 hint = vision.unknown_scene(img, getattr(self, "_settled_count", 0),
                                             lambda: self.ctx.tasker.stopping, deadline)
@@ -2914,26 +2957,6 @@ class AutoBattleRuntime:
                     self._skill_frontline_observation = (None, img)
                 mfaalog.diagnostic(f"[AutoBattle] _wait_until() matched scene={scene.name}")
                 return True
-            # 下一回合、胜利或失败优先；均未命中才检查下载重试按钮。
-            if retry_download:
-                retry = self.ctx.run_recognition("战斗-出卡后下载重试", img)
-                if retry and retry.hit:
-                    if self.ctx.tasker.stopping:
-                        return False
-                    mfaalog.info("[AutoBattle] 出卡后检测到资源下载重试按钮，点击重试并继续等待下一回合")
-                    detail = self.ctx.run_task("战斗-出卡后下载重试")
-                    if not detail or not detail.status.succeeded or self.ctx.tasker.stopping:
-                        self._post_attack_failure_reason = "download_retry_failed"
-                        mfaalog.error(
-                            "[AutoBattle] 检测到资源下载重试按钮，但未能完成重试操作。"
-                            "请在游戏中点击“重试”，恢复战斗后重新启动任务。"
-                        )
-                        return False
-                    # 重试只是恢复下载，不代表回合结束；重新截图确认目标场景。
-                    # 保留原等待截止时间，持续断线仍按本次动画等待上限停止。
-                    map_since = command_selection_since = None
-                    command_selection_observations = 0
-                    continue
             if command_selection_timeout_s is not None and scene is Scene.COMMAND_SELECTION:
                 now = time.monotonic()
                 if command_selection_since is None:
@@ -2941,6 +2964,10 @@ class AutoBattleRuntime:
                 command_selection_observations += 1
                 if (command_selection_observations >= 2
                         and now - command_selection_since >= command_selection_timeout_s):
+                    if reconnect and reconnect.attempts:
+                        self._post_attack_failure_reason = "download_submission_unconfirmed"
+                        mfaalog.warning("[自动战斗] 重连后仍在选卡页，提交状态未知，停止且不重发。")
+                        return False
                     self._post_attack_failure_reason = "card_selection_not_submitted"
                     mfaalog.warning("[AutoBattle] 三次出卡操作后仍持续停留在选卡界面，出卡未提交")
                     return False
@@ -2973,16 +3000,28 @@ class AutoBattleRuntime:
                 else:
                     map_since = None
             # 仅查过局部时暂不盲点，避免漏过异位的「下一步」。剧情由前面的分支处理。
-            if tap_close and not story_seen and not local_only:
+            if tap_close and not story_seen and not local_only and not (reconnect and reconnect.attempts):
                 self.executor.tap_top_right_close()
-            if quick_return and now - started_at < _SKILL_POLL_WINDOW_S:
-                # 截图和识别计入周期；慢截图结束后直接复查停止状态和原超时。
-                remaining = _SKILL_POLL_S - (time.monotonic() - now)
+            if skill_wait and scenes == (Scene.MAIN_BATTLE,):
+                # 仅在未命中主界面时抵扣本帧开销。首帧前的动画等待、返回后的
+                # 点击保护和换人流程均不变。慢帧或超时不能延长原等待上限。
+                finished = time.monotonic()
+                elapsed = finished - now
+                if quick_return and now - started_at < _SKILL_POLL_WINDOW_S:
+                    delay = _SKILL_POLL_S - elapsed
+                else:
+                    delay = max(_SKILL_MIN_IDLE_S, _SKILL_NORMAL_POLL_S - elapsed)
+                remaining = min(delay, deadline - finished)
                 if remaining > 0:
                     time.sleep(remaining)
             else:
                 time.sleep(0.5)
         mfaalog.info(f"[AutoBattle] _wait_until() timed out")
+        if reconnect and reconnect.blocked_frames:
+            self._wait_failure_reason = "unconfirmed_battle_dialog"
+            if retry_download:
+                self._post_attack_failure_reason = self._wait_failure_reason
+            return False
         # 只在出卡等待自然超时时补查。停止、截图失败、剧情处理失败等提前返回不走这里。
         if handle_story and self._check_story_return_on_timeout():
             self._post_attack_returned_to_map = True

@@ -128,6 +128,26 @@ class VisionFallbackTests(unittest.TestCase):
         self.assertEqual(decide.call_args.args[0].cards[0].confidence.source,"vision")
         self.assertEqual(self.provider.calls,1)
 
+    def test_confirmation_appearing_on_card_reread_never_submits_the_hand(self):
+        for checks, calls in (((False, True), 0), ((False, False, True), 1)):
+            with self.subTest(checks=checks):
+                provider = FakeVisionProvider(response())
+                bridge = Fallback(VisionOrchestrator(provider, self.config), self.log)
+                ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+                runner = runtime.AutoBattleRuntime(ctx, Mock(), RuleDecider(), StrategyProfile())
+                runner._observation_image = self.pixels
+                partial = replace(hand(), cards=tuple(replace(c, can_attack=c.ui_slot <= 3) for c in hand().cards))
+                runner._observe = Mock(return_value=partial)
+                runner._wait_until = Mock(return_value=False)
+                runner._execute_selection = Mock()
+                with patch("battle.vision.fallback.configured", return_value=bridge), \
+                        patch.object(runtime, "confirmation_panel", side_effect=checks):
+                    result = runner.run()
+                self.assertFalse(result.ok)
+                self.assertEqual(provider.calls, calls)
+                runner._execute_selection.assert_not_called()
+                runner._wait_until.assert_called_once()
+
     def test_http_contract_uses_only_image_and_requested_context(self):
         from io import BytesIO
         payload = json.dumps({"choices":[{"message":{"content":response()}}]}).encode()

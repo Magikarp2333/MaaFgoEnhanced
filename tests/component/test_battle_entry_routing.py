@@ -42,6 +42,8 @@ START_IN_COMBAT = "原生自动战斗_首场已在战斗"
 SINGLE_BATTLE = "原生自动战斗调度"
 FIRST_BATTLE = "原生自动战斗_多次_第一场"
 RECONNECT = "进本-断网重连"
+RETRY_PROMPT = "进本-复核重试提示"
+RECONNECTED = "进本-重试按钮已消失"
 NEXT_BATTLE = "原生自动战斗_多次_下一场"
 LAST_BATTLE = "原生自动战斗_多次_最后一场"
 CONTINUOUS_ENTRY = "连续出击-进本轮询"
@@ -159,7 +161,7 @@ class EntryRoutingTests(unittest.TestCase):
 
     def test_mystic_download_retry_rechecks_the_page_before_continuing(self):
         nodes = json.loads((ROOT / "assets/resource/base/pipeline/御主礼装.json").read_text("utf8"))
-        nodes[RECONNECT] = self.source[RECONNECT]
+        nodes[RECONNECT] = dict(self.source[RECONNECT], next=[])  # 仅作御主礼装子识别
         retry = "御主礼装-重试日服下载"
         cleared = "御主礼装-重试按钮已消失"
         reopen = "御主礼装-重连后重新打开"
@@ -203,7 +205,7 @@ class EntryRoutingTests(unittest.TestCase):
                  "进本-自动编队确认", "进本-限制编队决定", "自动编队-编队决定",
                  "进本-编成条件提示", "进本-记录编队限制",
                  "进本-攻略提示关闭", "进本-战斗教程前进",
-                 "进本-队伍确认", MAIN, RECONNECT, GUARD, BLIND, CHOICE, CONTINUE,
+                 "进本-队伍确认", MAIN, RETRY_PROMPT, RECONNECT, RECONNECTED, GUARD, BLIND, CHOICE, CONTINUE,
                  "跳过剧情-确认跳过", "跳过剧情-无确认弹窗", "跳过剧情-点击跳过",
                  "跳过剧情-确认跳过-已消失", "跳过-可能在主界面", "完成跳过剧情",
                  SUPPORT_UNAVAILABLE, SUPPORT_UNAVAILABLE_FAILURE)
@@ -572,10 +574,12 @@ class EntryRoutingTests(unittest.TestCase):
     def test_reconnect_after_start_and_during_loading_does_not_restart(self):
         start, disappeared = "进本-实际点击队伍确认", "进本-开始按钮已消失"
         seen = self.run_graph(self.post_start_graph(), start,
-                              [{start}, {RECONNECT}, {RECONNECT}, {disappeared},
-                               {RECONNECT}, {MAIN}])
+                              [{start}, {RETRY_PROMPT}, {RECONNECT}, {RECONNECTED},
+                               {RETRY_PROMPT}, {RECONNECT}, {RECONNECTED},
+                               {disappeared}, {RETRY_PROMPT}, {RECONNECT}, {RECONNECTED}, {MAIN}])
         self.assertEqual(seen.count(start), 1)
         self.assertEqual(seen.count(RECONNECT), 3)
+        self.assertEqual(seen.count(RECONNECTED), 3)
         self.assertEqual(seen[-1], MAIN)
         self.assertNotIn(BLIND, seen)
 
@@ -583,7 +587,7 @@ class EntryRoutingTests(unittest.TestCase):
         start, popup, disappeared = ("进本-实际点击队伍确认", "进本-开始后弹窗检查",
                                      "进本-开始按钮已消失")
         seen = self.run_graph(self.post_start_graph(), start,
-                              [{start}, {popup}, {RECONNECT}, {disappeared}, {MAIN}])
+                              [{start}, {popup}, {RETRY_PROMPT}, {RECONNECT}, {RECONNECTED}, {disappeared}, {MAIN}])
         self.assertEqual([n for n in seen if n in (start, popup, RECONNECT, disappeared, MAIN)],
                          [start, popup, RECONNECT, disappeared, MAIN])
         self.assertNotIn(BLIND, seen)
@@ -593,7 +597,7 @@ class EntryRoutingTests(unittest.TestCase):
             with self.subTest(disabled=disabled):
                 nodes = self.post_start_graph()
                 nodes[GUARD]["enabled"] = not disabled
-                screens = ([] if disabled else [set()] * 3) + [{RECONNECT}] * 4 + [{MAIN}]
+                screens = ([] if disabled else [set()] * 3) + [{RETRY_PROMPT}, {RECONNECT}, {RECONNECTED}] * 4 + [{MAIN}]
                 seen = self.run_graph(nodes, "进本-等待战斗主界面或剧情", screens)
                 self.assertEqual(seen.count(RECONNECT), 4)
                 self.assertEqual(seen.count(BLIND), 0 if disabled else 3)
@@ -601,9 +605,23 @@ class EntryRoutingTests(unittest.TestCase):
 
     def test_reconnect_without_battle_screen_still_fails(self):
         seen = self.run_graph(self.post_start_graph(), "进本-等待战斗主界面或剧情",
-                              [{RECONNECT}], succeeds=False)
+                              [{RETRY_PROMPT}, {RECONNECT}, {RECONNECTED}], succeeds=False)
         self.assertEqual(seen.count(RECONNECT), 1)
         self.assertNotIn(MAIN, seen)
+
+    def test_stuck_retry_never_falls_through_to_blind_click_or_second_submission(self):
+        start = "进本-实际点击队伍确认"
+        seen = self.run_graph(self.post_start_graph(), start,
+                              [{start}, {RETRY_PROMPT}, {RECONNECT}, {RECONNECT, MAIN}], succeeds=False)
+        self.assertEqual(seen, [start, RETRY_PROMPT, RECONNECT])
+
+    def test_unverified_button_cannot_fall_through_to_story_or_background(self):
+        wait = "进本-等待战斗主界面或剧情"
+        seen = self.run_graph(self.post_start_graph(), wait,
+                              [{RETRY_PROMPT}, {RETRY_PROMPT, MAIN, BLIND}], succeeds=False)
+        self.assertEqual(seen, [wait, RETRY_PROMPT])
+        seen = self.run_graph(self.post_start_graph(), wait, [{RETRY_PROMPT}, {RECONNECTED}, {MAIN}])
+        self.assertEqual(seen, [wait, RETRY_PROMPT, RECONNECTED, MAIN])
 
     def test_normal_start_does_not_click_reconnect(self):
         start, disappeared = "进本-实际点击队伍确认", "进本-开始按钮已消失"
