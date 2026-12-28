@@ -135,6 +135,9 @@ class CommandCard:
     crit_percent: int | None = None  # 画面显示的暴击率，无法确认时为 None
     # 未通过的候选不参与卡牌比较、归属置信度或出卡决策。
     fallback_match: FaceCardFallback | None = field(default=None, compare=False, repr=False)
+    # A visible support label can identify the copy even when its column is unknown.
+    owner_is_support: bool | None = field(default=None, compare=False)
+    codes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -294,6 +297,8 @@ class BattlePlan:
     turns: Tuple[TurnPlan, ...] = ()
     special_choices: SpecialSkillChoices = SpecialSkillChoices()
     mystic_code_id: Optional[int] = None
+
+    tactics: dict | None = None
 
     def active_turn(self, index: int) -> TurnPlan | None:
         """仅返回实际配置的回合；空回合与没有计划分别用对象和 None 表示。"""
