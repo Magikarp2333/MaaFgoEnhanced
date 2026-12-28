@@ -1,28 +1,40 @@
 <!-- markdownlint-disable MD033 MD041 -->
-<div align="center">
+# MaaFgo Enhanced
 
-<img alt="LOGO" src="https://raw.githubusercontent.com/xlxyvergil/MaaFgo/main/1.png" width="256" height="256" />
+**模块化改造与功能增强 · 源码审阅版**　基于 [xlxyvergil/MaaFgo 的 596fc900](https://github.com/xlxyvergil/MaaFgo/commit/596fc900ffd46eb8e7305d6cd9cb54a828655adb) · 2026-12-28
 
-# MaaFgo
+这次改造从一个维护问题出发。比如地图导航遇到空屏，想验证“还能滑几次、何时停止”，原来要顺着截图、识别和点击流程读代码。现在把匹配分数和本帧锚点交给 [NavigationState](agent/modules/navigation/map.py)，就能在没有设备的情况下复现判断。截图、滑动和点击仍由[原生动作](agent/custom/general_navigation_action.py)完成。
 
-基于图像识别的 FGO 自动化助手，支持原生自动战斗、自动编队和日常养成。<br>
-提供 Windows 桌面版与 Android 测试版，支持国服与日服资源。<br>
-由 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 强力驱动。<br>
-<a href="https://github.com/xlxyvergil/MaaFgo" target="_blank" style="font-weight: bold;">🔗 项目仓库</a><br>
-🌟 觉得好用就在仓库右上角点个 Star 吧 🌟
+同样的分工已扩展到 14 个业务模块。战斗识别、满绊换人、个人 BOX 和任务调度也有功能变化。**如果只看一处，建议先看地图导航的 5 个文件。** [查看独立提交的范围和复现方法](UPSTREAM.md)
 
-</div>
+| 想了解什么 | 从这里开始 |
+| --- | --- |
+| 代码如何分层，规则与执行在哪里交接 | [架构图与调用示例](ARCHITECTURE.md) · [14 个模块索引](docs/module-foundations.md) |
+| 哪些功能默认生效，哪些要单独开启 | [功能与影响](FEATURES.md) · [相对上游的变化](CHANGELOG.md) |
+| 哪些结论来自测试、历史回放或真实设备 | [本次验证和已知限制](TESTING.md) |
+| 是否能先合入一部分 | [审阅顺序、依赖和拆分建议](UPSTREAM.md) |
 
-<p align="center">
-  <img alt="Python" src="https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white">
-  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Android-blueviolet">
-  <img alt="license" src="https://img.shields.io/github/license/xlxyvergil/MaaFgo">
-  <br>
-  <img alt="commit" src="https://img.shields.io/github/commit-activity/m/xlxyvergil/MaaFgo">
-  <img alt="stars" src="https://img.shields.io/github/stars/xlxyvergil/MaaFgo?style=social">
-</p>
+### 不接设备，先跑一个例子
+
+在源码根目录用 Python 3.12 执行以下命令。只需标准库，无需账号、模拟器或 MaaFramework。
+
+```powershell
+python -B -S -m unittest discover -s tests -p "test_module_map.py" -v
+```
+
+这 5 项测试覆盖独立导入、模板冲突、空屏后的坐标失效、滑动停滞与原地重试。要看更完整的业务链路，可以从[羁绊规则](agent/modules/bond/policy.py)读到[结算处理](agent/custom/bond_stop_action.py)。
+
+### 使用范围
+
+- 这是社区贡献预览，开发使用了 AI 辅助编程。下方的发布包、界面截图和下载说明来自原项目。上游发布包不包含本分支的新增功能。
+- 查看增强版编辑器需用 Node.js 22 运行 `npm --prefix web/battle-editor ci` 和 `npm --prefix web/battle-editor run build`。源码副本优先使用本机构建的 `dist`。没有构建时可能看到上游静态界面。
+- 本次验证以 Windows 离线环境为主。部分功能会改写本地库存、保存游戏编队或消耗资源。只审阅代码时无需导入个人数据、配对桌面或启动任务。
 
 ---
+
+## MaaFgo 使用指南
+
+下文沿用[原项目](https://github.com/xlxyvergil/MaaFgo)的使用说明，并补充本分支的数据导入入口。增强功能的启用条件与平台限制见[功能表](FEATURES.md)。
 
 **快速导航**　[下载](#下载与版本选择) · [界面预览](#界面预览) · [功能一览](#功能一览) · [Windows 上手](#windows--mxu-快速开始) · [Android 上手](#android--apk-快速开始) · [常见问题](#常见问题) · [使用与维护文档](#使用与维护文档)
 
@@ -81,6 +93,8 @@ Android 安装和授权见 [安卓使用说明](./Android/README.md)。已有 CD
 - **助战筛选** · 按从者、礼装、满破和技能条件查找，支持同槽多个礼装候选，也可读取 Chaldea 配置。
 
 ### 🧩 自动编队与羁绊优化
+
+- **[国服 BOX 自动周回](docs/farm.md)** · 从个人练度搜索纯宝具打法，使用 Chaldea Laplace 逐面回放，优化有效羁绊并复验。从目标关卡的助战页开始自动编队和连续战斗。提供命令行与项目 MCP 入口。
 
 - **Chaldea 自动编队** · 导入方案后还原从者、助战位置与御主礼装，可选自动编成概念礼装。[自动编队说明](./docs/Chaldea自动编队使用说明.md)
 - **羁绊补齐** · 用剩余 COST 给导入方案或当前队伍补齐从者和羁绊礼装。扫描个人从者与礼装库后，可加快后续编队。
@@ -218,9 +232,9 @@ MaaFgo 默认使用**原生自动战斗**，无需安装或启动 BBchannel。�
 
 #### 启用快速羁绊编队
 
-1. 从游戏主界面运行“构建个人从者礼装库”。
+1. 国服可从终端首页运行「数据导入 → 国服 Box 数据导入」，一轮读取持有清单及练度。核验好友 ID 后，可在「个人 Box → 数据导入」使用 FGO Stat Exporter 登录 JSON 建立清单或仅补缺。Windows 还可以打开外置原版 EXE，接收本次另存的 JSON 自动更新 Box。详见[数据导入模块](docs/data-import.md)。
 2. 选择扫描“从者和礼装”“仅从者”或“仅礼装”；礼装可扫描全部 4/5 星或仅羁绊礼装。
-3. 等待任务完整扫描到列表底部。结果保存在 `config/Inventory/player_servants.json` 和 `config/Inventory/player_equips.json`。
+3. 等待任务完整扫描到列表底部。结果保存在当前数据目录的 `config/Inventory/player_servants.json` 和 `config/Inventory/player_equips.json`。绑定国服账号后，请按[账号目录说明](docs/box-ocr.md)查找。
 4. 在羁绊补齐任务中开启对应的本地库选项。
 
 扫描采用完成后原子替换；任务中止、超时或识别失败时，会保留已有的有效库存文件。
@@ -300,7 +314,7 @@ MaaFgo 默认使用**原生自动战斗**，无需安装或启动 BBchannel。�
 | 只想找指定礼装，不限制助战从者 | 选择自定义助战，将英灵设为“0-不要求英灵”，再配置礼装与满破条件；此时不检查从者、技能、宝具或等级 |
 | 编辑器链接打不开 | 先运行软件目录的 CMD 或编辑器启动任务。服务默认使用 `127.0.0.1:18765`，同机一次只运行一份安装目录的编辑器 |
 | 保存或导入方案后，实战动作与预期不同 | 核对御主礼装、实际编队、养成与累计回合。指定普通卡未抽到时由所选补牌策略补齐；新方案先观察一场，BBC 转换还需核对转换提醒 |
-| 召唤、出售或切换账号后，本地库不准确 | 重新运行“构建个人从者礼装库”；库存不按账号或区服自动隔离 |
+| 召唤、出售或切换账号后，本地库不准确 | 国服先核验好友 ID，再导入对应清单。日服请继续使用独立工程 |
 | 任务失败需要反馈 | 附客户端版本、区服、任务与选项、起始页面截图及日志；安卓另附设备型号、系统、架构、Shizuku / Root 和前台 / 后台模式。QQ群：`1102496882` |
 
 “特殊助战情况处理”在普通任务中默认关闭，在“自动幕间副本”和“挑战强化本”中默认开启。开启后，刷新 5 次并查完最后一轮仍找不到目标时，会选择首个可用助战，跳过本场 Chaldea 编队、羁绊补齐与战斗计划，使用原生默认策略。

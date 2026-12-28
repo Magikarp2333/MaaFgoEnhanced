@@ -1,0 +1,54 @@
+# 国服 BOX 自动配队与同关周回
+
+本功能在 Maa 增强项目中提供命令行和 MCP 两个入口。计算在本机完成，不需要大模型密钥。执行时从**指定关卡的助战选择页**开始。当前不能从该画面独立核实关卡 ID 或账号，所以先核对设备、账号和关卡。日服只预留区服入口，任务会在读取 BOX 前拒绝。
+
+## 初次使用
+
+在 Windows x64 项目根目录使用 Python 3.11 或以上。实际刷本要用已配置本项目依赖的 Python，Windows 包可把示例中的 `python` 换成 `.\python\python.exe`。
+
+1. 安装一次计算组件。已有同版本组件可跳过。安装器从 FGO-MAA 发布包提取 Laplace、许可证、对应源码和公开游戏资料，不安装另一个客户端。下载包约 260 MB，安装前按固定 SHA-256 校验。
+2. [导入本机 BOX](farm-box.md)。已绑定的国服工程请先用[工坊导入](data-import.md)核验同一好友 ID，跳过下面两条 Chaldea 命令。未绑定的独立工程可先只读查看账号索引，再把例子中的 1 改为目标账号的序号。已有完整 BOX 可跳过此步。
+3. 检查关卡。示例为冬木「爆炸中心地」第三阶段。编号和小节必须与目标一致。可以从工坊关卡资料或 Chaldea 关卡详情取得。
+
+```powershell
+python -B -X utf8 tools/install_farm_laplace.py
+python -B -X utf8 tools/import_farm_box.py 'D:\Example\Chaldea\userdata\user\userdata.json' --list
+python -B -X utf8 tools/import_farm_box.py 'D:\Example\Chaldea\userdata\user\userdata.json' --user-index 1
+python -B -X utf8 tools/farm.py 93000002 3 --inspect
+```
+
+安装器也可接受 `--archive` 指定原始发布包。国服有完整敌方资料时直接使用。若只有关卡元数据，`--inspect` 会列出同关日服敌人的位置、职阶和血量。确认与实际关卡一致后，才在命令中填写返回的 `--jp-enemy-hash`。这只替换敌人，关卡条件、羁绊、从者、礼装及技能仍取国服数据。两服关键字段冲突、多敌方样本、出战限制、换血条、场地 AI 或不支持的敌方脚本会阻断。已有完整国服 Atlas NiceQuestPhase 时，可放在 `config/Farm/public/CN/quest/关卡ID_小节.json` 覆盖发布包缓存。
+
+## 一条命令搜索、配队和刷本
+
+默认只试算。下例显式选择了上述冬木小节的日服敌人样本。其他关卡请重新检查，有国服敌人时省略该参数。
+
+```powershell
+python -B -X utf8 tools/farm.py 93000002 3 --jp-enemy-hash 1_0501_b174478 --count 2 --max-trials 6
+```
+
+- 加 `--save` 会新建 `config/Battle/Farm-CN-*.json`，完成原生预检后停止。未配置设备时仍能保存。
+- 加 `--execute --adb "实际的 adb.exe 路径" --device "实际设备地址"` 才会按同一条命令自动选助战、修改游戏编队、换装、执行战斗并连续刷到目标次数。会消耗 AP。设备须已授权且停在目标关卡的助战页。请先用 1 场验收，关闭游戏内二次技能确认。成功依据是实际结算计数等于请求次数。
+- `--count` 默认为 1。严格执行时关闭补体、令咒、茶壶、梦火、运行时二次补位及任意助战兜底。助战找不到、必要礼装缺失、动作被跳过、宝具不可用、未按计划换面或结算不符时停止。若已开战，失败停止不会退还消耗。Ctrl+C 请求中断。
+- 可用 `--attacker` 指定打手，重复 `--exclude` 排除自有从者，`--mystic-code-id` 指定衣服。填游戏内部 ID。`--cost-limit` 默认 117，按账号实际值调整。`--max-trials` 控制候选数，默认 24，最多 100。缺失公开资料按需从 Atlas 获取，`--offline` 仅用缓存。不会上传原始 BOX。关卡、技能和卡片 ID 可能用于公开请求。
+- 每条输出是一个 JSON 对象。最后的搜索结果有 `stats`、`alternatives`、`turns`、`replay`、`forecast` 和工坊 `data`。`replay` 列出开炮前 NP、逐目标伤害、回收及战后读数。返回码 2 表示参数、依赖或搜索失败，3 表示预检未放行，4 表示实际完成数或任务状态未达目标。
+
+## MCP
+
+沿用[项目 MCP 配置](agent-mcp.md)。多实例的每次调用都指定同一 `instance`。不需要打开浏览器。
+
+1. `farm_quest({"questId":93000002,"phase":3})` 查看敌方来源和样本。
+2. `farm_search({"questId":93000002,"phase":3,"options":{"jpEnemyHash":"1_0501_b174478","count":2,"costLimit":117,"maxTrials":6}})` 异步启动。选项另支持 `attacker`、`mysticCodeId`、`exclude` 和 `offline`。
+3. 用返回的 `searchId` 调 `farm_status`。每实例只保留最近一次搜索。`farm_cancel` 会在当前计算结束后停止后续处理。未达 `ready` 不能保存。
+4. 用相同 `searchId` 调 `farm_prepare` 新建作业，把返回的 `request` 原样传给 `preview_job`。同一次搜索重复准备返回同一个作业。生成后变更 BOX、关卡样本或作业，要重新搜索。
+5. 在玩家已要求实际出击且 `canStart` 为真时，用返回的单次 `planId` 调 `start_job`，再用 `status` 查 `progress.completed`。不要将自动生成文件作为普通 MXU 作业手动启动，严格模式由上述原生入口注入。
+
+## 计算口径和边界
+
+[候选搜索](farm-search.md)使用 BOX 及工坊图鉴做有界搜索，支持 1～3 波普通周回。筛选时使用项目已有的中日合并目录，最终技能和宝具逐个回查国服版本。第一轮用可用自有后排补齐六人。逐波核验通过后，锁定主力、换人位、助战与必要礼装，交给项目的羁绊优化器补齐剩余位置，再按实际练度重放最终六人队。只对通过两次的候选按计划场次的有效羁绊降序排列，同分比较溢出、回合数、点击数、伤害余量和 COST。
+
+结果是预算内已验证候选中的估计最优值。常驻礼装收益受灵基和灵衣影响，活动特加不在当前评分内。缺少累计点数时，`unknownCapSlots` 列出无法精确扣除溢出的号位。本次选择一套固定队伍，期间不自动换满绊成员。未指定的技能和宝具版本按国服开放进度推定强化，已知未通关的强化不计入，特殊选项、冠位机制和依赖随机发牌的打法暂不支持。同名自有个体、衣服与礼装实际等级无法仅凭头像确认。
+
+计算核心来自 [Chaldea Laplace](https://github.com/chaldea-center/chaldea/blob/9970a57a7d150d5d551f583f6b2c4862a9f7e798/lib/app/battle/models/battle.dart)，通过 [FGO-MAA 发布包](https://github.com/FORSTNOVA/fgomaa/releases/tag/v1.0.0-preview.20261206) 的[无界面适配器](https://github.com/FORSTNOVA/fgomaa/blob/02ce90d199205aa883097d71e492d864d0fd0add/integrations/laplace/manual_simulator.dart)调用，协议 4，手动固定序列。每次回放使用独立进程与临时目录。运行时禁止直接联网，无法处理的缺失资料会拒绝该方案。引擎来源、许可证、适配器与对应源码在 `config/Farm/v1.0.0-preview.20261206/engine/`。这些依赖不进入 Git。
+
+稳定判定使用伤害乱数 0.900、实际 NP 与冷却、指定技能目标和逐波清场。显式随机分支、即死依赖与识别出的未实现效果会被拒绝。单条最低伤害轨迹不能证明所有随机分支，特别是敌方 AI、额外机制、实际助战版本和击杀时机改变回收的情形。始终以实际结算为准。
