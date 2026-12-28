@@ -120,7 +120,43 @@ def normalize_box(raw, region="CN", *, allow_empty=False):
     return result
 
 
-def _inventory_box(root, region):
+def _captured_rows(details, kind, status, rows):
+    # The standalone inventory scanner may replace player_*.json without
+    # seeing duplicate copies. Never promote scanned or storage-only IDs.
+    if status.get("source") == "capture":
+        _check(status.get("capturedAt") == details["capturedAt"], "登录快照与库存时间不一致，请重新导入完整快照。")
+        return rows
+    roster = details["roster"]
+    _check(isinstance(roster, dict) and isinstance(roster.get(kind), dict), "登录快照持有清单无效。")
+    held = {}
+    for key, copies in roster[kind].items():
+        identity = _number(key, "持有编号")
+        count = _number(copies, "持有张数")
+        prior = rows.get(identity, {})
+        held[identity] = {**prior, "copies": max(count, _number(prior.get("copies", 1), "持有张数"))}
+    return held
+
+
+def _legacy_caps(root, details, status, snapshot):
+    """Old full imports kept the shared cap exclusively in player_servants.json."""
+    if (status.get("source") != "capture" or status.get("capturedAt") != details["capturedAt"]
+            or not snapshot.get("lastScan")):
+        return
+    raw = read_snapshot(within(root / "config/Inventory/player_servants.json", root))
+    if raw.get("captured_at") != details["capturedAt"]:
+        return
+    for item in raw["servants"]:
+        cap = item.get("bond_limit")
+        if type(cap) is not int or not cap or item.get("bond_level") != cap:
+            continue
+        row = snapshot["servants"].get(str(item["id"]))
+        if row and row.get("bond_level", 0) <= cap and row.get("bond_limit", 0) <= cap:
+            row.update(bond_level=cap, bond_limit=cap)
+            if "bondValue" in item:
+                row["bondValue"] = item["bondValue"]
+
+
+def _inventory_box(root, region, snapshot):
     tables = read_inventory(root)
     status, own = tables["servants"]
     ce_status, ces = tables["equips"]
@@ -129,7 +165,17 @@ def _inventory_box(root, region):
         _check(info.get("region", region) == region, "库存来源的区服与当前实例不符。")
     training = {r["svtId"]: r for r in list_training(root)}
     warnings = ["使用本工程库存及已登记练度，请核对账号、当前等级、灵基和强化版本。"]
-    if not ce_status["available"]:
+    details = None
+    if region == "CN":
+        from ..stat_import import read_details
+        details = read_details(root)
+        if details and "roster" in details:
+            own = _captured_rows(details, "servants", status, own)
+            ces = _captured_rows(details, "equips", ce_status, ces)
+            warnings.append("按本账号完整登录快照确认持有与练度，扫描结果仅补充缺项。")
+        elif details:
+            _legacy_caps(root, details, status, snapshot)
+    if not ce_status["available"] and not ces:
         warnings.append("礼装库不可用，仅尝试无需自有战斗礼装的队伍。")
     servants = {}
     for sid, row in own.items():
@@ -142,10 +188,22 @@ def _inventory_box(root, region):
                          "bondValue": row.get("bondValue")}
     equips = {eid: {"lv": r.get("level"), "limitBreak": r.get("limit_break") if r.get("limit_break_known") else None}
               for eid, r in ces.items()}
+    for eid, row in ces.items():
+        if details and _number(row.get("copies", 1), "礼装张数") > 1:
+            # The imported level is the minimum across matching copies. OCR
+            # cannot prove which one it saw, even if the portrait is unique.
+            seen = snapshot["equips"].get(str(eid), {})
+            for key in ("lv", "limitBreak"):
+                origin = seen.get("_observed", {}).get(key)
+                if not (isinstance(origin, list) and origin and origin[0] == "login"):
+                    seen.pop(key, None)
+                    if ce_status.get("source") != "capture":
+                        equips[eid].pop(key, None)
     return {"region": region, "servants": servants, "equips": equips}, warnings
 
 
 def _apply_overrides(raw, patch, region):
+    from ..box_scan import discard_stale_points
     _check(isinstance(patch, dict) and _region(patch.get("region", region)) == region and
            not patch.keys() - {"region", "supports", "mysticCodes", "servants", "equips"}, "覆盖文件区服或字段不符。")
     result = dict(raw)
@@ -160,6 +218,8 @@ def _apply_overrides(raw, patch, region):
             _check(isinstance(unknown, list) and all(isinstance(k, str) for k in unknown), "未确认字段列表无效。")
             target["uncertain"] = [f for f in unknown if f not in update]
             _check("uncertain" not in update, "请为未知字段填写实际数值。")
+            if field == "servants":
+                discard_stale_points(target, update)
             target.update(update)
         result[field] = base
     if "supports" in patch:
@@ -185,19 +245,19 @@ def read_snapshot(path):
 
 def load_box(root, region="CN", *, allow_empty=False):
     from ..box_accounts import current
+    from .. import box_scan
+    from ..ai_team.training import _declared
     root, binding = current(root)
     region = _region(region)
     base = root / "config/Farm" / region
     path = within(base / "box.json", root)
     overrides = within(base / "overrides.json", root)
+    snapshot = box_scan.load(root)
     if path.exists():
         raw, warnings = read_snapshot(path), []
         _check(_region(raw.get("region")) == region, "BOX 区服与当前实例不符。")
     else:
-        raw, warnings = _inventory_box(root, region)
-    from .. import box_scan
-    from ..ai_team.training import _declared
-    snapshot = box_scan.load(root)
+        raw, warnings = _inventory_box(root, region, snapshot)
     if snapshot.get("lastScan"):
         box_scan.overlay(raw, snapshot, _declared(root))
         warnings.append("已合并国服 Box 练度，请核对未确认的字段。")

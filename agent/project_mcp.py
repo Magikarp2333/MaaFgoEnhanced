@@ -390,9 +390,9 @@ class Backend(Endpoint):
         if name == "capabilities":
             return self._capabilities()
         if name == "farm_weekly":
-            from mission_solver.weekly import plan_week
+            from battle_editor.weekly_progress import account_plan
             try:
-                return plan_week(args, region=self.runner.layer)
+                return account_plan(self.root, args, region=self.runner.layer)
             except (ValueError, OSError) as exc:
                 raise EditorError("farm_weekly", str(exc), 422) from exc
         if name.startswith("farm_"):

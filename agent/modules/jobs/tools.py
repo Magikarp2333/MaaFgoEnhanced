@@ -7,7 +7,7 @@ from .native import KINDS
 
 
 TOOLS = {
-    "farm_weekly": ("离线选择国服周常 Free 本，按可规划目标最小化 AP。剩余量使用任务 ID，掉落等须手动核对。不会启动周回。",
+    "farm_weekly": ("离线选择国服周常 Free 本，优先使用绑定账号的登录快照和战后复核，手动剩余量按 ID 覆盖。缺项按未完成估算，不启动周回。",
                     {"date": "string", "remaining": "object", "questIds": "array", "maxWarId": "integer"}, []),
     "farm_quest": ("只读核对国服小节和敌方样本来源。若为 JP，请先核对，再用 jpEnemyHash 指定该样本。",
                    {"questId": "integer", "phase": "integer", "offline": "boolean"}, ["questId", "phase"]),

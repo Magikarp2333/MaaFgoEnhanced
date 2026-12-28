@@ -107,6 +107,8 @@ class JobSpec:
         elif state.get("externalBusy") or state.get("lockUnavailable") or state["status"] in ("external_busy", "lock_unavailable"):
             blocked.append(state.get("busyReason") or "外部占用或无法核实原生任务锁")
         risks = self.risks if self.kind == "project" else preview_risks(self.kind, self.policy, options)
+        if self.kind in ("weekly", "farm_rotate") and self.validation.get("boxOCR"):
+            risks.append({"code": "inventory", "label": "快照有缺项，将调整筛选和排序并用双帧 OCR 补充本账号练度"})
         return {"kind": self.kind, "layer": layer, "device": device,
                 "risks": risks, "riskLabels": [item["label"] for item in risks],
                 "name": self.name, "hash": self.hash, "count": self.count, "options": options,

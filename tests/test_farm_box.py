@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "tools")]
 
 from battle_editor.ai_team.training import update_training
+from battle_editor import box_accounts, box_scan, data_import
 from battle_editor.farm.box import load_box, normalize_box
 from battle_editor.storage import EditorError
 from import_farm_box import main, project_snapshot
@@ -19,6 +20,141 @@ from import_farm_box import main, project_snapshot
 CATALOG = {"servants": [{"id": 100100, "collectionNo": 2, "aliases": [100101]},
                         {"id": 200100, "collectionNo": 11}],
            "equips": [{"id": 9400010, "collectionNo": 1}]}
+
+
+class CapturedFarmTests(unittest.TestCase):
+    """The bound JSON is authoritative even if a later OCR pass finds more rows."""
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.home, _ = box_accounts.bind(self.root, "123456789012")
+        self.tables = {
+            "userGame": [{"friendCode": "123456789012"}],
+            "userSvt": [{"id": 7, "svtId": 100101, "lv": 90, "limitCount": 4,
+                         "treasureDeviceLv1": 2, "skillLv1": 10, "skillLv2": 9, "skillLv3": 10},
+                        {"id": 8, "svtId": 9400010, "lv": 12, "limitCount": 0}],
+            "userSvtCollection": [{"svtId": 100101, "friendshipRank": 9, "friendshipExceedCount": 0,
+                                   "friendship": 900000}],
+            "userEquip": [{"equipId": 210, "lv": 6}],
+        }
+
+    def install(self):
+        raw = {"response": [{"nid": "login", "resCode": 0}],
+               "cache": {"serverTime": 1786101234, "replaced": self.tables}}
+        catalog = {**CATALOG, "mysticCodes": [{"id": 210}]}
+        revision = lambda root: "test"
+        preview = data_import.preview_login(self.root, json.dumps(raw).encode(), catalog, revision, snapshot=True)
+        preview.commit(self.root, preview.key, revision)
+
+    def observe(self, stage, kind, sid, **values):
+        batch = box_scan.Observations(stage)
+        batch.pair(kind, sid, values, values)
+        return batch.save(self.root, 1)
+
+    def test_login_fields_win_and_missing_fields_are_filled(self):
+        self.install()
+        self.observe("skills", "servants", 100100, lv=101, skillLvs=[8, 8, 8], appendLvs=[1, 0, 0, 0, 0])
+        self.observe("details", "servants", 100100, tdLv=5, atkFou=500, hpFou=700)
+        self.observe("equips", "equips", 9400010, lv=35, limitBreak=True)
+        self.observe("mystic", "mysticCodes", 210, lv=10)
+        box = load_box(self.root)
+        hero = box["servants"][100100]
+        self.assertEqual((hero["lv"], hero["tdLv"], hero["skillLvs"]), (90, 2, [10, 9, 10]))
+        self.assertEqual((hero["atkFou"], hero["hpFou"], hero["appendLvs"]), (500, 700, [1, 0, 0, 0, 0]))
+        self.assertEqual(hero["uncertain"], [])
+        self.assertEqual(box["equips"][9400010]["lv"], 12)
+        self.assertIs(box["equips"][9400010]["limitBreak"], False)
+        self.assertEqual(box["mysticCodes"], {210: 6})
+        origins = box_scan.load(self.root)["servants"]["100100"]["_observed"]
+        self.assertEqual((origins["skillLvs"][0], origins["hpFou"][0]), ("login", "details"))
+
+    def test_bond_max_survives_reimport_until_explicitly_unlocked(self):
+        self.install()
+        self.assertEqual(load_box(self.root)["servants"][100100]["bondValue"], 900000)
+        self.observe("details", "servants", 100100, bond_level=10, bond_limit=10)
+        self.observe("details", "servants", 100100, bond_level=8, bond_limit=10)
+        for _ in range(2):
+            hero = load_box(self.root)["servants"][100100]
+            self.assertEqual((hero["bond_level"], hero["bond_limit"]), (10, 10))
+            self.assertNotIn("bondValue", hero)
+            self.install()
+        self.tables["userSvtCollection"][0].update(friendshipRank=10, friendshipExceedCount=1, friendship=1200000)
+        self.install()
+        hero = load_box(self.root)["servants"][100100]
+        self.assertEqual((hero["bond_level"], hero["bond_limit"], hero["bondValue"]), (10, 11, 1200000))
+
+    def test_legacy_scan_cannot_add_storage_or_promote_a_duplicate(self):
+        self.tables["userSvt"].extend([{"id": 9, "svtId": 200100, "lv": 50},
+                                       {"id": 10, "svtId": 200100, "lv": 90}])
+        self.tables["userSvtStorage"] = [{"id": 11, "svtId": 300100, "lv": 90}]
+        self.install()
+        scanned = {"schema_version": 1, "kind": "servants", "count": 2, "scan_complete": True,
+                   "source": "scan", "servants": [{"id": 200100}, {"id": 300100}]}
+        path = self.home / "config/Inventory/player_servants.json"
+        path.write_text(json.dumps(scanned), "utf8")
+        roster = load_box(self.root)["servants"]
+        self.assertEqual(set(roster), {100100})
+        self.assertEqual((roster[100100]["lv"], roster[100100]["bondValue"]), (90, 900000))
+
+    def test_weekly_supplement_does_not_replace_roster(self):
+        self.install()
+        before = load_box(self.root)
+        batch = box_scan.Observations("login")
+        self.assertEqual(batch.save(self.root, 0, weekly={"weekId": 5})["written"], 0)
+        self.assertEqual(load_box(self.root), before)
+        self.assertEqual(box_scan.load(self.root)["weekly"], {"weekId": 5})
+        with self.assertRaises(ValueError):
+            box_scan.Observations("details").save(self.root, 0, weekly={"weekId": 6})
+
+    def test_legacy_json_cap_is_not_reopened_by_stale_ocr(self):
+        self.tables["userSvtCollection"][0]["friendshipRank"] = 10
+        self.install()
+        summary = self.home / "config/Inventory/stat_cn.json"
+        details = json.loads(summary.read_bytes())
+        details.pop("roster")
+        summary.write_text(json.dumps(details), "utf8")
+        scan = self.home / box_scan.FILE
+        doc = json.loads(scan.read_bytes())
+        row = doc["servants"]["100100"]
+        row.update(bond_level=9)
+        row.pop("bondValue")
+        row["_observed"].update(bond_level=["details", "test"], bond_limit=["details", "test"])
+        scan.write_text(json.dumps(doc), "utf8")
+        hero = load_box(self.root)["servants"][100100]
+        self.assertEqual((hero["bond_level"], hero["bond_limit"], hero["bondValue"]), (10, 10, 900000))
+        self.assertEqual(json.loads(scan.read_bytes()), doc)
+
+    def test_duplicate_equips_cannot_borrow_another_copys_level(self):
+        self.tables["userSvt"].append({"id": 12, "svtId": 9400010, "limitCount": 0})
+        self.install()
+        self.observe("equips", "equips", 9400010, lv=100, limitBreak=True)
+        ce = load_box(self.root)["equips"][9400010]
+        self.assertEqual(ce["uncertain"], ["lv"])
+        self.assertIs(ce["limitBreak"], False)
+
+    def test_missing_bond_can_be_supplemented_without_replacing_held_roster(self):
+        original = self.tables.pop("userSvtCollection")
+        self.tables["userSvtCollection"] = []
+        self.install()
+        self.tables["userSvtCollection"] = original
+        raw = {"response": [{"nid": "login", "resCode": 0}],
+               "cache": {"serverTime": 1786101235, "replaced": self.tables}}
+        catalog = {**CATALOG, "mysticCodes": [{"id": 210}]}
+        revision = lambda root: "test"
+        preview = data_import.preview_login(self.root, json.dumps(raw).encode(), catalog, revision)
+        preview.commit(self.root, preview.key, revision)
+        hero = load_box(self.root)["servants"][100100]
+        self.assertEqual((hero["bond_level"], hero["bond_limit"], hero["bondValue"]), (9, 10, 900000))
+
+    def test_manual_new_bond_invalidates_old_distances(self):
+        folder = self.home / "config/Farm/CN"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder/"box.json").write_text(json.dumps({"region": "CN", "servants": {"100100": {
+            "bond_level": 9, "bond_limit": 10, "bondValue": 900000, "remaining": 4000}}}), "utf8")
+        (folder/"overrides.json").write_text('{"servants":{"100100":{"bond_level":10}}}', "utf8")
+        hero = load_box(self.root)["servants"][100100]
+        self.assertEqual((hero["bond_level"], hero["bond_limit"]), (10, 10))
+        self.assertNotIn("remaining", hero)
+        self.assertNotIn("bondValue", hero)
 
 
 class FarmBoxTests(unittest.TestCase):

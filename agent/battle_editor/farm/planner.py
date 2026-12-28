@@ -248,6 +248,10 @@ def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None, rot
         warnings.append("仅敌方编成使用指定日服样本。请确认国服敌人一致。")
     warnings.append("按已建模机制和最低伤害逐面验证。国服已开放的强化本与幕间强化默认生效，缺少实测记录时属于配队假设。")
     trials, passed, reasons = 0, [], Counter()
+    if rotation is None and box.get("accountTag"):
+        from ..weekly_progress import live_caps
+        opts["exclude"] = sorted(set(opts["exclude"]) | live_caps(root))
+        _exclude_caps(planner, box, opts)
     pool = candidates(box, quest, catalog, opts)
     if rotation is not None:
         _exclude_caps(planner, box, opts)
@@ -315,6 +319,12 @@ def check_saved(root, layer, data, count):
     box = _account(root)
     if fingerprint({k: v for k, v in box.items() if k != "warnings"}) != meta["boxDigest"]:
         raise EditorError("farm_stale", "BOX 已改变，请重新搜索。")
+    if box.get("accountTag"):
+        from ..weekly_progress import live_caps
+        team = data["team"]
+        owned = {m["svtId"] for m in team["onFieldSvts"] + team["backupSvts"] if m["supportType"] == "none"}
+        if owned & live_caps(root):
+            raise EditorError("farm_stale", "作业中已有结算确认满绊的自有从者，请重新配队。")
     quest, source = PublicData(root, offline=True).quest(meta["questId"], meta["phase"],
         data["quest"].get("enemyHash") if meta["enemySource"] == "JP" else None)
     if source != meta["enemySource"] or fingerprint(quest) != meta["questDigest"]:

@@ -30,6 +30,7 @@ def _require(condition, message):
 def _revision(root):
     root = data_root(root)
     files = ["Inventory/player_servants.json", "Inventory/player_equips.json", "Inventory/box_cn.json", "Inventory/stat_cn.json",
+             "Inventory/farm_progress_cn.json",
              "BattleEditor/ai-team/training.json", "Farm/CN/box.json", "Farm/CN/overrides.json"]
     state = [str(root)]
     for name in files:
@@ -160,12 +161,9 @@ class BoxManagement:
     def dispatch(self, method, name, body):
         try:
             if method == "POST" and name == "weekly":
-                if __package__ and __package__.endswith(".battle_editor"):
-                    from ..mission_solver.weekly import plan_week
-                else:
-                    from mission_solver.weekly import plan_week
+                from .weekly_progress import account_plan
                 _require(isinstance(body, dict), "周常请求无效")
-                return plan_week(body)
+                return account_plan(getattr(self, "root", None), body)
             with self.lock:
                 if method == "GET" and name == "":
                     return self._display()

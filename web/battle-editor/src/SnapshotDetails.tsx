@@ -4,13 +4,14 @@ import {api} from './api';
 const names = {items:'道具', coins:'从者硬币', clears:'关卡通关', storage:'保管室', copies:'同名从者'};
 type Category = keyof typeof names;
 type Delta = {total:number; added:number; removed:number};
+type Weekly = {weekId:number; remaining:Record<string,number>; total:number};
 export type SnapshotInfo = {
   mode:'snapshot'; roster:{servants:Delta; equips:Delta}; bonds:number;
-  qp:number|null; counts:Record<Category,number|null>;
+  qp:number|null; counts:Record<Category,number|null>; weekly?:Weekly|null;
 };
 type Card = {lv?:number; tdLv?:number; skillLvs?:number[]; appendLvs?:number[]; atkFou?:number; hpFou?:number};
 type Details = {
-  capturedAt:string; qp:number|null;
+  capturedAt:string; qp:number|null; weekly?:Weekly|null;
   items:Record<string,number>|null; coins:Record<string,number>|null; clears:Record<string,number>|null;
   storage:{id:number; lv:number|null}[]|null;
   copies:{id:number; name:string; bond:number|null; cards:Card[]}[];
@@ -20,11 +21,19 @@ function counts(data:SnapshotInfo['counts']){
   return (Object.keys(names) as Category[]).map(k=>names[k]+' '+(data[k]??'未知')).join(' · ');
 }
 
+function WeeklyCoverage({weekly}:{weekly?:Weekly|null}){
+  if(!weekly?.total)return <small>快照没有可用的周常进度，自动周常会从游戏画面补读。</small>;
+  const known=Object.keys(weekly.remaining).length;
+  return <small>快照包含 {known} / {weekly.total} 项周常进度，仅同周有效。
+    {known<weekly.total&&'启动自动周常时，缺项由 OCR 补读。'}</small>;
+}
+
 export function SnapshotSummary({info}:{info:SnapshotInfo}){
   const delta=(row:Delta)=>row.total+' 种（新增 '+row.added+'，移出 '+row.removed+'）';
   return <>
     <div className="bx-tools"><b>手持从者 {delta(info.roster.servants)}</b><b>概念礼装 {delta(info.roster.equips)}</b>已知羁绊 {info.bonds} 种</div>
     <small>QP {info.qp?.toLocaleString()??'未知'} · {counts(info.counts)}</small>
+    <WeeklyCoverage weekly={info.weekly}/>
     <div className="bx-warn">确认后会备份并替换已有清单和练度，文件中缺少的条目也会移出。保管室和同名从者仅供查看。</div>
   </>;
 }
@@ -55,6 +64,7 @@ export function SnapshotDetails({tag}:{tag:string}){
   const rows=detailRows(data,category)?.filter(([id,label])=>(id+' '+label).includes(query.trim()));
   return <section className="bx-card bx-import">
     <div className="bx-line"><h3>最近导入的 JSON 快照</h3><span>{new Date(data.capturedAt).toLocaleString()}</span></div>
+    <WeeklyCoverage weekly={data.weekly}/>
     <div className="bx-tools">
       <b>QP {data.qp?.toLocaleString()??'未知'}</b>
       <select aria-label="快照明细类型" value={category} onChange={e=>{select(e.target.value as Category);search('');show(50)}}>

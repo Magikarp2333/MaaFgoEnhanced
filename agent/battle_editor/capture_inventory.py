@@ -144,7 +144,7 @@ def load_capture(raw):
         raise EditorError('capture_inventory_not_json', '无法读取抓包 JSON。请选择完整的 FGO Stat Exporter 或 toplogin 文件。') from None
 
 
-def project_capture(document, catalog, *, detailed_bond=False):
+def project_capture(document, catalog, *, detailed_bond=False, allow_missing_bond=False):
     responses = document.get('response') if isinstance(document, dict) else None
     if not isinstance(responses, list) or not any(
         isinstance(row, dict) and row.get('nid') == 'login' and _integer(row.get('resCode')) == 0
@@ -158,7 +158,8 @@ def project_capture(document, catalog, *, detailed_bond=False):
     # The login response applies replacements after deletions and updates.
     # A fully replaced table is authoritative, and deltas alone cannot build a library.
     held = _snapshot_table(replaced, 'userSvt', 'id')
-    collection = _snapshot_table(replaced, 'userSvtCollection', 'svtId')
+    collection = ({} if allow_missing_bond and 'userSvtCollection' not in replaced
+                  else _snapshot_table(replaced, 'userSvtCollection', 'svtId'))
 
     servants_by_id = {row['id']: row for row in catalog['servants']}
     aliases = {alias: row['id'] for row in catalog['servants'] for alias in row.get('aliases', [])}

@@ -15,6 +15,9 @@ def project_inventory(root, document, kind):
             continue
         sid = str(row.get("id"))
         view = dict(row)
+        if kind == "servants":
+            from .box_scan import discard_stale_points
+            discard_stale_points(view, observed[kind].get(sid, {}))
         for field, value in observed[kind].get(sid, {}).items():
             if field == "_observed":
                 continue

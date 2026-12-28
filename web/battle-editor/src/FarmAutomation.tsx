@@ -35,8 +35,9 @@ export function FarmAutomation({disabled,cost,farm}:{disabled:boolean;cost:numbe
           <option value="replan">允许重新选择战斗核心</option>
         </select></label>
       </div>
-      <small>{weekly?'按当天游戏内进度逐场复核。冬木、奥尔良和初级日常使用原生自动战斗，离线估算的日期、剩余量和候选限制不参与执行。':
+      <small>{weekly?'自动读取本周快照和最近复核进度，缺项用 OCR 补读，战后按游戏实际进度重新选本。冬木、奥尔良和初级日常使用原生自动战斗，离线选本的日期、手填数量和候选限制不参与执行。':
         farm?'沿用上方关卡、计划场数和试算条件。每次换人后重新回放，指定打手仍会保留。':'请先在上方核对关卡和敌方样本。'}</small>
+      <small>配队优先使用已导入的练度和羁绊，保留手动修正。结算时以游戏确认的满绊号位为准。</small>
       <small>从国服终端首页启动。把参数交给项目 MCP 的 preview_job 核对账号和预算。启动后会另存作业、调整队伍并消耗自然 AP。</small>
       {ready&&<><textarea aria-label="预检参数" readOnly value={request} onFocus={e=>e.target.select()}/>
         <div className="bx-tools"><button type="button" className="button" onClick={copy}>复制预检参数</button>

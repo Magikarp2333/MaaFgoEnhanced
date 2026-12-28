@@ -35,6 +35,8 @@ ENHANCED_MODULES = (
     "custom/story_bond.py",
     "custom/farm_route_action.py", "battle_editor/farm/routes.py", "battle_editor/farm/automation.py",
     "battle_editor/data_import.py", "battle_editor/stat_import.py", "battle_editor/farm/login.py",
+    "battle_editor/weekly_progress.py",
+    "battle_editor/farm/repair.py",
     "battle_editor/stat_fields.py",
     "battle_editor/box_accounts.py", "custom/box_friend.py",
     "custom/box_vision.py", "custom/box_scan_action.py", "custom/box_tour.py", "battle_editor/box_scan.py",

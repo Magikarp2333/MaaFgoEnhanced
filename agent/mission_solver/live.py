@@ -10,7 +10,7 @@ def _clean(text):
     return re.sub(r"[^0-9a-z\u3400-\u9fff]", "", unicodedata.normalize("NFKC", text).lower())
 
 
-def read_rows(goals, words):
+def read_rows(goals, words, *, required=None):
     """Require both the mission text and its own counter, never rely on list order."""
     labels = {g["id"]: _clean(re.split(r"[（(]", g["description"])[0]) for g in goals}
     rows, counters = [], []
@@ -51,6 +51,9 @@ def read_rows(goals, words):
         if not nearby or (len(nearby) > 1 and nearby[1][0]-nearby[0][0] < 15):
             continue
         key = nearby[0][1]
+        # Keep neighbours for layout disambiguation but ignore their readings.
+        if required is not None and key not in required:
+            continue
         total = next(g["count"] for g in goals if g["id"] == key)
         if pair and (pair[1] != total or pair[0] > total):
             raise ValueError("周常计数与任务描述不一致")
@@ -99,7 +102,7 @@ def daily(day, kind):
     return dict(questId=qid, name=name+"初级", phase=1, warId=1002, ap=10, daily=kind, icon=icon)
 
 
-def next_battle(day, goals, remaining, stages):
+def next_battle(day, goals, remaining, stages, *, cleared=()):
     """Pick one attempt, including random drops. Never credit a predicted kill or drop."""
     validate_reading(goals, remaining)
     pending = [g for g in goals if remaining[g["id"]]]
@@ -115,11 +118,11 @@ def next_battle(day, goals, remaining, stages):
             return dict(stage, targets=groups[kind], party=party)
     free = [i for i, q in stages.items() if "daily" not in q]
     if free:
-        route = plan_week({"date": day, "questIds": free, "remaining": remaining})["route"]
+        route = plan_week({"date": day, "questIds": free, "remaining": remaining}, cleared=cleared)["route"]
         if route:
             row = route[0]
             return dict(stages[row["questId"]], targets=list(row["contribution"]), party=party)
         if party:
-            stage = min((stages[i] for i in free), key=lambda s: (s["ap"], s["questId"]))
+            stage = min((stages[i] for i in free), key=lambda s: (s["questId"] not in cleared, s["ap"], s["questId"]))
             return dict(stage, targets=groups[party], party=party)
     raise ValueError("剩余周常没有可验证的已开放路线，请核对关卡范围或手动处理特殊目标")

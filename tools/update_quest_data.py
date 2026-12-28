@@ -281,6 +281,12 @@ def _mission(em):
         return None  # 完成其余任务后自动完成
     result = {"id": em["id"], "description": c.get("conditionMessage") or em["name"],
               "count": c["targetNum"], "conds": []}
+    # The outer target is a progress counter. The nested targets are traits,
+    # classes or items, and are not keys in userEventMissionConditionDetail.
+    counters = c.get("targetIds") or []
+    if (c["condType"] == "missionConditionDetail" and len(counters) == 1
+            and type(counters[0]) is int and counters[0] > 0):
+        result["detailId"] = counters[0]
     parts = c.get("details", [])
     if c["condType"] != "missionConditionDetail" or len(parts) != 1:
         return result

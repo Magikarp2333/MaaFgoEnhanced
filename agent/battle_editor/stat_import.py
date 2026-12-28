@@ -14,7 +14,7 @@ from .capture_inventory import _integer, _snapshot_table
 from .farm.box import _apply_overrides, normalize_box, read_snapshot
 from .farm.login import project_login
 from .inventory_storage import save_capture_inventory
-from .stat_fields import TABLES
+from .stat_fields import MISSION_TABLES, TABLES
 from .storage import MAX_JSON_BYTES, EditorError, decode_json, utc_now, within
 
 DETAILS = "config/Inventory/stat_cn.json"
@@ -39,7 +39,7 @@ def validate_login(doc):
     _require(len(tables["userGame"]) == 1)
     player = tables["userGame"][0]
     owner = _integer(player.get("userId"))
-    for table in TABLES.keys() & tables.keys():
+    for table in (TABLES.keys() | MISSION_TABLES.keys()) & tables.keys():
         rows = tables[table]
         _require(isinstance(rows, list) and len(rows) <= 100_000)
         for row in rows:
@@ -110,21 +110,27 @@ def _observations(home, incoming, clears):
     for kind in ("servants", "equips"):
         for sid, row in incoming[kind].items():
             record(kind, sid, {k: v for k, v in row.items()
-                               if k not in row["uncertain"] and box_scan.valid(kind, k, v)
-                               and k not in ("bond_level", "bond_limit")})
+                               if k not in row["uncertain"] and box_scan.valid(kind, k, v)})
     for sid, lv in incoming["mysticCodes"].items():
         record("mysticCodes", sid, {"lv": lv})
-    box["quests"] = box_scan.load(home)["quests"]
+    old = box_scan.load(home)
+    box_scan.preserve_bond(old, box)
+    box["quests"] = old["quests"]
     quests = box_scan.rules()["quests"]
     for qid, count in (clears or {}).items():
-        if count and qid in quests:
-            record("quests", qid, {"state": "completed", "phase": quests[qid]["final"]})
+        if qid in quests:
+            if count:
+                record("quests", qid, {"state": "completed", "phase": quests[qid]["final"]})
+            elif qid not in box["quests"]:
+                # An explicit zero is evidence against assuming an unlocked upgrade.
+                record("quests", qid, {"state": "available", "phase": 0})
     written = sum(len(box[k]) for k in ("servants", "equips", "mysticCodes"))
     box["lastScan"] = {"stage": "login", "at": now, "pages": 0, "written": written, "review": []}
     return box, dict(totals)
 
 
 def build_snapshot(home, doc, catalog, summary, notices):
+    from .weekly_progress import project_week
     tables = doc["cache"]["replaced"]
     if not summary["servants"] or not summary["captured_at"]:
         raise EditorError("box_snapshot_incomplete", "完整导入需要可识别的手持从者和服务器时间。请重新导出或改用仅补缺。")
@@ -136,8 +142,8 @@ def build_snapshot(home, doc, catalog, summary, notices):
         raise EditorError("box_snapshot_custom", "此账号启用了独立的 Farm/CN/box.json。请先备份并移走该文件，或改用仅补缺。", 409)
     for row in summary["servants"]:
         _require(all(row[k] is None or box_scan.valid("servants", k, row[k]) for k in ("bond_level", "bond_limit")))
-    copies = {}
-    raw = project_login(doc, catalog, notices, summary=summary, copies=copies)
+    copies, partial = {}, {}
+    raw = project_login(doc, catalog, notices, summary=summary, copies=copies, partial_skills=partial)
     registered = {r["id"] for r in catalog["mysticCodes"]}
     raw["mysticCodes"] = {str(_integer(k)): v for k, v in raw["mysticCodes"].items() if _integer(k) in registered}
     incoming = normalize_box(raw, allow_empty=True)
@@ -156,12 +162,16 @@ def build_snapshot(home, doc, catalog, summary, notices):
                    for r in stored.values()]
     details = {"schema": 1, "region": "CN", "capturedAt": summary["captured_at"],
                "qp": _number(qp) if qp is not None else None, "storage": storage,
+               "roster": {kind: {str(r["id"]): r["copies"] for r in summary[kind]}
+                          for kind in ("servants", "equips")},
                "items": _counts(tables, "userItem", "itemId", "num"),
                "coins": _counts(tables, "userSvtCoin", "svtId", "num"),
                "clears": _counts(tables, "userQuest", "questId", "clearNum"),
                "copies": [{"id": r["id"], "name": r["name"], "bond": r["bond_level"], "cards": copies[r["id"]]}
                           for r in summary["servants"] if r["id"] in copies]}
     box, fields = _observations(home, incoming, details["clears"])
+    if partial:
+        box["partialSkills"] = partial
     inventory = read_inventory(home)
     change = {}
     for kind in ("servants", "equips"):
@@ -176,4 +186,9 @@ def build_snapshot(home, doc, catalog, summary, notices):
               "bonds": sum(r["bond_limit"] is not None for r in summary["servants"]),
               "counts": {k: len(details[k]) if details[k] is not None else None
                          for k in ("storage", "items", "coins", "clears", "copies")}}
+    weekly = project_week(tables, summary["captured_at"])
+    if weekly is not None:
+        details["weekly"] = public["weekly"] = weekly
+    if not weekly or len(weekly["remaining"]) < weekly["total"]:
+        notices.append("周常进度缺失或读数冲突的项目将在自动周常启动时通过游戏画面复核。")
     return Snapshot(summary, box, details), public

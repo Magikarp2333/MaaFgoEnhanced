@@ -5,11 +5,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..box_accounts import current
+from .. import weekly_progress
 from ..local_runner import options
 from ..native_jobs import build_job
 from ..project_runner import _checkpoint, _resume, _session
 from ..storage import BattleStorage, EditorError
-from . import planner
+from . import planner, repair
 from .routes import available, cn_day, navigation
 
 if __package__.endswith(".battle_editor.farm"):
@@ -31,9 +32,9 @@ def _week(day):
     return week
 
 
-def _digest(root):
-    box = planner._account(root)
-    if len(box["servants"]) < 5 or not box["mysticCodes"]:
+def _digest(root, *, box=None, repair_mystic=False):
+    box = planner._account(root) if box is None else box
+    if len(box["servants"]) < 5 or (not box["mysticCodes"] and not repair_mystic):
         raise ValueError("请先导入至少五名自有从者和御主礼装")
     return planner.fingerprint({k: v for k, v in box.items() if k != "warnings"})
 
@@ -80,7 +81,7 @@ def configure(plan, runner, opts):
     plan.count = opts["count"]
     plan.battle_options = deepcopy(opts)
     plan.policy = dict(maxAP=opts["maxAP"], refills={}, flameLimits={}, seals=0, disableRecovery=True)
-    _, account = current(runner.root)
+    home, account = current(runner.root)
     plan.validation = dict(date=day, weekId=week.get("id"), rotation=mode, candidates=len(stages),
                            strategy=strategy, dailyStrategy="native" if weekly else None,
                            goals=goals, account=account and account["label"],
@@ -95,8 +96,23 @@ def configure(plan, runner, opts):
     if not account:
         plan.blockers.append("须先从国服终端核验好友 ID 并导入 BOX")
         return
-    plan.route = dict(stages=stages, search=search, hashes=hashes, tag=account["tag"],
-                      box=_digest(runner.root), schedule=planner.fingerprint(week))
+    box = planner._account(runner.root)
+    caps = sorted(weekly_progress.live_caps(runner.root))
+    scope = dict(exclude=sorted(set(caps).union(search.get("exclude", ()))),
+                 mysticCodeId=search.get("mysticCodeId", 0))
+    gaps = repair.requests(runner.root, box, scope)
+    plan.validation["boxOCR"] = {stage: len(rows) for stage, rows in gaps.items()}
+    plan.route = dict(stages=stages, search=search, hashes=hashes, tag=account["tag"], caps=caps,
+                      repairOptions=scope, requestDigest=planner.fingerprint(gaps),
+                      box=_digest(runner.root, box=box, repair_mystic="mystic" in gaps),
+                      schedule=planner.fingerprint(week))
+    plan.validation["confirmedMaxCount"] = len(plan.route["caps"])
+    if weekly:
+        initial, progress = weekly_progress.resolve(home, week, for_battle=True)
+        plan.route["initial"] = initial
+        plan.route["cleared"] = sorted(weekly_progress.cleared_quests(home).intersection(stages))
+        plan.validation["clearedCandidates"] = len(plan.route["cleared"])
+        plan.validation.update(progress=progress, remaining=initial)
     if strategy == "laplace":
         try:
             planner.Laplace(planner.PublicData(runner.root, offline=True))
@@ -123,10 +139,10 @@ class Route:
     def __init__(self, runner, plan, tasker):
         self.runner, self.plan, self.tasker = runner, plan, tasker
         self.root, self.folder = runner.root, Path(runner.temp.name)
-        self.cfg, self.preview = plan.route, plan.validation
+        self.cfg, self.preview = dict(plan.route), plan.validation
         self.weekly = plan.kind == "weekly"
         self.stages = dict(self.cfg["stages"])
-        self.saved, self.excluded = {}, set()
+        self.saved, self.excluded = {}, set(self.cfg["caps"])
         self.done = self.ap = 0
         self.base = options(self.root, "资源包类型", "资源包类型-cn", "cn")
         self.base["资源包配置"]["attach"]["equip_fusion"] = plan.fusion["equip"]
@@ -157,9 +173,14 @@ class Route:
         if not job.wait().succeeded or self.runner.stop.is_set():
             raise RuntimeError(f"未确认「{entry}」成功，未重试")
 
-    def screen(self, step, stage=None):
+    def screen(self, step, stage=None, *, missing=None):
         token = uuid4().hex
         attach = dict(step=step, nonce=token, day=self.preview["date"], weekId=self.preview["weekId"] or 0)
+        if missing is not None:
+            attach["missionIds"] = sorted(missing)
+        if step == "box":
+            attach.update(tag=self.cfg["tag"], requestDigest=self.cfg["requestDigest"],
+                          options=self.cfg["repairOptions"])
         self.update(stage=step)
         entry, overrides = CHECK, []
         if stage:
@@ -176,11 +197,30 @@ class Route:
         return result
 
     def read(self, old=None):
-        if planner.fingerprint(_week(self.preview["date"])) != self.cfg["schedule"]:
+        week = _week(self.preview["date"])
+        if planner.fingerprint(week) != self.cfg["schedule"]:
             raise ValueError("周常排期已变化")
-        remaining = self.screen("weekly").get("remaining")
+        self.guard()
+        home, info = current(self.root)
+        if not info or info["tag"] != self.cfg["tag"]:
+            raise ValueError("读取任务时账号已变化")
+        remaining, sources = weekly_progress.resolve(home, week, for_battle=True)
+        if old is None and remaining != self.cfg["initial"]:
+            raise ValueError("预检后周常进度已变化，请重新预览")
+        if old is not None:
+            # Completion is monotonic within a fixed weekly schedule.
+            remaining.update({k: 0 for k, value in old.items() if not value})
+        missing = {g["id"] for g in self.preview["goals"]} - remaining.keys()
+        if missing:
+            result = self.screen("weekly", missing=missing).get("remaining")
+            if not isinstance(result, dict) or missing - result.keys():
+                raise ValueError("缺失的周常进度未能从游戏中确认")
+            remaining.update({k: result[k] for k in missing})
         validate_reading(self.preview["goals"], remaining, old)
-        self.update(remaining=remaining)
+        if missing:
+            weekly_progress.record(self.root, self.cfg["tag"], week_id=week["id"],
+                                   remaining={k: remaining[k] for k in missing})
+        self.update(remaining=remaining, snapshotIds=sources["ids"], ocrIds=sorted(missing))
         return remaining
 
     def prepare(self, stage):
@@ -233,12 +273,17 @@ class Route:
         if self.storage.read_battle(child.name)["hash"] != child.hash:
             raise ValueError("自动作业在启动前已改变")
         with self.runner.lock:
+            if self.runner.stop.is_set():
+                raise RuntimeError("已停止")
+            weekly_progress.record(self.root, self.cfg["tag"], spent=True)
             (self.folder / "progress.json").unlink(missing_ok=True)
             self.runner.info["route"].pop("stopReason", None)
             (self.folder / "policy.json").write_text(json.dumps(child.snapshot), "utf8")
             self.ap += stage["ap"]
             self.update(stage="battle", battle=self.done+1, stepName=child.name)
         self.post(child.entry, [child.override])
+        # A login recorded while the battle was in flight cannot prove its outcome.
+        weekly_progress.record(self.root, self.cfg["tag"], spent=True)
         receipt = json.loads((self.folder / "progress.json").read_text("utf8"))
         if (type(receipt.get("completed")) is not int or receipt["completed"] != 1
                 or receipt.get("battleResult") != "victory"
@@ -248,6 +293,7 @@ class Route:
         self.update(stage="settlement")
         full = capped(data, receipt)
         if full:
+            weekly_progress.record(self.root, self.cfg["tag"], caps=full)
             self.excluded.update(full)
             self.update(stage="bond_max")
             self.post("结束战斗_不回主界面", [{"结算-羁绊满停止": {"enabled": False}}])
@@ -257,15 +303,30 @@ class Route:
 
     def run(self):
         self.update(stage="start", weekId=self.preview["weekId"])
-        if self.screen("account").get("tag") != self.cfg["tag"] or _digest(self.root) != self.cfg["box"]:
+        gaps = self.preview["boxOCR"]
+        if (self.screen("account").get("tag") != self.cfg["tag"] or
+                _digest(self.root, repair_mystic="mystic" in gaps) != self.cfg["box"]):
             raise ValueError("账号或 BOX 与预览不一致")
         remaining = self.read() if self.weekly else None
+        if gaps and (not self.weekly or any(remaining.values())):
+            from ..box_management import _revision
+            report = self.screen("box")
+            self.guard()
+            box = planner._account(self.root)
+            unresolved = repair.requests(self.root, box, self.cfg["repairOptions"])
+            if report.get("revision") != _revision(self.root):
+                raise ValueError("补读后 BOX 发生变化，请重新预览")
+            self.cfg["box"] = _digest(self.root, box=box)
+            # Do not put an unconfirmed owned servant on the team as a bond filler.
+            self.excluded.update(map(int, unresolved.get("details", {})))
+            self.update(boxOCRWritten=report["written"], boxGaps={k: len(v) for k, v in unresolved.items()})
         while True:
             self.guard()
             if self.weekly:
                 if not any(remaining.values()):
                     break
-                stage = next_battle(self.preview["date"], self.preview["goals"], remaining, self.stages)
+                stage = next_battle(self.preview["date"], self.preview["goals"], remaining, self.stages,
+                                    cleared=self.cfg["cleared"])
             elif self.done == self.plan.count:
                 break
             else:

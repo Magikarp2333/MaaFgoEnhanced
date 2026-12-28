@@ -22,7 +22,8 @@ FILE = "config/Inventory/box_cn.json"
 KINDS = ("servants", "equips", "mysticCodes", "quests")
 FIELDS = {
     "servants": {"lv": (1, 120), "cap": (1, 120), "limitCount": (0, 4), "tdLv": (1, 5),
-                 "atkFou": (0, 3000), "hpFou": (0, 3000), "bond_level": (0, 20), "bond_limit": (1, 20)},
+                 "atkFou": (0, 3000), "hpFou": (0, 3000), "bond_level": (0, 20), "bond_limit": (1, 20),
+                 "bondValue": (0, 1_000_000_000)},
     "equips": {"lv": (1, 100), "cap": (1, 100)},
     "mysticCodes": {"lv": (1, 10)},
     "quests": {"phase": (0, 999)},
@@ -195,6 +196,10 @@ def load(root):
                 or not isinstance(last.get("review"), list) or type(last.get("written")) is not int
                 or not all(isinstance(last.get(k), str) for k in ("stage", "at"))):
             raise ValueError
+        for sid, skills in data.get("partialSkills", {}).items():
+            if (not re.fullmatch(r"[1-9][0-9]{0,9}", sid) or not isinstance(skills, list) or len(skills) != 3
+                    or any(v is not None and (type(v) is not int or not 0 <= v <= 10) for v in skills)):
+                raise ValueError
         for kind in KINDS:
             for identity, fields in data[kind].items():
                 if not re.fullmatch(r"[1-9][0-9]{0,9}", identity) or not isinstance(fields, dict):
@@ -217,6 +222,67 @@ def load(root):
 
 def save_report(path: Path, raw: bytes):
     atomic_write(path, raw, prefix=".box-")
+
+
+def preserve_bond(old, new):
+    """A capped identity stays capped across imports until a higher cap is confirmed."""
+    for sid, row in new["servants"].items():
+        prior = old["servants"].get(sid, {})
+        cap = prior.get("bond_limit")
+        if not cap or prior.get("bond_level") != cap:
+            continue
+        if row.get("bond_level", 0) > cap:
+            continue
+        # A new login may record a Bond Grail without a change to rank.
+        if row.get("bond_level") == cap and row.get("bond_limit", 0) >= cap:
+            continue
+        if row.get("bond_level") != cap:
+            row.pop("bondValue", None)
+            row["_observed"].pop("bondValue", None)
+        for key in ("bond_level", "bond_limit"):
+            if key == "bond_limit" and row.get(key, 0) >= cap:
+                continue
+            row[key] = cap
+            row["_observed"][key] = ["prior", old["lastScan"]["at"]]
+
+
+def _login_field(row, key):
+    source = row.get("_observed", {}).get(key)
+    return isinstance(source, list) and source and source[0] == "login"
+
+
+def discard_stale_points(row, changes):
+    """Distances belong to one observed rank, cap and cumulative experience."""
+    changed = {k for k in ("bond_level", "bond_limit", "bondValue") if k in changes and changes[k] != row.get(k)}
+    if changed:
+        for key in ("remaining", "to15"):
+            row.pop(key, None)
+        if "bond_level" in changed:
+            row.pop("bondValue", None)
+
+
+def _filter_scan(kind, row, fields):
+    """Keep exact login fields. Only a coherent, later bond pair can advance rank."""
+    blocked = {key for key in fields if _login_field(row, key)}
+    if kind == "servants":
+        level, limit = (fields.get(k) for k in ("bond_level", "bond_limit"))
+        old_level, old_limit = row.get("bond_level"), row.get("bond_limit")
+        if level is not None or limit is not None:
+            if (level is None or limit is None or level > limit or
+                    (old_level is not None and level < old_level) or
+                    (old_limit is not None and (limit < old_limit or
+                     (limit != old_limit and _login_field(row, "bond_limit"))))):
+                blocked.update(fields.keys() & {"bond_level", "bond_limit"})
+            elif old_level is not None and level > old_level:
+                blocked.discard("bond_level")
+        # OCR never supplies a cumulative point count.
+        if "bondValue" in fields:
+            blocked.add("bondValue")
+    if "cap" in fields and ({"lv", "limitCount", "limitBreak"} & blocked):
+        # A cap from another copy cannot complete the imported level group.
+        if any(row.get(key) != fields[key] for key in blocked & {"lv", "limitCount", "limitBreak"}):
+            blocked.update(fields.keys() & {"cap", "lv", "limitCount", "limitBreak"})
+    return blocked
 
 
 class Observations:
@@ -247,7 +313,9 @@ class Observations:
             if item not in self.rejected:
                 dest[k] = v
 
-    def save(self, root, pages, *, before_write=None):
+    def save(self, root, pages, *, before_write=None, weekly=None):
+        if weekly is not None and (self.stage != "login" or not isinstance(weekly, dict)):
+            raise ValueError("仅登录导入可补充周常快照")
         root = data_root(root)
         file = within(root / FILE, root)
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -255,8 +323,11 @@ class Observations:
             if before_write is not None:
                 before_write()
             data = load(root)
+            if weekly is not None:
+                data["weekly"] = weekly
             when = utc_now()
             written = 0
+            retained = 0
             for (kind, sid), values in self.rows.items():
                 if not values:
                     continue
@@ -265,10 +336,22 @@ class Observations:
                                           or row.get("state") == "completed" and values["state"] != "completed"):
                     continue
                 fields = enrich(kind, sid, values)
+                if kind == "servants" and "skillLvs" in fields:
+                    partial = data.get("partialSkills", {}).get(sid)
+                    if partial:
+                        fields["skillLvs"] = [v if v is not None else observed
+                                             for v, observed in zip(partial, fields["skillLvs"], strict=True)]
+                if self.stage != "login":
+                    for name in _filter_scan(kind, row, fields):
+                        value = fields.pop(name)
+                        if name in row:
+                            retained += 1
+                        if row.get(name) != value:
+                            self.rejected.add((kind, sid, name))
                 # Level, cap and ascension are a group. Other independent two-frame
                 # observations must survive even if that group is invalid.
                 bad_level = (kind == "servants" and not _possible_level(sid, fields))
-                if (bad_level or fields.get("lv", 0) > fields.get("cap", 120)
+                if (bad_level or fields.get("lv", row.get("lv", 0)) > fields.get("cap", 120)
                         or any(k in fields and row.get(k, 0) > fields[k] for k in _LEVEL_FIELDS)):
                     for k in _LEVEL_FIELDS:
                         if k in fields:
@@ -280,15 +363,20 @@ class Observations:
                         fields.pop(k)
                 if not fields:
                     continue
+                if kind == "servants" and "bond_level" in fields and fields["bond_level"] != row.get("bond_level"):
+                    row.pop("bondValue", None)
+                    row.get("_observed", {}).pop("bondValue", None)
                 for name, value in fields.items():
                     row[name] = value
                     row.setdefault("_observed", {})[name] = [self.stage, when]
                 data[kind][sid] = row
                 written += 1
-            if not written:
-                raise ValueError("没有可靠的新读数，保留原练度。请核对页面、显示模式和分辨率。")
             data["lastScan"] = {"stage": self.stage, "at": when, "pages": pages, "written": written,
                                 "review": sorted(self.rejected | self.unread)}
+            if not written and weekly is None:
+                if retained:
+                    return data["lastScan"]
+                raise ValueError("没有可靠的新读数，保留原练度。请核对页面、显示模式和分辨率。")
             raw = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
             if len(raw) > 16 * 1024 * 1024:
                 raise ValueError("快照过大，保留原练度")
@@ -309,14 +397,26 @@ def overlay(raw, snapshot, declarations=()):
         for identity, row in items:
             seen = snapshot[kind].get(str(identity), {})
             changes = {k: v for k, v in seen.items() if k not in ("cap", "_observed")}
+            partial = None
             if kind == "servants":
                 manual = declared.get(int(identity), {})
+                if "skillLvs" not in changes and not manual.get("skills"):
+                    partial = snapshot.get("partialSkills", {}).get(str(identity))
+                    if partial:
+                        changes["skillLvs"] = [v or 0 for v in partial]
                 for k, alias in (("skillLvs", "skills"), ("tdLv", "np")):
                     if manual.get(alias) is not None:
                         changes[k] = manual[alias]
+                discard_stale_points(row, changes)
+                # The inventory view may have projected the new rank already.
+                # A details-page OCR pair does not refresh the old point count.
+                if "bond_level" in changes and not _login_field(seen, "bond_level"):
+                    row.pop("bondValue", None)
             row.update(changes)
             if "uncertain" in row:
                 row["uncertain"] = [k for k in row["uncertain"] if k not in changes]
+            if partial:
+                row["uncertain"] = [*row.get("uncertain", []), "skillLvs"]
     codes = {str(k): v for k, v in raw.get("mysticCodes", {}).items()}
     codes.update({k: v["lv"] for k, v in snapshot["mysticCodes"].items() if "lv" in v})
     raw["mysticCodes"] = codes

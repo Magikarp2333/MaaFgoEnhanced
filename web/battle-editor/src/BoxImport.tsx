@@ -80,7 +80,7 @@ export function BoxImport({data,refresh}:{data:any;refresh:()=>Promise<void>}){
           <option value="snapshot">导入完整快照 · 建立或更新 Box</option>
           <option value="fill">仅补缺 · 保留已有读数</option>
         </select>
-        <p>{mode==='snapshot'?'无需先扫描。确认后更新手持清单和练度，保留手动修正。':'仅补充已持有且能唯一匹配的练度和未登记的御主礼装。'}</p>
+        <p>{mode==='snapshot'?'无需先扫描。确认后更新手持清单、练度和羁绊，保留手动修正。文件中的有效周常进度可直接用于选本。':'仅补充唯一匹配的练度、羁绊、未登记的御主礼装和缺失的周常进度。'}</p>
         <div className="bx-tools bx-transfer">
           <input type="text" aria-label="粘贴 JSON 或文件" placeholder="在这里按 Ctrl+V 粘贴预览"
             autoFocus autoComplete="off" spellCheck={false} disabled={unavailable}

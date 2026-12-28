@@ -89,6 +89,7 @@ class MemoryTasker:
         self.runner, self.tag = runner, tag
         self.readings, self.results = iter(readings), iter(results)
         self.entries, self.lineups, self.policies = [], [], []
+        self.mission_requests = []
 
     def post_task(self, entry, overrides):
         self.entries.append(entry)
@@ -99,6 +100,7 @@ class MemoryTasker:
             if cmd["step"] == "account":
                 response["tag"] = self.tag
             if cmd["step"] == "weekly":
+                self.mission_requests.append(cmd["missionIds"])
                 response["remaining"] = next(self.readings)
             if cmd["step"] == "support":
                 select = cmd["select"]

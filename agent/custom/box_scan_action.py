@@ -245,7 +245,7 @@ class ScanBox(BuildPlayerInventory):
         time.sleep(.25)
         b = self._status(self._frame())
         self.obs.pair("servants", sid, a, b)
-        if "tdLv" not in a or a.get("tdLv") != b.get("tdLv"):
+        if (not self.obs.only or "tdLv" in self.obs.only) and ("tdLv" not in a or a.get("tdLv") != b.get("tdLv")):
             # Scroll the information pane only; never open enhancement controls.
             previous = first[230:480, 750:1190]
             for _ in range(10):

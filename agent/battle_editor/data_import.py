@@ -68,6 +68,7 @@ class Preview:
     changes: dict
     public: dict
     snapshot: Snapshot | None = None
+    weekly: dict | None = None
 
     def commit(self, root, key, revision):
         from .box_accounts import data_root
@@ -80,11 +81,11 @@ class Preview:
         check()
         if self.snapshot is not None:
             return self.snapshot.commit(self.home, check)
-        if not self.changes:
+        if not self.changes and not self.weekly:
             raise EditorError("box_nothing_missing", "没有可以安全补充的字段。")
         batch = Observations("login")
         batch.rows.update(self.changes)
-        return batch.save(self.home, 0, before_write=check)
+        return batch.save(self.home, 0, before_write=check, weekly=self.weekly)
 
 
 def preview_login(root, raw, catalog, revision, *, snapshot=False):
@@ -101,11 +102,11 @@ def preview_login(root, raw, catalog, revision, *, snapshot=False):
     stamp = revision(root)
     try:
         doc = load_capture(raw)
-        summary = project_capture(doc, catalog, detailed_bond=snapshot)
+        summary = project_capture(doc, catalog, detailed_bond=True, allow_missing_bond=True)
         if summary["region"] != "CN" or require_capture_owner(root, doc) != home:
             raise EditorError("box_owner_mismatch", "登录资料与当前账号不符，未导入。", 409)
         validate_login(doc)
-        notices = []
+        notices, weekly = [], None
         if snapshot:
             result, public = build_snapshot(home, doc, catalog, summary, notices)
             changes = {}
@@ -113,13 +114,18 @@ def preview_login(root, raw, catalog, revision, *, snapshot=False):
             result = None
             incoming = normalize_box(project_login(doc, catalog, notices, summary=summary))
             changes, public = _supplement(home, summary, incoming, catalog)
+            from .weekly_progress import supplement_week
+            weekly, added = supplement_week(home, doc["cache"]["replaced"], summary["captured_at"])
+            if weekly:
+                public.update(weekly=weekly, count=public["count"] + added)
+                notices.append(f"仅补入 {added} 项缺失的周常进度，保留其余已确认读数。")
     except (TypeError, KeyError, ValueError, AttributeError, OverflowError, IndexError, RecursionError):
         raise EditorError("box_login_invalid", "登录资料不完整或字段格式异常。请选择完整的国服登录 JSON。") from None
     if stamp != revision(root):
         raise EditorError("box_changed", "读取期间账号或库存已变化，请重新预览。", 409)
     key = uuid4().hex
     public.update(previewId=key, account=account["label"], capturedAt=summary["captured_at"], notes=notices)
-    return Preview(key, home, stamp, time.monotonic()+300, changes, public, result)
+    return Preview(key, home, stamp, time.monotonic()+300, changes, public, result, weekly)
 
 
 def _supplement(home, summary, incoming, catalog):
@@ -145,6 +151,12 @@ def _supplement(home, summary, incoming, catalog):
             fields = {field: candidate[field] for field in existing["uncertain"]
                       if field not in seen and field not in candidate["uncertain"]
                       and valid(kind, field, candidate.get(field))}
+            if kind == "servants" and all(existing.get(k) in (None, candidate.get(k))
+                                          for k in ("bond_level", "bond_limit")):
+                for field in ("bond_level", "bond_limit", "bondValue"):
+                    if (field not in seen and existing.get(field) is None
+                            and valid(kind, field, candidate.get(field))):
+                        fields[field] = candidate[field]
             if fields:
                 changes[kind, str(sid)] = fields
                 totals.update(fields.keys())

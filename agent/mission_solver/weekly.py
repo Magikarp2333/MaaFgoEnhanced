@@ -6,7 +6,7 @@ from .matcher import count_mission_target
 from .solver import solve
 
 
-def plan_week(options=None, *, region="cn"):
+def plan_week(options=None, *, region="cn", cleared=()):
     if region != "cn":
         raise ValueError("周常选本目前仅支持国服")
     options = {} if options is None else options
@@ -57,6 +57,11 @@ def plan_week(options=None, *, region="cn"):
 
     route = []
     if missions:
+        # Cumulative clears prove past access, never weekly progress. Prefer a
+        # proven pool only if it can cover every currently plannable objective.
+        known = [q for q in quests if q.id in cleared]
+        if known and all(any(count_mission_target(m, q) for q in known) for _, m in missions):
+            quests = known
         try:
             result = solve(quests, [m for _, m in missions])
         except ImportError as exc:
@@ -70,7 +75,8 @@ def plan_week(options=None, *, region="cn"):
             meta = index[q.id]
             contribution = {key: n * runs for key, m in missions if (n := count_mission_target(m, q))}
             route.append(dict(questId=q.id, name=meta["name"], phase=meta["phase"], war=meta["war"],
-                              warId=q.war_id, runs=runs, ap=runs*q.consume, contribution=contribution))
+                              warId=q.war_id, runs=runs, ap=runs*q.consume, contribution=contribution,
+                              cleared=q.id in cleared))
         route.sort(key=lambda row: (-row["runs"], row["questId"]))
     pending = any(row["status"] in ("unmatched", "manual") for row in goals)
     if pending:

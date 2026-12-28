@@ -22,7 +22,7 @@ def servant_training(item, tables, unlock, trained):
     return {key: value for key, value in fields.items() if value is not None}
 
 
-def project_login(raw, catalog, notices, *, summary=None, copies=None):
+def project_login(raw, catalog, notices, *, summary=None, copies=None, partial_skills=None):
     if summary is None:
         summary = project_capture(raw, catalog)
     if summary["region"] is None:
@@ -60,8 +60,16 @@ def project_login(raw, catalog, notices, *, summary=None, copies=None):
                 copies.setdefault(sid, []).append(servant_training(item, replaced, unlock, trained))
             continue
         servants[sid] = {**servant_training(item, replaced, unlock, trained),
+                         **({"bondValue": held[sid]["bondValue"]} if "bondValue" in held[sid] else {}),
                          "bond_level": held[sid]["bond_level"], "bond_limit": held[sid]["bond_limit"]}
+        if partial_skills is not None and "skillLvs" not in servants[sid]:
+            skills = [_integer(item.get(f"skillLv{i}")) for i in range(1, 4)]
+            if any(v is not None for v in skills):
+                if any(v is not None and not 0 <= v <= 10 for v in skills):
+                    raise ValueError("主动技能等级无效")
+                partial_skills[str(sid)] = skills
     if len(held) != len(servants):
         notices.append(f"已排除 {len(held)-len(servants)} 个存在同名个体或无法映射的从者。")
     return {"region": summary["region"], "servants": servants, "equips": equips,
-            "mysticCodes": {row["equipId"]: row["lv"] for row in replaced.get("userEquip", [])}}
+            "mysticCodes": {row["equipId"]: row["lv"] for row in replaced.get("userEquip", [])
+                            if row.get("lv") is not None}}
