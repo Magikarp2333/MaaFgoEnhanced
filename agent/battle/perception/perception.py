@@ -23,7 +23,7 @@ from ..core.models import (OLGA_TARGETS, REGULAR_ENEMY_SLOTS, BattleState, Comma
                            Confidence, EnemyState, FaceCardFallback, NpCard, ServantState, SkillState)
 from ..core.policy import SkillPolicy
 from ..data.servant_identity import canonical_servant_id, servant_has_attack_np
-from . import card_fusion, config
+from . import card_fusion, card_ready, config
 from .card_owner import CommandCardOwnerRecognizer
 from .composed_card import ComposedCardRecognizer
 from .frontline import FrontlineIdentity, FrontlineServantRecognizer
@@ -40,6 +40,7 @@ def build(
     candidate_servant_ids: Sequence[str | int | None] | None = None,
     servant_recognizer: FrontlineServantRecognizer | None = None,
     composed_recognizer: ComposedCardRecognizer | None = None,
+    guest_front: bool = False,
     enemy_slots: Sequence[int] | None = None,
     read_skill_cooldowns: bool = True,
     use_verified_frontline: bool = False,
@@ -72,6 +73,8 @@ def build(
                     unknown.append(f"card_fusion:{fusion.reason}")
             elif callable(getattr(recognizer, "detect_all", None)):
                 options = {}
+                if guest_front:
+                    options["guest_front"] = True
                 if any(candidate_servant_ids or ()) and not all(roster):
                     options["candidate_servant_ids"] = candidate_servant_ids
                 if support_slot is not None:
@@ -399,11 +402,16 @@ def _detect_fallback_color(context, img, ui_slot: int, match: FaceCardFallback) 
     except Exception as exc:
         mfaalog.diagnostic(f"{detail} ocr_error={type(exc).__name__}")
         raise
-    mfaalog.diagnostic(f"{detail} ocr_color={card.color.value} ocr_confidence={card.confidence.value}")
+    source = card.confidence.source
+    mfaalog.diagnostic(f"{detail} {source}_color={card.color.value} {source}_confidence={card.confidence.value}")
     return card
 
 
 def _detect_card(context, img, ui_slot: int) -> CommandCard:
+    label = card_ready.face_label_color(img, config.card_region(context), ui_slot)
+    if label is not None:
+        color, score = label
+        return CommandCard(ui_slot, color, owner_slot=None, confidence=Confidence(score, "card_label"))
     # 国服卡牌文字为中文，日服为英文；只接受完整卡色词，不猜测 OCR 噪声。
     node = config.CARD_NODE.format(ui_slot=ui_slot)
     r = _reco(context, node, img)
@@ -463,6 +471,7 @@ def _detect_crit_percent(context, img, ui_slot: int) -> int | None:
 
     node = config.FACE_CRIT_PERCENT_NODE
     values = []
+    strong_reads = 0
     for dx, dy, w, h in ((0, 0, width, height), (-10, 0, 116, 42), (-7, 1, 115, 41)):
         result = context.run_recognition(node, img, {
             node: {"recognition": {"param": {"roi": [x+dx, y+dy, w, h]}}},
@@ -478,8 +487,15 @@ def _detect_crit_percent(context, img, ui_slot: int) -> int | None:
             return None
         if dx == 0 and badge.best_result.score >= .80:
             return value
-        if getattr(result.best_result, "score", 0) >= .93:
+        score = getattr(result.best_result, "score", 0)
+        if score >= .93:
             values.append(value)
+        # A weaker star needs corroboration. Two high-confidence crops already
+        # agree, so the third, almost identical crop would add no new evidence.
+        if score >= .99:
+            strong_reads += 1
+            if strong_reads == 2:
+                return value
     if len(values) >= 2:
         return values[0]
     # A small star glint can split "10%" into "1.0%". Never strip punctuation
@@ -490,6 +506,9 @@ def _detect_crit_percent(context, img, ui_slot: int) -> int | None:
     import numpy as np
     for floor in (90, 110):
         plane = np.clip((low.astype(np.int16) - floor) * 2, 0, 255).astype(np.uint8)
+        # At 720p a bright portrait edge can protrude into the gap below the
+        # last two digits. Suppress just that gap on the retry, never the text.
+        plane[36:, 38:46] = 0
         crop = cv2.cvtColor(cv2.resize(plane, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC),
                             cv2.COLOR_GRAY2BGR)
         retry = context.run_recognition(node, crop, {

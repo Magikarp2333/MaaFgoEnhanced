@@ -61,6 +61,34 @@ class StatusCatalogTests(unittest.TestCase):
     def recognizer(self, **kwargs):
         return StatusCatalogRecognizer(roots=[self.directory], **kwargs)
 
+    def guest_frame(self, order=IDS[:3]):
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for i, sid in enumerate(order):
+            left = 18 + i * 318
+            tile = cv2.resize(self.portraits[sid][:, :, :3], (288, 288))
+            image[366:654, left:left+288] = tile
+            # Cosmetic variations and UI overlays must not count as identity evidence.
+            image[440:480, left:left+288] = 0
+            image[384:420, left+163:left+288] = 255
+            image[517:544, left:left+288] = 180
+        return image
+
+    def test_guest_portraits_require_independent_bands_same_frame_and_distinct_members(self):
+        matcher = self.recognizer()
+        image = self.guest_frame()
+        rows = matcher.guest_portraits(image)
+        self.assertEqual([row.servant_id for row in rows.values()], list(IDS[:3]))
+        for start, end in ((378, 437), (484, 514)):
+            hidden = image.copy()
+            hidden[start:end, :300] = 85
+            self.assertEqual(matcher.guest_portraits(hidden), {})
+        self.assertEqual(matcher.guest_portraits(self.guest_frame((IDS[1], IDS[1], IDS[2]))), {})
+        self.assertEqual(matcher.guest_portraits(image[1:]), {})
+        self.assertEqual(matcher.guest_portraits(None), {})
+        self.assertEqual(matcher.guest_portraits(np.zeros_like(image)), {})
+        save_portrait(self.directory, IDS[3], self.portraits[IDS[0]], "same.png")
+        self.assertEqual(self.recognizer().guest_portraits(image), {})
+
     def assert_identities(self, observed, expected):
         self.assertEqual([slot.slot for slot in observed.slots], [1, 2, 3])
         self.assertEqual([slot.servant_id for slot in observed.slots], list(expected))

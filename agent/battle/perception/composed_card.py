@@ -504,9 +504,11 @@ class ComposedCardRecognizer:
         source = image.to_numpy() if hasattr(image, 'to_numpy') else image
         return self._image(source), source
 
-    def detect_all(self, image, frontline_servant_ids, *, candidate_servant_ids=(), support_slot=None):
+    def detect_all(self, image, frontline_servant_ids, *, candidate_servant_ids=(), support_slot=None,
+                   guest_front=False):
         frame, source = self._np_frames(image)
-        return (self._detect(frame, frontline_servant_ids, 'face', support_slot=support_slot),
+        return (self._detect(frame, frontline_servant_ids, 'face', support_slot=support_slot,
+                             source=source if guest_front else None),
                 self._detect(frame, frontline_servant_ids, 'np', candidate_servant_ids, source=source))
 
     def detect(self, image, frontline_servant_ids, *, support_slot=None):
@@ -515,6 +517,23 @@ class ComposedCardRecognizer:
     def detect_np(self, image, frontline_servant_ids, *, candidate_servant_ids=()):
         frame, source = self._np_frames(image)
         return self._detect(frame, frontline_servant_ids, 'np', candidate_servant_ids, source=source)
+
+    @staticmethod
+    def _rank_crop(crop, candidates, slot_candidates, color=None):
+        ranked = {}
+        for sid in slot_candidates:
+            for template in candidates[sid].templates:
+                if color is not None and template.color is not color:
+                    continue
+                if template.pixels.shape[0] > crop.shape[0] or template.pixels.shape[1] > crop.shape[1]:
+                    continue
+                result = cv2.matchTemplate(crop, template.pixels, cv2.TM_CCOEFF_NORMED, mask=template.mask)
+                clean = np.nan_to_num(result, nan=-1, posinf=-1, neginf=-1)
+                _, score, _, location = cv2.minMaxLoc(clean)
+                key = sid, template.color
+                if key not in ranked or score > ranked[key][0]:
+                    ranked[key] = score, template.name, template, location
+        return sorted(ranked.items(), key=lambda item: item[1][0], reverse=True)
 
     def _detect(self, frame, identities, kind, formation_candidates=(), *, support_slot=None, source=None):
         count = 5 if kind == 'face' else 3
@@ -556,29 +575,36 @@ class ComposedCardRecognizer:
             if kind == 'np':
                 expected = roster[slot - 1]
                 slot_candidates = (expected,) if expected is not None else fallback_ids
-            ranked = {}
-            for sid in slot_candidates:
-                for template in candidates[sid].templates:
-                    if template.pixels.shape[0] > crop.shape[0] or template.pixels.shape[1] > crop.shape[1]:
-                        continue
-                    result = cv2.matchTemplate(crop, template.pixels, cv2.TM_CCOEFF_NORMED, mask=template.mask)
-                    clean = np.nan_to_num(result, nan=-1, posinf=-1, neginf=-1)
-                    _, score, _, location = cv2.minMaxLoc(clean)
-                    key = sid, template.color
-                    if key not in ranked or score > ranked[key][0]:
-                        ranked[key] = score, template.name, template, location
             own = candidates.get(expected)
             authoritative = own.complete if own is not None else (kind == 'face' and all(roster)
                               and all(p.complete for p in candidates.values()))
-            if not ranked:
+            # 仅三客将通用战斗传入普通卡原图。字形、描边均已确认时，比较所有
+            # 前排的该色卡面，避免每个灵衣重复匹配另外两色。文字不提供归属。
+            label = None
+            if (kind == 'face' and self.regions == ('CN',) and authoritative and len(known_ids) == 3
+                    and isinstance(source, np.ndarray) and source.shape == (720, 1280, 3)):
+                from .card_ready import face_label_color
+                label = face_label_color(source, 'CN', slot)
+            ranking = self._rank_crop(crop, candidates, slot_candidates, label[0] if label else None)
+            if not ranking:
                 outputs.append(ComposedCardDetection(slot, reason='candidate_assets_incomplete'))
                 continue
-            ranking = sorted(ranked.items(), key=lambda item: item[1][0], reverse=True)
             (sid, color), (score, name, template, location) = ranking[0]
             runner_up = next((value[0] for (other_sid, _), value in ranking[1:]
                               if kind == 'face' or other_sid != sid), 0.0)
             margin = score - runner_up
             threshold = self.min_face_score if kind == 'face' else self.min_np_score
+            if (label and label[0] is color and threshold - .02 <= score < threshold
+                    and margin >= max(.15, self.min_margin)):
+                # 半分辨率可能错过奇数列。仅对临界候选改用奇数列起点，复核全部
+                # 身份和颜色。同一候选仍须胜出，并满足原门槛和两次比较的分差。
+                top = 2 * round(y * _WORK_SCALE)
+                shifted = source[top:top + 2 * crop.shape[0], 2*x+1:2*right-1]
+                small = cv2.resize(shifted, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+                other = self._rank_crop(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), candidates, known_ids)
+                if len(other) >= 2 and other[0][0] == (sid, color) and other[0][1][0] >= threshold:
+                    score, name, template, location = other[0][1]
+                    margin = min(margin, score - max(runner_up, other[1][1][0]))
             present = score >= threshold and margin >= self.min_margin
             owner_slots = [i for i, value in enumerate(roster, 1) if value == sid]
             owner_slot = owner_slots[0] if len(owner_slots) == 1 else None

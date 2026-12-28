@@ -156,6 +156,26 @@ def _cooldown_evidence(tile, templates):
     return False, (tens or 0) * 10 + units, True
 
 
+def _servant_ready_rim(frame):
+    """Confirm an intact 720p servant button when the backdrop hides its outer contrast."""
+    # On the idle button the lower two grey scanlines span the whole icon.
+    # A cooldown label breaks them, even when its digits are unreadable.
+    strip = frame[:, 14:66]
+    lower = strip[70:72]
+    # NP glow can lighten part of that rim together with its shadow. Require
+    # a continuous drop in every column, not just a high average.
+    drop = strip[71].astype(np.int16) - strip[72]
+    idle = (np.all(strip[9] < 60) and 160 <= lower.min() <= 185
+            and drop.min() >= 30 and drop.mean() >= 70)
+    # The white pulse brightens both rims and moves the lower shadow down a pixel.
+    pulse = (np.all(strip[9] >= 210) and np.all(lower >= 245) and np.all(strip[73] < 175))
+    if not (idle or pulse) or not np.all(strip[7] >= 245):
+        return False
+    # Reject partial covers as well as an empty frame.
+    quadrants = frame[15:65, 15:65].reshape(2, 25, 2, 25)
+    return bool(np.all(quadrants.std(axis=(1, 3)) >= 12))
+
+
 def _skill(image, x, y, templates):
     # The bright rectangular button frame is present for learned skills.
     # A closed master menu, empty position or hidden CD is not a ready skill.
@@ -184,6 +204,8 @@ def _skill(image, x, y, templates):
     # The lower edge is dimmed/overprinted on disabled buttons. Require a
     # positive bright frame with dark separation on all three sides.
     if bright or (bottom > 195 and bottom_gap > 65 and sides > 200 and side_gap > 70):
+        return True, 0, None
+    if y == 580 and side_gap >= 70 and _servant_ready_rim(frame):
         return True, 0, None
     return None, None, "button_unconfirmed"
 

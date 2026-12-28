@@ -1170,7 +1170,7 @@ class AutoBattleRuntime:
         previous_confirmation = self._scene_confirmation
         self._scene_confirmation = None
         captured_at = time.monotonic()
-        img = self.controller.post_screencap().wait().get()
+        img = self._fresh_battle_frame()
         check_entry_tutorial = settle_main and getattr(self, "_entry_tutorial_pending", False)
         if check_entry_tutorial and self._advance_entry_tutorial(img):
             return BattleState(Scene.UNKNOWN, Confidence(0.0), (), (), ())
@@ -1199,6 +1199,7 @@ class AutoBattleRuntime:
         if getattr(getattr(self, "_identities", None), "guest_front", ()):
             # 普通卡融合假设最多一个助战。三客将沿用内置的多头像识别和宝具核验。
             perception_args["composed_recognizer"] = perception.ComposedCardRecognizer.for_context(self.ctx)
+            perception_args["guest_front"] = True
         # 普通观察无需读敌人。点名目标时，初次识别用当前帧，复核用新截图。
         perception_args["enemy_slots"] = () if enemy_slots is None else enemy_slots
         read_skill_cooldowns = self._should_read_skill_cooldowns()
@@ -1236,7 +1237,7 @@ class AutoBattleRuntime:
                 if remaining:
                     mfaalog.diagnostic(f"[AutoBattle] MAIN_BATTLE detected; waiting {remaining:.2f}s before observation")
                     time.sleep(remaining)
-                img = self.controller.post_screencap().wait().get()
+                img = self._fresh_battle_frame()
                 if check_entry_tutorial and self._advance_entry_tutorial(img):
                     return BattleState(Scene.UNKNOWN, Confidence(0.0), (), (), ())
         elif scene is Scene.COMMAND_SELECTION and not settled_cards:
@@ -1262,7 +1263,7 @@ class AutoBattleRuntime:
             detail = self.ctx.run_task("战斗_宝具闪光重拍等待")
             if not (detail and detail.status.succeeded):
                 raise RuntimeError("np_glare_retry_wait_failed")
-            img = self.controller.post_screencap().wait().get()
+            img = self._fresh_battle_frame()
             # Use only the latest complete frame. Do not carry an available NP
             # over a newer seal/identity change, another turn, or another battle.
             result = perception.build(self.ctx, img, **perception_args)
@@ -1335,7 +1336,9 @@ class AutoBattleRuntime:
             time.sleep(min(_PLANNED_NP_POLL_S, remaining))
             if self.ctx.tasker.stopping:
                 break
-            image = self.controller.post_screencap().wait().get()
+            image = self._fresh_battle_frame(deadline=deadline)
+            if image is None:
+                raise RuntimeError("planned_np_screencap_failed")
             retries += 1
             # 不跨帧拼接宝具、封印或面卡归属，避免沿用已过期的可用状态。
             state = perception.build(self.ctx, image, **perception_args)
@@ -1400,9 +1403,7 @@ class AutoBattleRuntime:
             wait = self.ctx.run_task("战斗_轮次重拍等待")
             if not (wait and wait.status.succeeded) or self.ctx.tasker.stopping:
                 raise RuntimeError("card_fusion_retry_wait_failed")
-            image = self.controller.post_screencap().wait().get()
-            if image is None:
-                raise RuntimeError("card_fusion_screencap_failed")
+            image = self._fresh_battle_frame()
             state = perception.build(self.ctx, image, **perception_args)
 
     def _probe_command_cards(self, image, deadline, perception_args, reference, region):
@@ -1453,7 +1454,7 @@ class AutoBattleRuntime:
             time.sleep(min(1 / 30, remaining))
             if self.ctx.tasker.stopping:
                 raise RuntimeError("command_card_settle_stopped")
-            image = self.controller.post_screencap().wait().get()
+            image = self._fresh_battle_frame()
             if time.monotonic() >= deadline:
                 return image, None
         return None
@@ -1479,13 +1480,13 @@ class AutoBattleRuntime:
         else:
             remaining_ms = math.ceil((deadline - time.monotonic()) * 1000)
             if remaining_ms <= 0:
-                return self.controller.post_screencap().wait().get(), None
+                return self._fresh_battle_frame(), None
             detail = self.ctx.run_task(wait_node, pipeline_override={
                 wait_node: {"pre_delay": 0, "post_delay": remaining_ms},
             })
         if not (detail and detail.status.succeeded):
             raise RuntimeError("command_card_settle_failed")
-        return self.controller.post_screencap().wait().get(), None
+        return self._fresh_battle_frame(), None
 
     def _identify_unmatched_startup_frontline(self, state, image, read_skill_cooldowns):
         # 安卓端没有进程级头像索引。仅在这轮开局重试中复用模板，每帧重新定位、匹配。
@@ -1550,15 +1551,33 @@ class AutoBattleRuntime:
         self._unidentified_frontline = frozenset(slot for slot, sid in enumerate(frontline, 1) if not sid)
         self._frontline_checks_left = _FRONTLINE_RECOVERY_LIMIT
 
+    def _supplement_guest_front(self, image, matches):
+        # 只处理国服无作业的三客将续战。普通助战、指定站位、未确认在场或冲突一律不补。
+        if (len(matches) == 3 or self.initial_formation is not None or any(self.roster_servant_ids[3:])
+                or getattr(self.decider, "plan", None) is not None or self.farm_strict or is_android()
+                or card_region(self.ctx) != "CN"
+                or support_badges(image, "CN", Scene.MAIN_BATTLE) != (1, 2, 3)
+                or perception.occupied_frontline_slots(self.ctx, image) != (1, 2, 3)):
+            return matches
+        try:
+            trio = StatusCatalogRecognizer().guest_portraits(image)
+        except (OSError, ValueError, RuntimeError) as exc:
+            mfaalog.diagnostic(f"[战斗内头像] 无法补查客将：{type(exc).__name__}")
+            return matches
+        if not trio or any(trio[i].servant_id != m.servant_id for i, m in matches.items()):
+            return matches
+        mfaalog.diagnostic(f"[战斗内头像] 同帧核验三客将，补全位置 {sorted(trio.keys() - matches.keys())}")
+        return {**trio, **matches}
+
     def _observe_frontline(self, state: BattleState, image, scan: bool,
                            read_skill_cooldowns: bool) -> BattleState:
+        if scan or self._use_positional_skills:
+            matches = self._match_frontline_catalog(image) if scan else self._recheck_frontline_portraits(image)
+            if scan or self._identities.guest_front:
+                matches = self._supplement_guest_front(image, matches)
+            state = self._apply_frontline_matches(state, image, matches, read_skill_cooldowns)
         if scan:
-            matches = self._match_frontline_catalog(image)
-            state = self._apply_frontline_matches(state, image, matches, read_skill_cooldowns)
             self._use_positional_skills = any(servant.servant_id for servant in state.servants)
-        elif self._use_positional_skills:
-            matches = self._recheck_frontline_portraits(image)
-            state = self._apply_frontline_matches(state, image, matches, read_skill_cooldowns)
 
         # Keep the last confirmed identity even when the current slot becomes
         # unknown. A missing portrait alone does not prove a replacement.
@@ -2736,6 +2755,44 @@ class AutoBattleRuntime:
             mfaalog.error("[AutoBattle] 出卡后剧情处理失败，保留现场停止等待")
         return ok
 
+    def _fresh_battle_frame(self, *, deadline=None):
+        """只为返回空图的截图作业补采一帧，绝不重放产生画面变化的操作。"""
+        def capture():
+            job = self.controller.post_screencap().wait()
+            # Maa 的 get() 读取控制器当前缓存，作业失败时可能仍是上一张图。
+            if getattr(job, "succeeded", True) is False:
+                mfaalog.error("[自动战斗] 截图作业失败，已停止。")
+                raise RuntimeError("battle_screencap_failed")
+            image = job.get()
+            return None if isinstance(image, np.ndarray) and not image.size else image
+
+        image = capture()
+        if image is not None:
+            return image
+
+        def interrupted(delay=0.0):
+            if self.ctx.tasker.stopping:
+                if deadline is None:
+                    raise RuntimeError("battle_screencap_stopped")
+                return True
+            return deadline is not None and time.monotonic() + delay >= deadline
+
+        delay = 0.1
+        if interrupted(delay):
+            return None
+        mfaalog.diagnostic("[自动战斗] 截图为空，稍后补采一次。")
+        time.sleep(delay)
+        if interrupted():
+            return None
+        image = capture()
+        if interrupted():
+            return None
+        if image is None:
+            # 普通等待超时可能触发技能或选卡补救。失去画面时不能转入该分支。
+            mfaalog.error("[自动战斗] 连续两次截图为空，已停止。请检查模拟器连接。")
+            raise RuntimeError("battle_screencap_failed")
+        return image
+
     def _wait_until(self, scenes, timeout_s: float, tap_close: bool = False,
                     handle_story: bool = False,
                     retry_download: bool = False,
@@ -2770,9 +2827,8 @@ class AutoBattleRuntime:
             if self.ctx.tasker.stopping:
                 mfaalog.info("[AutoBattle] _wait_until() detected stop signal, aborting wait")
                 return False
-            img = self.controller.post_screencap().wait().get()
+            img = self._fresh_battle_frame(deadline=deadline)
             if img is None:
-                mfaalog.error("[AutoBattle] 等待界面时截图失败")
                 return False
             if check_entry_tutorial and self._advance_entry_tutorial(img):
                 reopen_cards = waiting_for_cards
@@ -2812,7 +2868,7 @@ class AutoBattleRuntime:
                     return False
                 if hint in (Scene.MAIN_BATTLE, Scene.COMMAND_SELECTION):
                     # A model may suggest which marker to check, never authorize a click or victory.
-                    img = self.controller.post_screencap().wait().get()
+                    img = self._fresh_battle_frame(deadline=deadline)
                     if img is None or self.ctx.tasker.stopping:
                         return False
                     scene = perception.detect_scene(self.ctx, img, only=(hint,))

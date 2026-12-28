@@ -61,6 +61,31 @@ def catalog_report(*members):
 
 
 class WithoutFormationTests(unittest.TestCase):
+    def test_supplement_requires_all_guest_badges_gauges_and_no_conflict(self):
+        rt = runtime()
+        trio = {i: FrontlineIdentity(i, sid, Confidence(.97, "status_guest"))
+                for i, sid in enumerate(("300400", "304700", "403400"), 1)}
+        original = {3: replace(trio[3], confidence=Confidence(.92, "status_catalog"))}
+        with patch("battle.runtime.runtime.card_region", return_value="CN"), \
+                patch("battle.runtime.runtime.support_badges", return_value=(1, 2, 3)) as badges, \
+                patch.object(perception, "occupied_frontline_slots", return_value=(1, 2, 3)) as occupied, \
+                patch("battle.runtime.runtime.StatusCatalogRecognizer") as catalog:
+            catalog.return_value.guest_portraits.return_value = trio
+            seen = rt._supplement_guest_front(object(), original)
+            self.assertEqual(set(seen), {1, 2, 3})
+            self.assertIs(seen[3], original[3])
+            conflict = {3: replace(trio[3], servant_id="100100")}
+            self.assertIs(rt._supplement_guest_front(object(), conflict), conflict)
+            catalog.reset_mock()
+            self.assertIs(runtime(plan=BattlePlan((TurnPlan(),)))._supplement_guest_front(
+                object(), original), original)
+            occupied.return_value = (1, 3)
+            self.assertIs(rt._supplement_guest_front(object(), original), original)
+            occupied.return_value = (1, 2, 3)
+            badges.return_value = (2,)
+            self.assertIs(rt._supplement_guest_front(object(), original), original)
+            catalog.assert_not_called()
+
     def test_missing_candidates_collects_all_nine_cooldowns_without_claiming_identity(self):
         for candidates in ((), (None,) * 6):
             with self.subTest(candidates=candidates):
@@ -560,7 +585,7 @@ class WithoutFormationTests(unittest.TestCase):
 
         slots = ((1,), (1, 2), (2,), (1,))
         with patch.object(perception, "occupied_frontline_slots", side_effect=slots), \
-                patch.object(StatusCatalogRecognizer, "_load_index", return_value=((), {}, (), {})) as load, \
+                patch.object(StatusCatalogRecognizer, "_load_index", return_value=((), {}, (), {}, None)) as load, \
                 patch.object(StatusCatalogRecognizer, "detect", detect):
             rt._identify_unmatched_startup_frontline(state, images[0], read_skill_cooldowns=True)
             load.assert_called_once()

@@ -51,6 +51,32 @@ def place(image, card, slot, kind='face', *, overlays=False):
 
 
 class FaceCardFallbackTests(unittest.TestCase):
+    def test_guest_recheck_requires_same_untied_winner_and_independent_color(self):
+        reader = ComposedCardRecognizer(region='CN')
+        roster = ('300400', '304700', '403400')
+        image = np.zeros((720, 1280, 3), np.uint8)
+        frame = reader._image(image)
+        def ranked(best, score, runner):
+            return [((roster[i], CardColor.QUICK), (s, f'CN/{roster[i]}', None, (1, 2)))
+                    for i, s in ((best, score), (1-best, runner))]
+
+        for label, other, expected in (
+            (CardColor.QUICK, ranked(0, .84, .66), 1),
+            (CardColor.ARTS, ranked(0, .84, .66), None),
+            (CardColor.QUICK, ranked(1, .93, .62), None),
+            (CardColor.QUICK, ranked(0, .84, .83), None),
+            (CardColor.QUICK, ranked(0, .815, .62), None),
+        ):
+            with self.subTest(label=label, other=other), \
+                    patch.object(reader, '_prepare', return_value=SimpleNamespace(complete=True)), \
+                    patch('battle.perception.card_ready.face_label_color', return_value=(label, .97)), \
+                    patch.object(reader, '_rank_crop', side_effect=lambda crop, *_: (
+                        ranked(0, .81, .60) if crop.shape[1] == 133 else other)):
+                original = reader._detect(frame, roster, 'face')
+                self.assertIsNone(original[0].owner_slot)
+                checked = reader._detect(frame, roster, 'face', source=image)
+                self.assertEqual(checked[0].owner_slot, expected)
+
     def test_rejected_candidate_is_logged_without_assigning_its_owner_to_ocr(self):
         template = 'CN/702000/v3/face/quick/face:row0'
         faces = (

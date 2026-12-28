@@ -192,7 +192,9 @@ class TestCardFusion(unittest.TestCase):
         rec.detect_all.assert_called_once_with(IMG, FRONT, support_slot=1)
 
     def test_runtime_rechecks_only_new_frames_and_stops_after_two(self):
-        host = Mock()
+        host = object.__new__(AutoBattleRuntime)
+        host.ctx = Mock()
+        host.controller = Mock()
         host.ctx.tasker.stopping = False
         host.ctx.run_task.return_value.status.succeeded = True
         fresh = IMG.copy()
@@ -200,7 +202,7 @@ class TestCardFusion(unittest.TestCase):
         pending = NS(scene=Scene.COMMAND_SELECTION, unknown_fields=("card_fusion:missing_evidence",))
         ready = NS(scene=Scene.COMMAND_SELECTION, unknown_fields=())
         with patch.object(perception, "build", return_value=ready) as build:
-            img, result = AutoBattleRuntime._confirm_fusion(host, IMG, pending, {"support_slot": 1})
+            img, result = host._confirm_fusion(IMG, pending, {"support_slot": 1})
             self.assertIs(result, ready)
             self.assertIs(img, fresh)
             self.assertIs(build.call_args.args[1], fresh)
@@ -210,7 +212,7 @@ class TestCardFusion(unittest.TestCase):
             patch.object(fusion.mfaalog, "error"),
         ):
             with self.assertRaisesRegex(RuntimeError, "card_fusion:missing_evidence"):
-                AutoBattleRuntime._confirm_fusion(host, IMG, pending, {})
+                host._confirm_fusion(IMG, pending, {})
             self.assertEqual(build.call_count, 2)
         self.assertEqual(host.controller.post_screencap.call_count, 3)
 

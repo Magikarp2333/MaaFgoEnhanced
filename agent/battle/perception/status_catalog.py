@@ -23,9 +23,9 @@ import cv2
 import numpy as np
 
 from custom.platform_waits import is_android
-from ..core.models import is_slot
+from ..core.models import Confidence, is_slot
 from ..data.servant_identity import servant_template_ids
-from .frontline import STATUS_PORTRAIT_BOTTOM, _status_roots
+from .frontline import FrontlineIdentity, STATUS_PORTRAIT_BOTTOM, _status_roots
 
 
 BASE_SIZE = (1280, 720)
@@ -40,6 +40,19 @@ CANDIDATES_PER_SLOT = 24
 MIN_COARSE_SCORE = 0.50
 COARSE_BOUNDARY_MARGIN = 0.08
 _SHARED_CATALOG_LOCK = Lock()
+
+
+def _guest_points():
+    # 国服 720p 剧情头像宽 288。避开右上助战角标、可能变化的眼镜和下沿状态栏。
+    # 两段取样各自核验，不能仅凭发色、一个局部或某个预期从者通过。
+    x, y = np.meshgrid(np.arange(30, 258, 6), np.r_[12:71:5, 118:148:5])
+    keep = ((y > 57) | (x < 151)) & ((y < 128) | (x > 88))
+    x, y = x[keep], y[keep]
+    mapped = [((a[None, :] + .5) / 1.125 - .5).astype(np.float32) for a in (x, y)]
+    return x, y, mapped, int(np.count_nonzero(y < 100))
+
+
+_GUEST_X, _GUEST_Y, _GUEST_MAP, _GUEST_SPLIT = _guest_points()
 
 
 @dataclass(frozen=True)
@@ -117,7 +130,7 @@ class StatusCatalogRecognizer:
                 index = self._shared_index(self.roots)
         else:
             index = self._load_index(self.roots)
-        self._ids, self._templates, self._groups, stats = index
+        self._ids, self._templates, self._groups, stats, self._guest = index
         self.index_stats = dict(stats)
 
     @classmethod
@@ -141,6 +154,9 @@ class StatusCatalogRecognizer:
                 )
 
         templates = defaultdict(list)
+        include_guest = not is_android()
+        guest_samples = []
+        guest_keys = []
         seen = set()
         directory_ids = {}
         source_count = 0
@@ -169,6 +185,10 @@ class StatusCatalogRecognizer:
                 if cv2.countNonZero(mask) < 100:
                     raise cls._bad_template(path)
                 name = f"{path.parent.name}/{path.name}"
+                # Reuse this decode. Retain only sparse template pixels, never a game frame.
+                if include_guest:
+                    guest_samples.append(cv2.remap(image, *_GUEST_MAP, cv2.INTER_LINEAR)[0])
+                    guest_keys.append((sid, name))
                 for scale in TEMPLATE_SCALES:
                     size = (round(crop.shape[1] * scale * ANALYSIS_SCALE),
                             round(crop.shape[0] * scale * ANALYSIS_SCALE))
@@ -197,7 +217,49 @@ class StatusCatalogRecognizer:
             "index_group_count": len(groups),
             "build_seconds": time.perf_counter() - started,
         })
-        return ids, prepared, groups, stats
+        guest = (_readonly(np.stack(guest_samples)), tuple(guest_keys)) if guest_samples else None
+        return ids, prepared, groups, stats, guest
+
+    def guest_portraits(self, image):
+        """Supplement a confirmed three-guest CN HUD. Require one unambiguous, distinct trio."""
+        if hasattr(image, "to_numpy"):
+            image = image.to_numpy()
+        if (self._guest is None or not isinstance(image, np.ndarray)
+                or image.shape != (720, 1280, 3) or image.dtype != np.uint8):
+            return {}
+        bank, keys = self._guest
+        bands = (slice(None, _GUEST_SPLIT), slice(_GUEST_SPLIT, None))
+        masks = bank[:, :, 3] >= 249
+        counts = [masks[:, band].sum(axis=1) for band in bands]
+        valid = (counts[0] >= 40) & (counts[1] >= 32)
+        result = {}
+        for slot in (1, 2, 3):
+            actual = image[366 + _GUEST_Y, 18 + 318 * (slot - 1) + _GUEST_X]
+            delta = np.abs(np.subtract(bank[:, :, :3], actual, dtype=np.int16)).sum(axis=2) * masks
+            errors = [delta[:, band].sum(axis=1) / (3 * np.maximum(size, 1))
+                      for band, size in zip(bands, counts)]
+            scores = np.where(valid, 1 - np.maximum(*errors) / 255, 0)
+            best = int(scores.argmax())
+            score = float(scores[best])
+            if score < max(.95, self.min_score):
+                return {}
+            sid, name = keys[best]
+            runner = max((s for s, key in zip(scores, keys) if key[0] != sid), default=0.)
+            margin = float(score - runner)
+            if margin < max(.08, self.min_margin) or any(m.servant_id == sid for m in result.values()):
+                return {}
+            # Reject flat areas and similarly coloured backgrounds even when absolute error is low.
+            for band in bands:
+                keep = masks[best, band]
+                ref = bank[best, band, :3][keep].astype(np.float32)
+                observed = actual[band][keep].astype(np.float32)
+                ref -= ref.mean(axis=0)
+                observed -= observed.mean(axis=0)
+                norm = np.linalg.norm(ref) * np.linalg.norm(observed)
+                if not norm or (observed * ref).sum() < .94 * norm:
+                    return {}
+            result[slot] = FrontlineIdentity(slot, sid, Confidence(score, "status_guest"), margin, name)
+        return result
 
     @staticmethod
     def _bad_template(path):
