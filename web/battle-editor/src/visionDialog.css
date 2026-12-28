@@ -1,0 +1,65 @@
+.modal:has(>.vision-body){width:680px}
+.modal:has(>.vision-body)>header{padding:16px 22px}
+.vision-body{padding:18px 22px;min-height:0;overflow:auto;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.vision-body p{margin:4px 0 0;font-size:12px;color:var(--muted)}
+.vision-body small,.vision-footer small{font-size:11px;color:var(--muted)}
+.vision-form{display:grid;min-width:0;gap:16px;border:0;margin:0;padding:0;grid-template-columns:minmax(0,1fr)}
+.vision-head,.vision-title,.vision-test,.vision-footer,.vision-error{display:flex;gap:14px;align-items:center;justify-content:space-between}
+.vision-head,.vision-test{padding:13px 15px;border:1px solid var(--line);border-radius:7px;background:var(--surface-2)}
+.vision-head strong,.vision-title strong,.vision-test strong{display:flex;align-items:center;gap:7px;font-size:14px}
+.vision-head strong svg,.vision-key svg{color:var(--purple)}
+.vision-toggle{display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;color:var(--purple);font-weight:600}
+.vision-toggle input[type=checkbox]{appearance:none;flex:none;margin:0;width:38px;height:22px;border:0;border-radius:99px;background:var(--muted);padding:3px;cursor:pointer}
+.vision-toggle input[type=checkbox]:checked{background:var(--purple-strong)}
+.vision-toggle input:before{display:block;content:'';width:16px;height:16px;border-radius:50%;background:white}
+.vision-toggle input:checked:before{transform:translateX(16px)}
+.vision-toggle input:focus-visible,.vision-form input:focus-visible{outline:2px solid var(--purple);outline-offset:2px}
+.vision-form:disabled .vision-toggle,.vision-form:disabled .vision-check{opacity:.6}
+.vision-section+.vision-section{border-top:1px solid var(--line);padding-top:14px}
+.vision-title{margin-bottom:9px;flex-wrap:wrap;gap:4px}
+.vision-profile{display:block;width:100%;min-width:0;min-height:36px;padding:6px 8px;margin:0 0 9px;border-radius:5px;color:var(--text);background:var(--surface);border:1px solid var(--line-bright);font-size:13px}
+.vision-form .vision-key+.vision-warning{margin-top:6px}
+.vision-fields,.vision-limits{display:grid;gap:10px;grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+.vision-limits{grid-template-columns:repeat(4,minmax(0,1fr))}
+.vision-fields label,.vision-limits label{display:grid;gap:4px;font-size:12px}
+.vision-fields input,.vision-limits input{border:1px solid var(--line-bright);color:var(--text);background:var(--surface);min-height:35px;min-width:0;width:100%;border-radius:5px;padding:6px 9px;font-variant-numeric:tabular-nums}
+.vision-fields input::placeholder{color:var(--muted);font-size:11px}
+.vision-check,.vision-key,.vision-result{display:flex;align-items:flex-start;gap:8px}
+.vision-check{margin-top:10px;cursor:pointer;font-size:12px}
+.vision-check input{margin:2px 0 0;accent-color:var(--purple-strong);width:15px;height:15px;flex:none}
+.vision-key svg,.vision-result svg,.vision-test .button,.vision-error .button{flex:none}
+.vision-key svg{margin-top:2px}
+.vision-key code{font-size:11px}
+.vision-body .remote,.vision-body .vision-warning{color:var(--warning)}
+.vision-body .vision-error{margin:5px 0 14px;color:var(--error)}
+.vision-body .vision-warning,.vision-body .vision-hint,.vision-body .vision-saved{margin:-5px 0 0}
+.vision-result{font-size:12px}
+.vision-result small{display:flex;gap:14px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.vision-result.pass,.vision-body .vision-saved{color:var(--success)}
+.vision-result.fail{color:var(--error)}
+.vision-footer{padding:13px 22px;border-top:1px solid var(--line);gap:9px;flex:none}
+.vision-footer small{margin-right:auto}
+@media(max-width:1000px){
+ .main-nav:has(.vision-open) .common-teams-nav{gap:12px}
+ .main-nav:has(.vision-open) .nav-tabs{gap:7px}
+ .main-nav:has(.vision-open) .nav-tabs>button>span{display:none}
+}
+@media(max-width:850px){
+ .main-nav:has(.vision-open){height:auto;flex-wrap:wrap;gap:0;padding-block:0 6px}
+ .main-nav:has(.vision-open) .nav-tabs{height:42px}
+ .main-nav:has(.vision-open) .common-teams-nav{width:100%;justify-content:space-between;gap:4px;flex-wrap:wrap}
+}
+@media(max-width:600px){
+ .vision-body,.vision-footer,.modal:has(>.vision-body)>header{padding:12px 14px}
+ .vision-fields{grid-template-columns:minmax(0,1fr)}
+ .vision-form{gap:12px}
+ .vision-head,.vision-test,.vision-error{gap:7px;flex-wrap:wrap;padding:10px}
+ .vision-limits{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .vision-footer{flex-wrap:wrap;justify-content:flex-end}
+ .vision-footer .button{font-size:12px;min-height:36px;padding:7px 10px}
+ .main-nav:has(.vision-open) .nav-tabs{width:100%;justify-content:space-between}
+}
+@media(max-width:420px){
+ .main-nav:has(.vision-open) .common-teams-nav>.text-button>svg{display:none}
+ .vision-footer small{flex-basis:100%}
+}

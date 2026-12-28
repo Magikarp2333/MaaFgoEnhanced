@@ -1,6 +1,7 @@
 """多模态视觉服务配置。"""
 from __future__ import annotations
 from dataclasses import dataclass, field
+import math
 from typing import Any, Mapping
 
 @dataclass(frozen=True)
@@ -15,6 +16,7 @@ class VisionConfig:
     min_confidence: float = 0.95
     max_calls_per_battle: int = 4
     allow_remote: bool = False
+    use_env_key: bool = False
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any] | None) -> "VisionConfig":
@@ -31,6 +33,7 @@ class VisionConfig:
             min_confidence=_number(value.get("min_confidence", 0.95), "min_confidence", 0.0, 1.0),
             max_calls_per_battle=_integer(value.get("max_calls_per_battle", 4), "max_calls_per_battle", 0),
             allow_remote=_bool(value.get("allow_remote", False), "allow_remote"),
+            use_env_key=_bool(value.get("use_env_key", False), "use_env_key"),
         )
 
 def _bool(value: Any, name: str) -> bool:
@@ -44,7 +47,8 @@ def _string(value: Any, name: str) -> str:
     return value
 
 def _number(value: Any, name: str, low: float, high: float | None = None) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < low or (high is not None and value > high):
+    if (type(value) not in (int, float) or value < low or (high is not None and value > high)
+            or not math.isfinite(value)):
         raise ValueError(f"vision.{name} is out of range")
     return float(value)
 

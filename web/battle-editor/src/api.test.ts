@@ -1,6 +1,80 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {boxTransfer} from './boxTransfer';
+import {changeEndpoint,changeProfile,readVisionSettings,selectedProfile,visionIssue,visionReport,visionTarget,visionTestIssue} from './visionSettings';
+import type {VisionConfig,VisionProfile,VisionSettings} from './visionSettings';
+
+const vision:VisionConfig={enabled:false,provider:'openai_compatible',endpoint:'http://127.0.0.1:8000/v1/chat/completions',
+ model:'local-model',allow_remote:false,use_env_key:false,timeout_s:6,max_calls_per_turn:1,max_calls_per_battle:4,min_confidence:.95};
+const savedVision:VisionSettings={config:vision,revision:'1',keyAvailable:true,configured:true};
+
+test('OpenCode connections only send the selected opaque reference and reset grants on each change',()=>{
+ const profiles:VisionProfile[]=[{id:'p1',model:'hy4-flash',network:'lan'},{id:'p2',model:'test',network:'https'},{id:'p3',model:'offline',network:'local'}];
+ const saved=readVisionSettings({...savedVision,profiles});
+ assert.equal(selectedProfile(saved.config,profiles),undefined);
+ const lan=changeProfile({...vision,use_env_key:true,allow_remote:true},profiles[0]);
+ assert.equal(lan.provider,'opencode');assert.equal(lan.endpoint,'p1');assert.equal(lan.model,'hy4-flash');
+ assert.equal(lan.use_env_key,false);assert.equal(lan.allow_remote,false);assert.equal(lan.timeout_s,12);
+ assert.ok(visionIssue(lan,profiles));assert.ok(visionTestIssue(lan,saved));
+ const trusted={...lan,allow_remote:true};
+ assert.equal(visionTestIssue(trusted,saved),'');
+ const remote=changeProfile(trusted,profiles[1]);
+ assert.equal(remote.allow_remote,false);assert.ok(visionTestIssue(remote,saved));
+ assert.equal(visionTestIssue(changeProfile(trusted,profiles[2]),saved),'');
+ const manual=changeProfile(trusted);
+ assert.equal(manual.provider,'openai_compatible');assert.equal(manual.endpoint,'');assert.equal(manual.allow_remote,false);
+});
+
+test('missing or changed OpenCode references cannot silently switch to another connection',()=>{
+ const profile:VisionProfile={id:'p1',model:'demo',network:'local'};
+ const config=changeProfile(vision,profile);
+ const saved=readVisionSettings({...savedVision,config,profiles:[]});
+ assert.match(visionIssue(saved.config,saved.profiles),/重新选择/);
+ assert.ok(visionTestIssue(config,{...saved,profiles:[{...profile,model:'other'}]}));
+ assert.ok(visionIssue({...config,use_env_key:true},[profile]));
+ const unsafe={...profile,url:'http://secret.test',api_key:'sensitive'};
+ assert.deepEqual(readVisionSettings({...saved,profiles:[unsafe]}).profiles,[profile]);
+});
+
+test('vision endpoints require explicit remote HTTPS and lose both grants on edit',()=>{
+ for(const value of ['http://localhost:3000/v1','https://127.0.0.1/chat','http://[::1]:5000/api'])assert.equal(visionTarget(value)?.local,true);
+ for(const value of ['http://127.1/v1','http://remote.test/v1','https://u:p@remote.test/api','ftp://localhost/api','https://remote.test/path?key=test',
+  'https://remote.test/api#frag','https://remote.test/a b','http://localhost:0/chat','https://remote.test:65536','http://localhost\\path']) {
+  assert.equal(visionTarget(value),null,value);
+ }
+ const endpoint='https://remote.test/v1/chat/completions';
+ assert.match(visionIssue({...vision,endpoint}),/允许/);
+ const remote={...vision,endpoint,allow_remote:true,use_env_key:true};
+ assert.equal(visionIssue(remote),'');
+ assert.deepEqual(changeEndpoint(remote,vision.endpoint),vision);
+});
+
+test('vision drafts allow disabled tests, and require an already bound address for environment credentials',()=>{
+ assert.equal(visionIssue({...vision,endpoint:'',model:''}),'');
+ assert.equal(visionTestIssue(vision,savedVision),'');
+ const key={...vision,use_env_key:true};
+ assert.match(visionTestIssue(key,savedVision),/先保存/);
+ assert.match(visionTestIssue(key,{...savedVision,config:key,keyAvailable:false}),/环境密钥/);
+ assert.match(visionTestIssue({...key,endpoint:key.endpoint+'/different'},{...savedVision,config:key}),/先保存/);
+ assert.equal(visionTestIssue(key,{...savedVision,config:key}),'');
+ const extra={...savedVision,config:{...vision,api_key:'sensitive'}};
+ assert.deepEqual(readVisionSettings(extra),savedVision);
+});
+
+test('vision numerical limits and test diagnostics reject unreliable input',()=>{
+ for(const invalid of [{timeout_s:0},{timeout_s:31},{min_confidence:.89},{min_confidence:NaN},
+   {max_calls_per_turn:1.5},{max_calls_per_turn:5},{max_calls_per_battle:0},{max_calls_per_battle:21}]) {
+   assert.ok(visionIssue({...vision,...invalid}));
+ }
+ assert.equal(visionIssue({...vision,timeout_s:.1,min_confidence:1,max_calls_per_turn:4,max_calls_per_battle:20}),'');
+ const report={ok:true,connected:true,parsed:true,matched:5,total:5,latencyMs:20,message:'sensitive'};
+ assert.match(visionReport(report),/全部匹配/);
+ assert.match(visionReport({...report,ok:false}),/置信度/);
+ assert.match(visionReport({...report,ok:false,message:'视觉服务返回 HTTP 401。'}),/HTTP 401/);
+ assert.match(visionReport({...report,ok:false,message:'视觉测试超时。'}),/超时/);
+ assert.match(visionReport({...report,matched:4}),/未通过/);
+ assert.doesNotMatch(visionReport({...report,ok:false,connected:false}),/sensitive/);
+});
 
 type ApiModule=typeof import('./api');
 const firstProject='a'.repeat(64),secondProject='b'.repeat(64);

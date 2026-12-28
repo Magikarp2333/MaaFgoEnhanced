@@ -67,3 +67,4 @@ class VisionResponse:
     latency_ms: int = 0
     usage: Mapping[str, Any] = field(default_factory=dict)
     error: Optional[str] = None
+    http_status: Optional[int] = None

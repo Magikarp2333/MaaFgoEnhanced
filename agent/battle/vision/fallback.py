@@ -11,10 +11,9 @@ import numpy as np
 from ..core.enums import CardColor, Scene
 from ..core.models import BattleState, Confidence
 from ..perception.frame import normalize_frame
-from .config import VisionConfig
 from .models import VisionRequest
 from .orchestrator import VisionOrchestrator, apply_visual_patch, encode_png
-from .provider import create_provider
+from .provider import create_provider, local_settings
 from .trigger import SceneTriggerContext, VisionRuntimeTracker
 
 
@@ -28,12 +27,7 @@ def configured(log, root=None):
         raw = json.loads(path.read_text("utf-8-sig"))
         if not isinstance(raw, dict) or raw.get("enabled") is not True:
             return None
-        if raw.keys() - (VisionConfig.__dataclass_fields__.keys() - {"api_key"}):
-            raise ValueError("unknown setting")
-        config = VisionConfig.from_mapping(raw)
-        if not (1 <= config.max_calls_per_turn <= 4 and 1 <= config.max_calls_per_battle <= 20
-                and .90 <= config.min_confidence <= 1 and .1 <= config.timeout_s <= 30):
-            raise ValueError("invalid limits")
+        config = local_settings(raw, legacy=True)
         return Fallback(VisionOrchestrator(create_provider(config), config), log)
     except FileNotFoundError:
         return None

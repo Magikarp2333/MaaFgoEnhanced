@@ -90,6 +90,7 @@ class EditorHTTPServer(ThreadingHTTPServer):
         self._bond_planning = threading.BoundedSemaphore(1)
         self._box_panel = None
         self._box_lock = threading.Lock()
+        self._vision_testing = threading.BoundedSemaphore(1)
         self.team_checks = {}  # One-shot responses for live workshop previews.
         self.tactics_previews = {}  # Short-lived, single-use local resource confirmations.
         self._card_renderer = None
@@ -109,7 +110,7 @@ class EditorHTTPServer(ThreadingHTTPServer):
                 "commonTeamEventsVersion": COMMON_TEAM_EVENTS_VERSION, "projectId": project_identity(self.root), "pid": os.getpid(), "projectRoot": str(self.root), "mode": self.mode, "ownerPid": self.owner_pid, "ownerCreated": self.owner_created, "startedAt": self.started_at, "idleTimeout": self.idle_timeout, "requiresProjectBinding": self.require_project_binding}
 
     def capabilities(self) -> dict:
-        return {"projectRoot": str(self.root), "battleDirectory": str(self.storage.battle_dir), "mode": self.mode, "idleTimeout": self.idle_timeout, "features": {"formation": True, "skills": True, "masterSkills": True, "orderChange": True, "retirement": True, "mixedCards": True, "enemyTarget": True, "drafts": True, "hashConflicts": True, "backups": True, "conditionalActions": True, "tacticsSettings": True, "customSkillSelections": True, "applyToCurrentTask": False, "aiTeam": _has_ai_team()}, "supportedSpecialSkillFields": ["tdTypeChanges", "skillActSelectSelections"], "defaults": DEFAULTS, "npCardPreview": {"enabled": True, "regions": ["JP", "CN"], "defaultRegion": "JP", "endpoint": "/api/np-card", "faceEndpoint": "/api/command-card"}}
+        return {"projectRoot": str(self.root), "battleDirectory": str(self.storage.battle_dir), "mode": self.mode, "idleTimeout": self.idle_timeout, "features": {"formation": True, "skills": True, "masterSkills": True, "orderChange": True, "retirement": True, "mixedCards": True, "enemyTarget": True, "drafts": True, "hashConflicts": True, "backups": True, "conditionalActions": True, "tacticsSettings": True, "customSkillSelections": True, "applyToCurrentTask": False, "aiTeam": _has_ai_team(), "visionFallback": True}, "supportedSpecialSkillFields": ["tdTypeChanges", "skillActSelectSelections"], "defaults": DEFAULTS, "npCardPreview": {"enabled": True, "regions": ["JP", "CN"], "defaultRegion": "JP", "endpoint": "/api/np-card", "faceEndpoint": "/api/command-card"}}
 
     def card_preview(self, query: str, *, card_type: str):
         from .np_cards import NpCardRenderer, parse_np_card_query, parse_face_card_query
@@ -694,6 +695,12 @@ class EditorHandler(BaseHTTPRequestHandler):
                               extra_headers={"X-Editor-Card-Portrait-Source": preview.portrait_source})
                 if self.command != "HEAD":
                     self.wfile.write(preview.png)
+            elif path in ("/api/vision", "/api/vision/test"):
+                from .vision_settings import settings
+                if (self.headers.get("X-Editor-Project") != project_identity(self.server.root)
+                        or (method != "GET" and self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"]])):
+                    raise EditorError("local_required", "请通过本机工坊核对视觉配置。", 403)
+                self._json(200, settings(self.server, method, path, body))
             elif path == "/api/box" or path.startswith("/api/box/"):
                 from .box_management import BoxManagement
                 with self.server._box_lock:
