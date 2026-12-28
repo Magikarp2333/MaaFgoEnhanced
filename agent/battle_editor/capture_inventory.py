@@ -8,6 +8,7 @@ import zlib
 from collections import defaultdict
 from datetime import datetime, timezone
 import json
+import re
 from urllib.parse import unquote_to_bytes
 
 from .storage import EditorError
@@ -120,8 +121,43 @@ def _unique_keys(pairs):
     return result
 
 
+def _login_response(raw: bytes) -> bytes:
+    """A desktop TXT export may contain a single HTTP transcript and a short footer."""
+    header = raw[:65536]
+    if header.removeprefix(b'\xef\xbb\xbf').lstrip().startswith((b'{', b'[')):
+        return raw
+    request = re.search(rb'(?im)^POST [^\s]*toplogin[^\s]* HTTP/(?:1\.[01]|2(?:\.0)?)\r?$', header)
+    if not request:
+        return raw
+    # Never interpret a request body, an error page or multiple sessions as a login.
+    status = re.search(rb'(?im)^HTTP/(?:1\.[01]|2(?:\.0)?) 200(?: [^\r\n]*)?\r?\n', header)
+    if (not status or status.start() <= request.end()
+            or re.search(rb'(?im)^(?:POST \S+ HTTP/|HTTP/\d)', raw[status.end():])
+            or len(re.findall(rb'(?im)^(?:POST \S+ HTTP/|HTTP/\d)', header[:status.start()])) != 1):
+        raise ValueError("ambiguous login transcript")
+    end = re.compile(rb'\r?\n\r?\n').search(header, status.start())
+    if not end:
+        raise ValueError("missing response")
+    body = raw[end.end():]
+    if body.startswith(b'\x1f\x8b'):
+        return body
+    body = body.strip(b' \t\r\n')
+    if body.startswith((b'{', b'[')):
+        return body
+    # The exporter writes the encoded response on one line followed by a
+    # blank line and human-readable metadata. Never scan arbitrary log lines.
+    payload, newline, footer = body.partition(b'\n')
+    if newline and (not footer.startswith((b'\r\n', b'\n')) or len(footer) > 4096
+                    or footer.lstrip().startswith((b'{', b'[', b'eyJ', b'H4sI'))):
+        raise ValueError("ambiguous response footer")
+    return payload.rstrip(b'\r')
+
+
 def _load_capture_json(raw: bytes):
     raw = _unpack(raw)
+    body = _login_response(raw)
+    if body is not raw:
+        raw = _unpack(body)
     text = raw.decode('utf-8-sig')
     try:
         return json.loads(text, object_pairs_hook=_unique_keys)

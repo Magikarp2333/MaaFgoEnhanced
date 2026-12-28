@@ -16,7 +16,11 @@ def requests(root, box, options):
     details = read_details(home)
     if not details:
         return {}
-    counts = details.get("roster", {})
+    return targets(box, details.get("roster", {}), options)
+
+
+def targets(box, counts, options):
+    """Share the exact same target selection with the read-only capture auditor."""
     excluded = set(options.get("exclude", []))
     requests = {}
     for stage, keys in STAGES.items():
