@@ -1,5 +1,35 @@
 [
   {
+    "id": "cn-data-import",
+    "title": "国服 Box 数据导入",
+    "keywords": ["数据导入", "只扫一轮", "仅追加技能", "继续上次中断的导入"],
+    "tasks": ["数据导入"],
+    "summary": "从国服终端首页启动，核验好友 ID 后导入一次所选范围。需要补扫或查看详情时可用高级扫描。",
+    "steps": [
+      "在「数据导入」中选择「国服 Box 数据导入」。首次绑定前如需接续本机旧库，请先确认旧库属于当前账号。",
+      "选「完整导入（只扫一轮）」或单项范围。只想确认账号时选「核验好友 ID 并切换账号」。",
+      "在战斗工坊的个人 Box 查看结果。中断后选「继续上次中断的导入」，仅接续当前账号的导入进度。"
+    ],
+    "cautions": ["导入会调整游戏筛选和排序。进行期间请勿同时操作模拟器。"],
+    "example": [{"name": "数据导入", "options": {"国服数据导入范围": "仅追加技能"}}],
+    "sources": ["assets/tasks/数据导入.json", "assets/options/数据导入.json", "agent/battle_editor/data_import.py", "docs/data-import.md"]
+  },
+  {
+    "id": "cn-box",
+    "title": "国服 Box 练度扫描（高级）与好友 ID 绑定",
+    "keywords": ["国服Box练度扫描", "个人 Box", "好友 ID", "旧库接续", "缺项补扫"],
+    "tasks": ["国服Box练度扫描"],
+    "summary": "从国服终端首页进入，核验当前账号后按需扫描。结果在战斗工坊的个人 Box 查看。",
+    "steps": [
+      "在「国服Box练度扫描」的「扫描模式」中选「核验好友 ID 并切换 Box」，按当前账号打开对应的库存。核验只查看自己的好友 ID，不发送好友申请。",
+      "仅在首次绑定且确认本机旧库存属于当前账号时，选「首次绑定并接续本机旧库」。普通核验不会迁移旧库。",
+      "首次采集可选「一键全量扫描（终端首页）」。有遗漏时用缺项补扫，任务中断时选继续中断的扫描。"
+    ],
+    "cautions": ["自动扫描会重设游戏筛选与排序。无法核对好友 ID 时停止，不覆盖其他账号的库存。"],
+    "example": [{"name": "国服Box练度扫描", "options": {"Box采集页面": "核验好友 ID 并切换 Box"}}],
+    "sources": ["assets/tasks/国服Box练度扫描.json", "assets/options/国服Box练度扫描.json", "agent/custom/box_scan_action.py", "agent/battle_editor/box_accounts.py"]
+  },
+  {
     "id": "login",
     "title": "按区服和渠道登录游戏",
     "keywords": ["登录", "登陆", "包名", "渠道服", "B服", "日服", "国服", "模拟器", "ADB", "多开"],

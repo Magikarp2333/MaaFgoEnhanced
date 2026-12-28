@@ -22,6 +22,9 @@ class DirectLauncherEntryTests(unittest.TestCase):
                             ignore=shutil.ignore_patterns('__pycache__', 'data'))
             shutil.copy2(ROOT / 'agent/support_ce.py', root / 'agent/support_ce.py')
             shutil.copy2(ROOT / 'agent/inventory_lock.py', root / 'agent/inventory_lock.py')
+            for package in ("core", "modules"):
+                shutil.copytree(ROOT / "agent" / package, root / "agent" / package,
+                                ignore=shutil.ignore_patterns("__pycache__"))
             (root / 'agent/chaldea').mkdir()
             shutil.copy2(ROOT / 'agent/chaldea/servant_aliases.py', root / 'agent/chaldea')
             (root / 'agent/battle/core').mkdir(parents=True)

@@ -156,6 +156,22 @@ class CaptureInventoryHTTPTests(unittest.TestCase):
                 servant, = json.loads((inventory / SERVANTS).read_bytes())['servants']
                 self.assertEqual((servant['bond_level'], servant['bond_limit']), (8, 10))
 
+    def test_gzip_upload_keeps_current_inventory_on_damage_or_owner_mismatch(self):
+        from agent.battle_editor.box_accounts import bind, data_root
+        bind(self.root, "123456789012")
+        raw = self.capture().replace(b'123456789"', b'123456789012"')
+        payload = gzip.compress(raw)
+        status, result = self.post(payload, **{"Content-Type": "application/gzip"})
+        self.assertEqual(status, 200, result)
+        owned = data_root(self.root) / "config/Inventory" / SERVANTS
+        before = owned.read_bytes()
+        for bad in (payload[:-4], gzip.compress(self.capture()),
+                    gzip.compress(raw.replace(b'friendCode', b'unknownField'))):
+            status, result = self.post(bad)
+            self.assertIn(status, (400, 409))
+            self.assertNotIn('private-session-fixture', str(result))
+            self.assertEqual(owned.read_bytes(), before)
+
     def test_invalid_unauthorized_and_busy_imports_leave_existing_inventory_untouched(self):
         self.assertEqual(self.post(self.capture())[0], 200)
         inventory = self.root / 'config/Inventory'
@@ -165,6 +181,12 @@ class CaptureInventoryHTTPTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(response['error']['code'], 'capture_inventory_invalid_gzip')
         self.assertEqual(self.post(b'{')[0], 400)
+        compressed = gzip.compress(self.capture())
+        for payload in (compressed[:-1], compressed[:-8] + bytes(8)):
+            status, response = self.post(payload)
+            self.assertEqual((status, response['error']['code']), (400, 'capture_inventory_invalid_gzip'))
+            self.assertNotIn('private-session-fixture', json.dumps(response))
+            self.assertEqual([path.read_bytes() for path in paths], original)
         status, response = self.post(b'eyJ9%3D%ZZ')
         self.assertEqual(status, 400)
         self.assertEqual(response['error']['code'], 'capture_inventory_not_json')

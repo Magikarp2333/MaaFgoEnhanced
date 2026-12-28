@@ -4,9 +4,9 @@ from __future__ import annotations
 import re
 
 if __package__ and __package__.endswith(".battle_editor.ai_team"):
-    from ...custom.bond_matcher import target_matches
+    from ...modules.bond.matcher import target_matches
 else:
-    from custom.bond_matcher import target_matches
+    from modules.bond.matcher import target_matches
 
 
 # Use the player-facing labels as the model's strict enum. FSN cards share a target.

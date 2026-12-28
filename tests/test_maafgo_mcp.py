@@ -414,6 +414,12 @@ class ReferenceTests(unittest.TestCase):
         self.assertNotIn("steps", first["items"][0])
         self.assertNotEqual(first["items"], self.call(page_size=2, page=2)["items"])
         self.assertEqual(self.call(query="mcp-format")["items"][0]["example"][1]["name"], "截图")
+        box = self.call(query="cn-box")["items"][0]
+        self.assertEqual(box["id"], "cn-box")
+        self.assertIn(box["id"], {row["id"] for row in self.call(task="国服Box练度扫描")["items"]})
+        imported = self.call(task="数据导入")["items"][0]
+        self.assertEqual(imported["id"], "cn-data-import")
+        self.assertEqual(imported["example"][0]["options"]["国服数据导入范围"], "仅追加技能")
         self.assertEqual(self.call(query="无此主题xyz987")["total"], 0)
         for query, expected in (("90++", "event"), ("梦火要多少 QP", "bond-flame"),
                                 ("Chaldea", "chaldea"), ("蓝苹果", "daily"), ("羁绊", "bond-optimize")):

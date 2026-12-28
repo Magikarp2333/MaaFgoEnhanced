@@ -17,49 +17,13 @@ except ModuleNotFoundError:
     from ..inventory_lock import inventory_lock
 
 
+if __package__ and __package__.endswith(".battle_editor"):
+    from ..core.inventory import bond_progress, inventory_document_status, positive_id
+else:
+    from core.inventory import bond_progress, inventory_document_status, positive_id
+
+
 logger = logging.getLogger(__name__)
-
-
-def positive_id(value):
-    if type(value) is int and value > 0:
-        return value
-    if isinstance(value, str) and value.isascii() and value.isdecimal() and int(value) > 0:
-        return int(value)
-    return None
-
-
-def bond_progress(row):
-    level, limit = row.get('bond_level'), row.get('bond_limit')
-    if type(level) is int and type(limit) is int and limit > 0 and 0 <= level <= limit:
-        return level, limit
-    return None
-
-
-def inventory_document_status(document, kind):
-    """Validate one inventory snapshot and return UI status and rows by ID."""
-    if (not isinstance(document, dict) or document.get('schema_version') != 1
-            or document.get('kind') != kind or document.get('scan_complete') is not True):
-        raise ValueError('需要完成扫描的schema v1本地库')
-    rows = document.get(kind)
-    if not isinstance(rows, list) or len(rows) > 10000:
-        raise ValueError('对象数组无效')
-    ids = [positive_id(row.get('id')) if isinstance(row, dict) else None for row in rows]
-    if None in ids or len(set(ids)) != len(ids) or type(document.get('count')) is not int or document['count'] != len(ids):
-        raise ValueError('ID或count校验失败')
-    status = {'available':True, 'count':len(ids), 'generatedAt':document.get('generated_at'),
-              'catalogComplete':document.get('catalog_complete') is not False,
-              'mlbKnown':all(row.get('limit_break_known') is True for row in rows) if kind == 'equips' else None}
-    source = document.get('source')
-    if source in ('capture', 'scan'):
-        status['source'] = source
-    if source == 'capture':
-        if document.get('region') in ('CN', 'JP'):
-            status['region'] = document['region']
-        if isinstance(document.get('captured_at'), str):
-            status['capturedAt'] = document['captured_at']
-    if kind == 'servants':
-        status['bondKnown'] = sum(bond_progress(row) is not None for row in rows)
-    return status, dict(zip(ids, rows))
 
 
 def _valid_capture(stream, size, kind):
@@ -122,7 +86,8 @@ def _backup_inventory(target: Path, destination: Path):
         if os.name != "nt" or exc.filename != str(target):
             raise
         logger.warning("读取原库存失败，未能备份：%s", exc)
-        kind = "从者" if target.name == "player_servants.json" else "礼装"
+        kind = {"player_servants.json": "从者", "player_equips.json": "礼装",
+                "box_cn.json": "练度", "stat_cn.json": "快照"}.get(target.name, "个人")
         if getattr(exc, "winerror", None) in (32, 33):
             raise EditorError("capture_inventory_busy", f"原{kind}库存正被占用，无法备份。请关闭占用 {target.name} 的程序，再点击“导入抓包文件”。", 409) from exc
         raise EditorError(
@@ -133,7 +98,10 @@ def _backup_inventory(target: Path, destination: Path):
         ) from exc
 
 
-def save_capture_inventory(root: Path, capture: dict) -> tuple[dict, bool]:
+def save_capture_inventory(root: Path, capture: dict, *, snapshot=None, before_write=None) -> tuple[dict, bool]:
+    """Install the roster and optional Box projections as a single rollback group."""
+    from .box_accounts import data_root
+    root = data_root(root)
     now = utc_now()
     directory = within(root / "config/Inventory", root)
     # Serialize both projections before acquiring the lock or moving any file.
@@ -156,10 +124,15 @@ def save_capture_inventory(root: Path, capture: dict) -> tuple[dict, bool]:
         status, _ = inventory_document_status(document, kind)
         statuses[kind] = status
         updates[f"player_{kind}.json"] = encode_json(document)
+    if snapshot is not None:
+        updates["box_cn.json"] = encode_json(snapshot.box)
+        updates["stat_cn.json"] = encode_json(snapshot.details)
 
     try:
         directory.mkdir(parents=True, exist_ok=True)
         with inventory_lock(directory), _staging_directory(directory) as staged:
+            if before_write is not None:
+                before_write()
             originals = []
             for name, raw in updates.items():
                 target = directory / name
@@ -205,4 +178,4 @@ def save_capture_inventory(root: Path, capture: dict) -> tuple[dict, bool]:
         raise EditorError("capture_inventory_busy", "个人库存正由另一项任务读写，抓包尚未导入。请等库存操作结束后重试。", 409) from exc
     except OSError as exc:
         logger.warning("保存抓包库存失败：%s", exc)
-        raise EditorError("capture_inventory_write", "抓包已读取，但未能保存两份库存，原库存已保留。请检查 config/Inventory 的写入权限、磁盘空间和文件占用后重试。", 500) from exc
+        raise EditorError("capture_inventory_write", "未能完整保存数据，原库存已保留。请检查 config/Inventory 的写入权限、磁盘空间和文件占用后重试。", 500) from exc

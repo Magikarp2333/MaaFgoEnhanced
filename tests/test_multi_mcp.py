@@ -1,0 +1,227 @@
+"""Native dispatch contracts, real stdio isolation and OS leases. No ADB calls."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+import project_mcp as api
+from battle_editor.instance_lock import acquire
+from battle_editor.instances import load_instances
+from battle_editor.scheduler import Scheduler
+
+
+class FakeWorker:
+    def __init__(self, alias, identity):
+        self.info = {"instance": alias}
+        self.status = {"status": "idle"}
+        self.server = api.Backend(ROOT, api.NativeRunner(ROOT, "mock", alias))
+        self.server.runner.launch = self.launch
+        self.server.runner.status = lambda: self.status.copy()
+        self.calls = []
+        self.closed = False
+
+    def launch(self, plan):
+        self.calls.append(plan.kind)
+        self.status = {"status": "running", "runId": self.info["instance"] + str(len(self.calls))}
+        return self.status.copy()
+
+    def call(self, tool, args):
+        try:
+            return self.server.call(tool, args)
+        except ValueError as exc:
+            raise api.EditorError("request_failed", str(exc)) from exc
+
+    def close(self):
+        self.closed = True
+
+
+class QueueTests(unittest.TestCase):
+    def server(self, limit=1, monitor=False):
+        self.s = Scheduler({k: k for k in "abc"}, limit, api.IDENTITY, FakeWorker, monitor=monitor)
+        self.addCleanup(self.s.close)
+        self.server_api = api.MultiBackend(self.s)
+        self.call = self.server_api.call
+        self.a, self.b, self.c = self.s.workers.values()
+
+    def plan(self, alias):
+        row = self.call("preview_job", {"instance": alias, "kind": "inventory"})
+        return {"instance": alias, "planId": row["planId"]}
+
+    def test_discovery_and_target_validation(self):
+        self.server()
+        tools = {r["name"]: r["inputSchema"] for r in self.server_api.tools("2025-06-18")}
+        info = self.call("capabilities", {})
+        self.assertEqual(set(tools), {t for group in info["tools"].values() for t in group})
+        self.assertEqual(len(info["instances"]), 3)
+        self.assertEqual(tools["inventory"]["properties"]["instance"]["enum"], list("abc"))
+        self.assertCountEqual(tools["stop"]["required"], ["runId", "instance"])
+        self.assertNotIn("instance", next(t for t in api.tool_list("2025-06-18")
+                                         if t["name"] == "inventory")["inputSchema"]["properties"])
+        for name, args in (("inventory", {}), ("status", {"instance": "d"}), ("instances", {"instance": "a"}),
+                           ("pause", {"instance": "b"}), ("queue_status", {"runId": "xyz"})):
+            with self.assertRaises(ValueError):
+                self.call(name, args)
+
+    def test_admission_ownership_reuse_cancellation_and_expiry(self):
+        self.server()
+        run = self.call("start_job", self.plan("a"))
+        self.assertEqual(run["runId"], "a1")
+        plan = self.plan("b")
+        for request in ({**plan, "instance": "c"}, {**plan, "device": "x"}, plan):
+            with self.assertRaises(ValueError):
+                self.call("start_job", request)
+        queued = self.call("enqueue_job", plan)
+        cancel = {"ticketId": queued["ticketId"], "instance": "b"}
+        with self.assertRaises(ValueError):
+            self.call("cancel_queued", {**cancel, "instance": "c"})
+        self.assertEqual(self.call("cancel_queued", cancel)["status"], "cancelled")
+        with self.assertRaises(ValueError):
+            self.call("enqueue_job", plan)
+        self.call("enqueue_job", self.plan("c"))
+        self.s.pending[0].expires = 0
+        self.s._tick()
+        self.assertEqual(self.call("queue_status", {})["recent"][0]["status"], "expired")
+        self.assertFalse(self.b.calls or self.c.calls)
+
+    def test_parallel_fifo_and_failure_do_not_consume_a_second_slot(self):
+        self.server(2)
+        for k in "abc":
+            self.call("enqueue_job", self.plan(k))
+        self.s._tick()
+        self.assertEqual(list(self.s.active), ["a", "b"])
+        self.assertFalse(self.c.calls)
+        self.a.status.update(status="completed", cleanupPending=True)
+        self.s._tick()
+        self.assertFalse(self.c.calls)
+        self.a.status.pop("cleanupPending")
+        self.s._tick()
+        self.assertEqual(list(self.s.active), ["b", "c"])
+        self.assertEqual(self.c.calls, ["inventory"])
+        self.assertEqual(self.call("queue_status", {})["recent"][0]["runId"], "a1")
+
+    def test_revalidation_and_lost_launch_response(self):
+        self.server()
+        for k in "abc":
+            self.call("enqueue_job", self.plan(k))
+        self.a.server.plans.clear()  # invalidated in the worker before dequeue
+        with patch.object(self.b, "call", side_effect=RuntimeError("lost")):
+            self.s._tick()
+        self.s._tick()
+        self.assertFalse(self.a.calls or self.b.calls or self.c.calls)
+        self.assertEqual(self.s.finished[0]["status"], "rejected")
+        self.assertEqual(self.s.active["b"].state, "unknown")
+        self.assertEqual(len(self.s.pending), 1)
+        self.s.close()
+        self.assertTrue(all(w.closed for w in self.s.workers.values()))
+        self.assertFalse(self.c.calls)
+
+    def test_real_monitor_advances_without_a_client_poll(self):
+        self.server(monitor=True)
+        self.call("enqueue_job", self.plan("a"))
+        self.call("enqueue_job", self.plan("b"))
+        for worker in [self.a, self.b]:
+            deadline = time.monotonic() + 5
+            while not worker.calls and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertEqual(worker.calls, ["inventory"])
+            worker.status["status"] = "stopped"
+
+
+class InstanceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.file = self.temp / "instances.json"
+        self.rows = [{"alias": k, "root": k} for k in "ab"]
+        for row in self.rows:
+            folder = self.temp / row["root"] / "agent"
+            folder.mkdir(parents=True)
+            for name in ("project_mcp.py", "main.py"):
+                (folder / name).touch()
+
+    def load(self, rows, **config):
+        self.file.write_text(json.dumps({"instances": rows, **config}), "utf-8")
+        return load_instances(self.file)
+
+    def test_manifest_and_credentials_are_local_and_disjoint(self):
+        a, b = self.rows
+        profiles, limit = self.load([a, {**b, "desktop": True}])
+        self.assertEqual(limit, 1)
+        env = {"MAAFGO_MCP_TOKEN": "global", "MAAFGO_MCP_B_TOKEN": "b-secret", "MAAFGO_MCP_B_PID": "5",
+               "MAAFGO_PROGRESS_DIR": "should-not-inherit"}
+        with patch.dict(os.environ, env):
+            self.assertFalse(any(k.startswith("MAAFGO_") for k in profiles["a"].environment()))
+            child = profiles["b"].environment()
+            self.assertEqual(child["MAAFGO_MCP_TOKEN"], "b-secret")
+            self.assertNotIn("MAAFGO_MCP_B_TOKEN", child)
+        target = {"adb": sys.executable, "device": "localhost:1234"}
+        for rows in ([a, a], [a, {**b, "root": "./a"}], [a, {**b, "alias": "../x"}],
+                     [{**a, **target}, {**b, **target, "device": "127.0.0.1:01234"}],
+                     [{**a, **target, "desktop": True}], [{**a, **target, "device": "--port"}],
+                     [{**a, "adb": sys.executable}], [{**a, "token": "forbidden"}], [{**b, "layer": "us"}]):
+            with self.assertRaises(ValueError):
+                self.load(rows)
+        for n in (0, 3, True):
+            with self.assertRaises(ValueError):
+                self.load(self.rows, maxParallel=n)
+        self.file.write_text('{"instances":[],"instances":[]}', "utf-8")
+        with self.assertRaises(ValueError):
+            load_instances(self.file)
+
+    def test_os_locks_cover_both_workspace_and_device_across_processes(self):
+        snippet = ('import sys;sys.path.insert(0, "agent");from battle_editor.instance_lock import acquire\n'
+                   'try: lock = acquire(sys.argv[1], sys.argv[2], None)\n'
+                   'except ValueError: sys.exit(42)\n'
+                   'lock.close()')
+        def check(root, addr):
+            return subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", snippet, str(root), addr],
+                                  cwd=ROOT, timeout=10).returncode
+        with acquire(self.temp, "localhost:1234", None):
+            self.assertEqual(check(self.temp, "other"), 42)
+            self.assertEqual(check(self.temp / "b", "127.0.0.1:1234"), 42)
+            self.assertEqual(check(self.temp / "b", "other"), 0)
+        self.assertEqual(check(self.temp, "localhost:1234"), 0)
+
+    def test_two_real_stdio_children_keep_data_separate(self):
+        # Include workshop data so the actual child tool schemas are checked at startup.
+        for alias in "ab":
+            base = self.temp / alias
+            shutil.copytree(ROOT / "agent", base / "agent", dirs_exist_ok=True,
+                            ignore=lambda path, names: [n for n in names if n == "__pycache__"
+                                or not n.endswith(".py") and (Path(path)/n).is_file()])
+            shutil.copytree(ROOT / "agent/battle_editor/data", base / "agent/battle_editor/data",
+                            dirs_exist_ok=True)
+        self.load(self.rows, maxParallel=2)
+        calls = [("capabilities", {}), ("instances", {}), ("status", {}),
+                 ("save_draft", {"instance": "a", "id": "local", "revision": 0, "data": {"title": "A"}}),
+                 ("read_draft", {"instance": "b", "id": "local"}),
+                 ("read_draft", {"instance": "a", "id": "local"}),
+                 ("battle_state", {"instance": "b"}), ("queue_status", {})]
+        lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                             "params": {"name": name, "arguments": args}}) for i, (name, args) in enumerate(calls)]
+        cmd = [sys.executable, "-B", "-X", "utf8", str(ROOT / "agent/project_mcp.py"), "--instances", str(self.file)]
+        conf = subprocess.run([*cmd, "--print-config", "json"], cwd=self.temp, capture_output=True, encoding="utf8")
+        self.assertEqual(json.loads(conf.stdout)["mcpServers"]["maafgo_enhanced"]["args"], cmd[1:])
+        lines[:0] = [json.dumps({"jsonrpc": "2.0", "id": -1, "method": "initialize",
+                     "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": api.IDENTITY}}),
+                     json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})]
+        proc = subprocess.run(cmd, cwd=self.temp, input="\n".join(lines)+"\n", capture_output=True,
+                              encoding="utf8", timeout=45)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        replies = sorted(map(json.loads, proc.stdout.splitlines()), key=lambda r: r["id"])
+        self.assertEqual(replies[0]["result"]["serverInfo"], api.IDENTITY)
+        rows = [msg["result"] for msg in replies[1:]]
+        self.assertEqual([i for i, row in enumerate(rows) if row["isError"]], [2, 4], rows)
+        results = [row["structuredContent"] for row in rows]
+        self.assertEqual(results[0]["maxParallel"], 2)
+        self.assertEqual([s["instance"] for s in results[1]["instances"]], list("ab"))
+        self.assertEqual(results[5]["data"], {"title": "A"})
+        self.assertFalse(results[6]["available"])
+        self.assertEqual(results[7]["active"], [])

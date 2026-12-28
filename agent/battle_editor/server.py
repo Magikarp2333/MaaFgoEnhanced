@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import COMMON_TEAM_EVENTS_VERSION, DEFAULT_PORT, PROTOCOL_VERSION, SERVICE_NAME, uncached_python_args
-from .capture_inventory import MAX_CAPTURE_BYTES, parse_capture_inventory
+from .capture_inventory import MAX_CAPTURE_BYTES, load_capture, project_capture
 from .storage import BattleStorage, EditorError, MAX_JSON_BYTES, battle_name, decode_json, project_identity, utc_now, within
 from .validation import DEFAULTS, validate_battle
 from .screenshot_import import IMAGE_TYPES, MAX_IMAGE_BYTES, ScreenshotWorker
@@ -28,6 +28,7 @@ except ModuleNotFoundError:
     from ..support_ce import MAX_PACK_BYTES, SupportCEError, install_extension
 
 logger = logging.getLogger(__name__)
+CAPTURE_PATHS = {"/api/bond/import-inventory", "/api/box/import-preview", "/api/box/snapshot-preview"}
 
 
 def _catalog_changes(initial: dict, complete: dict) -> dict | None:
@@ -87,12 +88,16 @@ class EditorHTTPServer(ThreadingHTTPServer):
         self._initial_revision = None
         self._initial_lock = threading.Lock()
         self._bond_planning = threading.BoundedSemaphore(1)
+        self._box_panel = None
+        self._box_lock = threading.Lock()
         self.team_checks = {}  # One-shot responses for live workshop previews.
+        self.tactics_previews = {}  # Short-lived, single-use local resource confirmations.
         self._card_renderer = None
         self._card_renderer_lock = threading.Lock()
         self._screenshot_worker = ScreenshotWorker(self.root)
         self._stopping = threading.Event()
-        candidates = (self.root / "assets" / "web" / "battle-editor", self.root / "web" / "battle-editor")
+        candidates = (self.root / "web/battle-editor/dist", self.root / "assets/web/battle-editor",
+                      self.root / "web/battle-editor")
         self.static_root = next((directory for directory in candidates if (directory / "index.html").is_file() and not (directory / "src").is_dir()), None)
         if self.static_root is None:
             raise FileNotFoundError("编队编辑器静态产物缺失；请构建前端或重新安装完整资源包，不能直接托管 Vite 源码页面")
@@ -104,7 +109,7 @@ class EditorHTTPServer(ThreadingHTTPServer):
                 "commonTeamEventsVersion": COMMON_TEAM_EVENTS_VERSION, "projectId": project_identity(self.root), "pid": os.getpid(), "projectRoot": str(self.root), "mode": self.mode, "ownerPid": self.owner_pid, "ownerCreated": self.owner_created, "startedAt": self.started_at, "idleTimeout": self.idle_timeout, "requiresProjectBinding": self.require_project_binding}
 
     def capabilities(self) -> dict:
-        return {"projectRoot": str(self.root), "battleDirectory": str(self.storage.battle_dir), "mode": self.mode, "idleTimeout": self.idle_timeout, "features": {"formation": True, "skills": True, "masterSkills": True, "orderChange": True, "retirement": True, "mixedCards": True, "enemyTarget": True, "drafts": True, "hashConflicts": True, "backups": True, "conditionalActions": False, "customSkillSelections": True, "applyToCurrentTask": False, "aiTeam": _has_ai_team()}, "supportedSpecialSkillFields": ["tdTypeChanges", "skillActSelectSelections"], "defaults": DEFAULTS, "npCardPreview": {"enabled": True, "regions": ["JP", "CN"], "defaultRegion": "JP", "endpoint": "/api/np-card", "faceEndpoint": "/api/command-card"}}
+        return {"projectRoot": str(self.root), "battleDirectory": str(self.storage.battle_dir), "mode": self.mode, "idleTimeout": self.idle_timeout, "features": {"formation": True, "skills": True, "masterSkills": True, "orderChange": True, "retirement": True, "mixedCards": True, "enemyTarget": True, "drafts": True, "hashConflicts": True, "backups": True, "conditionalActions": True, "tacticsSettings": True, "customSkillSelections": True, "applyToCurrentTask": False, "aiTeam": _has_ai_team()}, "supportedSpecialSkillFields": ["tdTypeChanges", "skillActSelectSelections"], "defaults": DEFAULTS, "npCardPreview": {"enabled": True, "regions": ["JP", "CN"], "defaultRegion": "JP", "endpoint": "/api/np-card", "faceEndpoint": "/api/command-card"}}
 
     def card_preview(self, query: str, *, card_type: str):
         from .np_cards import NpCardRenderer, parse_np_card_query, parse_face_card_query
@@ -115,6 +120,10 @@ class EditorHTTPServer(ThreadingHTTPServer):
         return self._card_renderer.render(request)
 
     def server_close(self):
+        if self._box_panel:
+            self._box_panel.close_login()
+        if self._box_panel and self._box_panel.search:
+            self._box_panel.search.status(cancel=True)
         try:
             super().server_close()
         finally:
@@ -124,8 +133,10 @@ class EditorHTTPServer(ThreadingHTTPServer):
         """Detect changes made by the Maa scanner or an external support pack install."""
         config = self.root / "config"
         paths = [config / "SupportCE" / name for name in ("manifest.json", "满破", "非满破", "list", "team")]
-        paths += [config / "Inventory" / f"player_{kind}.json" for kind in ("servants", "equips")]
-        signature = []
+        from .box_accounts import current
+        home, account = current(self.root)
+        paths += [home / "config/Inventory" / name for name in ("player_servants.json", "player_equips.json", "box_cn.json")]
+        signature = [account["tag"] if account else None]
         # A manual extraction can write its manifest before its PNG files.
         # Directory metadata catches referenced images added or removed later,
         # without scanning the image collection on every catalog request.
@@ -207,14 +218,22 @@ class EditorHTTPServer(ThreadingHTTPServer):
         from .bond_optimizer import BondPlanner
         return BondPlanner(self.root, self.catalog()).settings()
 
+    def forecast_bond(self, data, options):
+        from .bond_forecast import forecast_bond
+        from .bond_optimizer import BondPlanner
+        return forecast_bond(BondPlanner(self.root, self.catalog()), data, options)
+
     def import_capture_inventory(self, raw):
         from .inventory_storage import save_capture_inventory
 
         if not self._bond_planning.acquire(blocking=False):
             raise EditorError("bond_busy", "羁绊规划或抓包导入正在执行。请等当前操作结束后再导入。", 409)
         try:
-            capture = parse_capture_inventory(raw, self.catalog())
-            inventories, backup_created = save_capture_inventory(self.root, capture)
+            document = load_capture(raw)
+            capture = project_capture(document, self.catalog())
+            from .box_accounts import require_capture_owner
+            target = require_capture_owner(self.root, document)
+            inventories, backup_created = save_capture_inventory(target, capture)
             with self._catalog_lock:
                 self._catalog = None
             return {
@@ -351,6 +370,11 @@ print(json.dumps(response, ensure_ascii=False, allow_nan=False))
             self._stopping.set()
 
     def import_source(self, source) -> dict:
+        return self.import_chaldea(self.root, self.storage, self.validate, source)
+
+    @staticmethod
+    def import_chaldea(root, storage, validate, source) -> dict:
+        """Use the same bounded importer from the editor and the local MCP, without opening a port."""
         if not isinstance(source, str) or not source.strip() or len(source) > 300000:
             raise EditorError("invalid_source", "请输入已有 Battle 文件名、Chaldea 分享链接或 ID")
         source = source.strip()
@@ -359,12 +383,12 @@ print(json.dumps(response, ensure_ascii=False, allow_nan=False))
         if not re.fullmatch(r"[0-9]+", source):
             try:
                 local_name = battle_name(source)
-                existing_local = within(self.storage.battle_dir / local_name, self.storage.battle_dir).is_file()
+                existing_local = within(storage.battle_dir / local_name, storage.battle_dir).is_file()
             except EditorError:
                 pass
         if existing_local or source.lower().endswith(".json") or (not re.fullmatch(r"[0-9]+", source) and not source.startswith(("http://", "https://", "data=", "?", "id=", "G", "H4s"))):
-            record = self.storage.read_battle(source)
-            return record | {"validation": self.validate(record["data"]), "source": source}
+            record = storage.read_battle(source)
+            return record | {"validation": validate(record["data"]), "source": source}
         if source.startswith(("http://", "https://")):
             try:
                 parsed = urlsplit(source)
@@ -412,19 +436,21 @@ with contextlib.redirect_stdout(sys.stderr):
         raise ValueError('未能获取或解码 Chaldea 分享数据')
 json.dump({'data': data, 'questId': qid, 'teamId': tid}, sys.stdout, ensure_ascii=False, allow_nan=False)
 '''
-        kwargs = {"cwd": str(self.root), "input": json.dumps({"source": source}), "encoding": "utf-8", "capture_output": True, "timeout": 65, "env": os.environ | {"PYTHONIOENCODING": "utf-8"}}
+        env = {k: v for k, v in os.environ.items() if k not in ("MAAFGO_MCP_TOKEN", "MAAFGO_MCP_PID")}
+        kwargs = {"cwd": str(root), "input": json.dumps({"source": source}), "encoding": "utf-8",
+                  "capture_output": True, "timeout": 65, "env": env | {"PYTHONIOENCODING": "utf-8"}}
         if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         try:
             proc = subprocess.run(
-                [sys.executable, *uncached_python_args(), "-c", worker, str(self.root)], **kwargs)
+                [sys.executable, *uncached_python_args(), "-c", worker, str(root)], **kwargs)
         except subprocess.TimeoutExpired as exc:
             raise EditorError("import_timeout", "分享导入超时，请检查网络后重试", 504) from exc
         if proc.returncode:
             logger.warning("分享导入失败：%s", proc.stderr[-1800:])
             raise EditorError("import_failed", "分享来源无法解析、获取或解码，请核对链接 / ID 和网络后重试", 422)
         result = decode_json(proc.stdout.encode("utf-8"))
-        return result | {"source": source, "validation": self.validate(result["data"])}
+        return result | {"source": source, "validation": validate(result["data"])}
 
 
 class EditorHandler(BaseHTTPRequestHandler):
@@ -517,7 +543,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                 limit = MAX_PACK_BYTES
             elif path == "/api/import-image":
                 limit = MAX_IMAGE_BYTES
-            elif path == "/api/bond/import-inventory":
+            elif path in CAPTURE_PATHS:
                 limit = MAX_CAPTURE_BYTES
         remaining = length - self._body_read
         if length > limit or remaining <= 0:
@@ -569,8 +595,9 @@ class EditorHandler(BaseHTTPRequestHandler):
     def _capture_inventory_body(self):
         if self.headers.get_all("Transfer-Encoding", []):
             raise EditorError("invalid_body", "抓包文件未完整接收。请刷新编辑器，再点击‘导入抓包文件’重试。")
-        if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
-            raise EditorError("capture_format", "抓包上传格式无法识别。请点击“导入抓包文件”，选择登录抓包 JSON 或 TXT 文件。", 415)
+        if self.headers.get("Content-Type", "").split(";")[0].strip().lower() not in (
+                "application/json", "application/gzip", "application/x-gzip"):
+            raise EditorError("capture_format", "请通过‘导入抓包文件’选择登录 JSON、TXT 或 Gzip 文件。", 415)
         length = self._content_length()
         if not length:
             raise EditorError("capture_size", "抓包文件为空，无法导入。请重新导出登录响应正文后重试。", 413)
@@ -658,7 +685,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                 raise EditorError("service_stopping", "编辑服务正在停止，请重新运行启动入口", 503)
             image_request = method == 'POST' and path == '/api/import-image'
             support_ce_request = method == 'POST' and path == '/api/support-ce/install'
-            capture_request = method == 'POST' and path == '/api/bond/import-inventory'
+            capture_request = method == 'POST' and path in CAPTURE_PATHS
             body = (self._support_ce_body() if support_ce_request else self._image_body()
                     if image_request else self._capture_inventory_body() if capture_request
                     else self._body() if method in ("POST", "PUT") else None)
@@ -669,6 +696,13 @@ class EditorHandler(BaseHTTPRequestHandler):
                               extra_headers={"X-Editor-Card-Portrait-Source": preview.portrait_source})
                 if self.command != "HEAD":
                     self.wfile.write(preview.png)
+            elif path == "/api/box" or path.startswith("/api/box/"):
+                from .box_management import BoxManagement
+                with self.server._box_lock:
+                    if self.server._box_panel is None:
+                        self.server._box_panel = BoxManagement(self.server)
+                result = self.server._box_panel.dispatch(method, path[8:].strip("/"), body)
+                self._json(200, result)
             elif method == "GET" and path == "/api/capabilities":
                 self._json(200, self.server.capabilities() | {
                     "stagedCatalog": True, "libraryCounts": storage.library_counts(),
@@ -699,6 +733,22 @@ class EditorHandler(BaseHTTPRequestHandler):
                 self._json(200, self.server.import_capture_inventory(body))
             elif method == 'POST' and path == '/api/bond/optimize':
                 self._json(200, self.server.optimize_bond(body.get('data'), body.get('options')))
+            elif method == 'POST' and path == '/api/bond/forecast':
+                self._json(200, self.server.forecast_bond(body.get('data'), body.get('options')))
+            elif method == "POST" and path == "/api/tactics/inspect":
+                from .tactics_settings import inspect_tactics
+                self._json(200, inspect_tactics(storage, body.get("name"), body.get("expectedHash"), body.get("layer", "cn")))
+            elif method == "POST" and path == "/api/tactics/check":
+                from .tactics_settings import audit_templates
+                report = self.server.validate(body.get("data"))
+                self._json(200, {"validation": report, **audit_templates(
+                    self.server.root, body.get("data"), layer=body.get("layer", "cn"), validation=report)})
+            elif (method, path) in (("POST", "/api/tactics/preview"), ("PUT", "/api/tactics/policy")):
+                from .tactics_settings import confirm_policy, preview_policy
+                if (self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"]]
+                        or self.headers.get("X-Editor-Project") != project_identity(self.server.root)):
+                    raise EditorError("local_required", "请通过本机编辑器核对并确认额度", 403)
+                self._json(200, (preview_policy if method == "POST" else confirm_policy)(self.server, body))
             elif method == "GET" and path == "/api/battles":
                 self._json(200, storage.list_battles())
             elif method == "PUT" and path == "/api/library/favorite":

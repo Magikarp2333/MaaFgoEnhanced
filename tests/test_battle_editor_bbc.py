@@ -122,7 +122,7 @@ class BbcUploadTests(unittest.TestCase):
                 self.assertTrue(result["validation"]["valid"], result["validation"])
                 self.assertEqual(result["data"]["actions"], [])
                 self.assertEqual(result["data"]["team"]["onFieldSvts"][2], {
-                    "supportType": "friend", "grandSvt": True,
+                    "supportType": "friend", "grandSvt": True, "maaSwapCE": True,
                     "classBoardData": {"grandBondEquipSkillChange": expected},
                     "equip1": {"id": ids[0], "limitBreak": True,
                                "candidates": [{"id": ids[1], "limitBreak": True}]},
@@ -188,7 +188,9 @@ class BbcUploadTests(unittest.TestCase):
         status, result = self.request({"config": config, "name": "特殊技能选项 BBC.json"})
         self.assertEqual(status, 200, result)
         self.assertTrue(result["validation"]["valid"], result["validation"])
-        self.assertEqual(result["data"]["delegate"], {"replaceMemberIndexes": [],
+        delegate = dict(result["data"]["delegate"])
+        self.assertEqual(delegate.pop("maaTactics")["waves"], result["data"]["_bbcWaveTurns"])
+        self.assertEqual(delegate, {"replaceMemberIndexes": [],
                          "tdTypeChanges": [1, 2], "skillActSelectSelections": [0, 0, 1]})
         skills = [action for action in result["data"]["actions"] if action["type"] == "skill"]
         self.assertEqual([(action["svt"], action["skill"]) for action in skills],

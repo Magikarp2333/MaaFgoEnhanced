@@ -1,0 +1,217 @@
+"""Compile the installed MaaFgo project interface into native, lease-bound tasks.
+
+Only imported project entries/options and local, versioned files are accepted.
+The MCP wire format has no field for pipeline nodes, overrides or controller paths.
+"""
+from functools import lru_cache
+import json
+
+from battle.runtime.run_policy import parse_policy, read_settings
+
+from .ai_team.mxu_tasks import TaskCatalog, _default
+from .local_runner import resources
+from .storage import battle_name, digest, within
+
+if __package__ and __package__.endswith(".battle_editor"):
+    from ..core.tasks import SENSITIVE, TASK_RISKS, TASKS
+    from ..modules.jobs.project import (
+        ProjectStep, apply_options, check_options, summarize, require, allowed, _risks, _input,
+        _substitute
+    )
+else:
+    from core.tasks import SENSITIVE, TASK_RISKS, TASKS
+    from modules.jobs.project import (
+        ProjectStep, apply_options, check_options, summarize, require, allowed, _risks, _input,
+        _substitute
+    )
+
+
+class Step(ProjectStep):
+    def bind(self, root, path):
+        if within(path, root) != path or not path.is_file():
+            raise ValueError("必须选用本实例目录内的常规文件")
+        value = digest(path.read_bytes())
+        self.files[path.relative_to(root).as_posix()] = value
+        return value
+
+    def recheck(self, root):
+        for name, expected in self.files.items():
+            path = root / name
+            if within(path, root) != path or digest(path.read_bytes()) != expected:
+                raise ValueError("预览后本地文件已变化，请重新预览")
+
+
+@lru_cache(maxsize=2)
+def _catalog(root, signature):
+    return TaskCatalog(root)
+
+
+def source(runner):
+    root = runner.root
+    base = resources(root)
+    path = base / "interface.json"
+    pi = json.loads(path.read_text("utf-8-sig"))
+    files = [path] + [within(base / f, base) for f in pi["import"]]
+    cat = _catalog(root, tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files))
+    require(pi.get("name") == "MaaFgo" and runner.layer in ("cn", "jp"), "工程或区服无法核对")
+    resource, = [r for r in pi["resource"] if "资源包类型-" + runner.layer in r.get("option", [])]
+    return cat, resource
+
+
+def scan_files(root, spec):
+    base = resources(root) if spec["scan_dir"].startswith("resource/") else root
+    folder = within(base / spec["scan_dir"], base)
+    return {p.name: p for p in sorted(folder.glob(spec["scan_filter"]))
+            if p.is_file() and p.resolve() == p}
+
+
+def _team(step, runner, value):
+    if not value.strip():
+        step.blockers.append("请提供本机 config/Battle 中的队伍文件名")
+        return ""
+    name = battle_name(value)
+    root = runner.root
+    path = root / "config/Battle" / name
+    version = step.bind(root, path)
+    doc = json.loads(path.read_text("utf-8-sig"))
+    require(isinstance(doc, dict) and "_maaFarm" not in doc,
+            "自动配队验证作业请使用原生 battle，保留严格敌方与队伍校验")
+    settings = root / "config/Tactics/projects" / name
+    raw = read_settings(within(settings, root))
+    if raw is not None:
+        parse_policy(raw, path)
+        step.bind(root, settings)
+    # Never silently grant a project task the separate battle job's local spending quota.
+    step.policy = {"name": name, "hash": version, "policy": raw,
+                   "limits": {"refills": {}, "flameLimits": {}, "seals": 0, "disableRecovery": True}}
+    return name
+
+
+def compile_task(runner, cat, resource, name, options):
+    step = Step(name, "")
+    if name not in TASKS:
+        from .project_host import BUILTINS, compile_host
+        require(name in BUILTINS, "未知项目任务，请先查 native 目录")
+        step.host, step.risks, step.blockers = compile_host(runner, name, options)
+        step.options = options.copy()
+        return step
+    require(runner.window is None, "项目任务要求安卓设备")
+    task = cat.tasks.get(name)
+    require(task and allowed(task, resource), f"{name} 不适用于本机区服或安装版本")
+    step.entry = task["entry"]
+    supplied = options.copy()
+    if name == "启动bbc":
+        require(supplied.get("connect_method", "manual") == "manual" and
+                supplied.get("manual_port", runner.device) == runner.device,
+                "BBC 仅使用本实例的设备")
+        supplied.update(connect_method="manual", manual_port=runner.device or "")
+    apply_options(step, task, cat, resource, supplied,
+                  bind_team=lambda value: _team(step, runner, value),
+                  scan=lambda spec: scan_files(runner.root, spec),
+                  bind_file=lambda path: step.bind(runner.root, path))
+    if name == "BBC 配置转 Chaldea 本地队伍" and "BBC转换来源配置" not in step.options:
+        directory = within(runner.root / "BBchannel/settings", runner.root)
+        for file in sorted(directory.glob("*.json")):
+            step.bind(runner.root, file)
+        if not step.files:
+            step.blockers.append("本机没有可转换的 BBC 配置")
+    step.bbc = name in ("启动bbc", "关闭bbc") or any(
+        key in ("battle_mode", "主线-战斗方式", "Free-战斗方式") and choice == "bbc"
+        for key, choice in step.options.items())
+    if step.bbc:
+        from .project_bbc import bbc_blockers
+        step.blockers.extend(bbc_blockers(runner.root, runner.device))
+        step.overrides.append({node: {"attach": {"connect": "connect_adb", "manual_port": runner.device or ""}}
+                               for node in ("启动bbc", "执行BBC任务")})
+    check_options(step, supplied)
+    return step
+
+
+def compile_project(runner, options):
+    require(isinstance(options, dict) and options.keys() <= {"tasks", "confirmRisks"}, "项目选项无效")
+    tasks = options.get("tasks")
+    require(isinstance(tasks, list) and 1 <= len(tasks) <= 100, "按顺序提供 1～100 项任务")
+    cat, resource = source(runner)
+    steps = []
+    for item in tasks:
+        require(isinstance(item, dict) and item.keys() <= {"name", "options"}
+                and isinstance(item.get("name"), str) and isinstance(item.get("options", {}), dict),
+                "每项只接受任务名 name 和选项 options")
+        step = compile_task(runner, cat, resource, item["name"], item.get("options", {}))
+        if step.name == "__MXU_POWER__" or (step.name == "__MXU_KILLPROC__" and step.host.get("self")):
+            require(len(steps) == len(tasks)-1, "电源或结束自身只能是最后一项")
+        steps.append(step)
+    return steps
+
+
+def describe(runner, args):
+    """Read the per-worker catalogue, including direct parents for conditional fields."""
+    from .project_host import BUILTINS, inspect_host
+    cat, res = source(runner)
+    task, option = args.get("task"), args.get("option")
+    query = args.get("query", "").casefold()
+    page, size = args.get("page", 1), args.get("page_size", 20)
+    meta = {"mode": "native", "layer": runner.layer, "resource": res["name"], "page": page,
+            "pageSize": size, "usage": "preview_job(kind='project',options={tasks:[{name,options}]})"}
+    if task is None:
+        rows = [{"name": k, "label": d.get("label", k), "description": d.get("description", ""),
+                 "options": d.get("option", []), "available": runner.window is None and allowed(d, res)}
+                for k, d in cat.tasks.items() if k in TASKS]
+        rows += [{"name": k, "label": v, "builtin": True} for k,v in BUILTINS.items()]
+    elif task in BUILTINS:
+        rows = inspect_host(runner.root, task)
+        if option:
+            rows = [r for r in rows if r["name"] == option]
+            require(rows, "内置选项不存在")
+    else:
+        require(task in TASKS and task in cat.tasks, "不存在此项目任务")
+        definition = cat.tasks[task]
+        meta.update(available=runner.window is None and allowed(definition, res),
+                    description=definition.get("description", ""))
+        parents = {k: [] for k in definition.get("option", [])}
+        pending = list(parents)
+        for k in pending:
+            for case in cat.options[k].get("cases", []):
+                for child in case.get("option", []):
+                    if child not in parents:
+                        pending.append(child)
+                        parents[child] = []
+                    parents[child].append([k, case["name"]])
+
+        def detail(k):
+            spec = cat.options[k]
+            fields = spec.get("inputs", [])
+            default = _default(k, spec)
+            if fields:
+                default = dict(zip((f["name"] for f in fields), default))
+                if len(fields) == 1:
+                    default = next(iter(default.values()))
+            if k in ("connect_method", "manual_port"):
+                default = "manual" if k == "connect_method" else runner.device
+            return {"name": k, "label": spec.get("label", k), "type": spec.get("type", "select"),
+                    "default": default, "available": allowed(spec, res),
+                    "parents": parents[k][:20], "parentCount": len(parents[k]),
+                    "choices": len(spec.get("cases", []))}
+        if option is None:
+            rows = [detail(k) for k in pending]
+        else:
+            require(option in parents, "该选项不属于此任务")
+            meta["option"] = detail(option)
+            spec = cat.options[option]
+            if spec.get("type") == "input":
+                rows = [{k:v for k,v in f.items() if k in ("name", "label", "default", "pipeline_type", "verify",
+                                                            "pattern_msg")} for f in spec["inputs"]]
+            elif spec.get("type") == "scan_select":
+                rows = [{"name": filename} for filename in scan_files(runner.root, spec)]
+            else:
+                rows = [{key:case[key] for key in ("name","label","option","description") if key in case}
+                        for case in spec["cases"] if option != "connect_method" or case["name"] == "manual"]
+    rows = [row for row in rows if not query or query in json.dumps(row,ensure_ascii=False).casefold()]
+    return {**meta, "total": len(rows), "items": rows[(page-1)*size:page*size]}
+
+
+def build_project(plan, runner, options):
+    plan.steps = compile_project(runner, options)
+    plan.count = len(plan.steps)
+    plan.entry = plan.steps[0].entry
+    return summarize(plan, options)

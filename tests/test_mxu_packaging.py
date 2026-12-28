@@ -28,6 +28,14 @@ class MxuPackagingTests(unittest.TestCase):
                    '<link rel="stylesheet" href="./assets/editor.css">')
         for name in ("editor.js", "editor.css"):
             self.write("assets/web/battle-editor/assets/" + name, "fixture")
+        for name in mxu.ENHANCED_DOCS:
+            self.write("docs/" + name, "fixture")
+        for name in mxu.ENHANCED_MODULES:
+            self.write("agent/" + name, "fixture")
+        self.write(mxu.CARD_FEATURES, (ROOT / mxu.CARD_FEATURES).read_bytes())
+        for name in ("evaluate_battle_state.py", "install_farm_laplace.py", "import_farm_box.py", "farm.py",
+                     "verify_enhanced_mcp.py", "install_box_login.py", "check_stat_exporter.py"):
+            self.write("tools/" + name, "fixture")
         for relative in (
             "agent/battle_editor/__init__.py", "agent/battle_editor/main.py",
             "agent/battle_editor/launcher.py", "agent/battle_editor/server.py",
@@ -126,6 +134,9 @@ class MxuPackagingTests(unittest.TestCase):
             mxu.install_agent()
         ocr.assert_called_once_with()
         mxu.validate_editor_bundle(self.output, packaged=True)
+        for name in ("install_farm_laplace.py", "import_farm_box.py", "farm.py", "verify_enhanced_mcp.py",
+                     "install_box_login.py", "check_stat_exporter.py"):
+            self.assertTrue((self.output / "tools" / name).is_file())
         interface = json.loads((self.output / "interface.json").read_text("utf-8"))
         self.assertEqual(interface["version"], "v1.2.3-test")
         self.assertEqual(interface["agent"]["child_args"], ["-u", "./agent/main.py"])
@@ -174,8 +185,40 @@ class MxuPackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "静态产物"):
             mxu.validate_editor_bundle(self.source)
 
+    def test_corrupt_fusion_features_are_rejected_before_packaging(self):
+        self.write(mxu.CARD_FEATURES, b"truncated")
+        with self.assertRaisesRegex(RuntimeError, "普通卡融合特征包校验失败"):
+            mxu.validate_editor_bundle(self.source)
+
+    def test_every_shared_service_and_feature_has_a_packaging_guard(self):
+        declared = [p for p in mxu.ENHANCED_MODULES if p.startswith(("core/", "modules/"))]
+        actual = {path.relative_to(ROOT / "agent").as_posix()
+                  for folder in ("core", "modules")
+                  for path in (ROOT / "agent" / folder).rglob("*")
+                  if path.is_file() and path.suffix in {".py", ".json"}}
+        self.assertCountEqual(declared, actual)
+
     def test_missing_offline_metadata_and_runtime_modules_are_rejected(self):
-        for relative in ("agent/battle_editor/data/catalog.json", "agent/battle_editor/data/np_cards.json",
+        for relative in ("agent/project_mcp.py", "agent/battle_editor/run_history.py", "docs/agent-mcp.md",
+                         "docs/guarded-story.md", "agent/custom/story_bond.py",
+                         "agent/modules/bond/state.py", "agent/modules/bond/policy.py", "agent/modules/bond/planner.py",
+                         "agent/modules/bond/matcher.py",
+                         "agent/core/device.py", "agent/core/tasks.py", "agent/core/runtime_state.py",
+                         "agent/core/accounts.py", "agent/core/registry.py", "agent/core/storage.py",
+                         "agent/core/inventory.py", "agent/core/leases.py", "agent/core/scheduler.py", "agent/core/run_policy.py",
+                         "agent/modules/box/observations.py", "agent/modules/box/stages.py", "agent/modules/box/box_cn.json",
+                         "agent/modules/battle/scoring.py", "agent/modules/box/inventory.py",
+                         "agent/modules/formation/identity.py", "agent/modules/support/criteria.py",
+                         "agent/modules/enhancement/servant.py", "agent/modules/events/flow.py",
+                         "agent/modules/farm/replay.py", "agent/modules/story/options.py",
+                         "agent/core/manifest.py", "agent/modules/jobs/native.py",
+                         "agent/modules/bbc/conversion.py", "agent/modules/navigation/map.py",
+                         "agent/modules/rewards/giftbox.py", "agent/modules/workshop/skill_catalog.py",
+                         "agent/modules/workshop/validation.py", "agent/modules/battle/repeat.py",
+                         "docs/BBC配置转Chaldea本地队伍.md",
+                         "agent/battle/perception/config.py", "agent/battle/perception/np_fusion.py",
+                         "agent/battle/perception/card_fusion.py", "agent/battle/data/card_fusion_cn.npz",
+                         "agent/battle_editor/data/catalog.json", "agent/battle_editor/data/np_cards.json",
                          "assets/options/AI组队.json", "agent/battle_editor/ai_team/chat.py",
                          "agent/battle_editor/ai_team/mxu_tasks.py",
                          "agent/battle_editor/data/ai_team_planner.json",

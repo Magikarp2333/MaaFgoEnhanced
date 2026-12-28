@@ -1,0 +1,217 @@
+"""Local, allowlisted roster for the farm solver. No device or remote calls."""
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+
+from ..ai_team.training import list_training
+from ..bond_optimizer import read_inventory
+from ..capture_inventory import MAX_CAPTURE_BYTES, _integer, _load_capture_json
+from ..storage import EditorError, within
+
+
+def _check(test, message):
+    if not test:
+        raise EditorError("farm_box", message, 422)
+
+
+def _number(value, label, low=1, high=2_147_483_647):
+    n = _integer(value)
+    _check(n is not None and low <= n <= high, f"BOX 的 {label} 应为 {low}～{high} 的整数。")
+    return n
+
+
+def _region(region):
+    _check(isinstance(region, str) and region.upper() in ("CN", "JP"), "BOX 只支持 CN 或 JP。")
+    return region.upper()
+
+
+def _array(row, key, size, low, high):
+    values = row.get(key)
+    if values is None:
+        return [low] * size
+    _check(isinstance(values, list) and len(values) == size, f"BOX 的 {key} 需提供 {size} 项。")
+    return [_number(v, key, low, high) for v in values]
+
+
+def _missing(row, keys):
+    uncertain = row.get("uncertain", [])
+    _check(isinstance(uncertain, list) and all(k in keys for k in uncertain),
+           "BOX 的 uncertain 字段无效。")
+    return set(uncertain) | {k for k in keys if row.get(k) is None}
+
+
+def _equip(row):
+    _check(isinstance(row, dict), "礼装应为对象。")
+    missing = _missing(row, ("lv", "limitBreak"))
+    mlb = row.get("limitBreak")
+    _check(mlb is None or type(mlb) is bool, "礼装满破标记应为布尔值。")
+    return {"id": _number(row.get("id"), "礼装 ID"),
+            "lv": _number(row["lv"] if row.get("lv") is not None else 1, "礼装等级", 1, 100),
+            "limitBreak": mlb is True, "uncertain": sorted(missing)}
+
+
+def _member(row, *, support=False):
+    _check(isinstance(row, dict), "从者应为对象。")
+    limits = {"lv": (1, 120), "tdLv": (1, 5), "limitCount": (0, 4), "atkFou": (0, 3000), "hpFou": (0, 3000)}
+    missing = _missing(row, (*limits, "skillLvs", "appendLvs"))
+    result = {"svtId": _number(row.get("svtId"), "从者 ID")}
+    for key, (low, high) in limits.items():
+        result[key] = _number(low if row.get(key) is None else row[key], key, low, high)
+    result["skillLvs"] = _array(row, "skillLvs", 3, 0, 10)
+    result["appendLvs"] = _array(row, "appendLvs", 5, 0, 10)
+    if row.get("skillIds") is not None:
+        result["skillIds"] = _array(row, "skillIds", 3, 0, 2_147_483_647)
+    if row.get("tdId") is not None:
+        result["tdId"] = _number(row["tdId"], "tdId")
+    for key, low, high in (("bond_level", 0, 20), ("bond_limit", 1, 20), ("bondValue", 0, 1_000_000_000),
+                           ("remaining", 0, 1_000_000_000), ("to15", 0, 1_000_000_000)):
+        if row.get(key) is not None:
+            result[key] = _number(row[key], key, low, high)
+    _check(result.get("bond_level", 0) <= result.get("bond_limit", 20), "羁绊等级超过了上限。")
+    _check(result.get("to15", 0) <= result.get("remaining", 1_000_000_000),
+           "距 15 绊的点数不能超过距当前上限的点数。")
+    if support and row.get("equip1") is not None:
+        result["equip1"] = _equip(row["equip1"])
+    result["uncertain"] = sorted(missing)
+    return result
+
+
+def _indexed(raw, key):
+    _check(isinstance(raw, (list, dict)) and len(raw) <= 10000, "BOX 名单应为数组或按游戏 ID 索引的表。")
+    rows = raw.items() if isinstance(raw, dict) else ((None, row) for row in raw)
+    result = {}
+    for outer, row in rows:
+        _check(isinstance(row, dict), "BOX 名单条目应为对象。")
+        identity = _number(row.get(key, outer), key)
+        _check(outer is None or _number(outer, key) == identity, f"BOX 的 {key} 与外层编号不符。")
+        _check(identity not in result, f"BOX 的 {key} {identity} 重复，请核实游戏中能唯一选中对应个体。")
+        result[identity] = {**row, key: identity}
+    return result
+
+
+def normalize_box(raw, region="CN", *, allow_empty=False):
+    """Validate the farm format. Only approved game fields survive the conversion."""
+    region = _region(region)
+    _check(isinstance(raw, dict) and _region(raw.get("region", region)) == region, "BOX 区服与当前实例不符。")
+    own = _indexed(raw.get("servants"), "svtId")
+    _check(own or allow_empty, "没有可用的自有从者，请先导入对应账号的 BOX。")
+    equips = _indexed(raw.get("equips", []), "id")
+    supports = raw.get("supports", [])
+    _check(isinstance(supports, list) and len(supports) <= 1000, "BOX 的 supports 应为助战数组。")
+    codes = raw.get("mysticCodes", {})
+    _check(isinstance(codes, dict), "mysticCodes 应为御主礼装 ID 到等级的映射。")
+    result = {"region": region,
+              "servants": {key: _member(value) for key, value in own.items()},
+              "equips": {key: _equip(value) for key, value in equips.items()},
+              "mysticCodes": {_number(key, "御主礼装 ID"): _number(lv, "御主礼装等级", 1, 10)
+                              for key, lv in codes.items()},
+              "supports": [_member(row, support=True) for row in supports],
+              "warnings": []}
+    _check(len(result["mysticCodes"]) == len(codes), "御主礼装 ID 重复。")
+    for label, rows in (("自有从者", result["servants"].values()), ("礼装", result["equips"].values()),
+                        ("助战", result["supports"]), ("助战礼装", [s["equip1"] for s in result["supports"] if "equip1" in s])):
+        counts = Counter(key for row in rows for key in row["uncertain"])
+        if counts:
+            fields = "、".join(f"{k} × {n}" for k, n in sorted(counts.items()))
+            result["warnings"].append(f"{label}有未确认字段，按保守值试算，请核对 {fields}。")
+    if not codes:
+        result["warnings"].append("未登记御主礼装，请在本账号 overrides.json 中配置 mysticCodes。")
+    return result
+
+
+def _inventory_box(root, region):
+    tables = read_inventory(root)
+    status, own = tables["servants"]
+    ce_status, ces = tables["equips"]
+    _check(status["available"], "请先导入 BOX，或在当前工程完成从者库存扫描。")
+    for info in (status, ce_status):
+        _check(info.get("region", region) == region, "库存来源的区服与当前实例不符。")
+    training = {r["svtId"]: r for r in list_training(root)}
+    warnings = ["使用本工程库存及已登记练度，请核对账号、当前等级、灵基和强化版本。"]
+    if not ce_status["available"]:
+        warnings.append("礼装库不可用，仅尝试无需自有战斗礼装的队伍。")
+    servants = {}
+    for sid, row in own.items():
+        if _number(row.get("copies", 1), "从者张数") > 1:
+            warnings.append(f"从者 {sid} 存在同名个体，已排除。")
+            continue
+        declared = training.get(sid, {})
+        servants[sid] = {"lv": row.get("level"), "tdLv": declared.get("np"), "skillLvs": declared.get("skills"),
+                         "bond_level": row.get("bond_level"), "bond_limit": row.get("bond_limit"),
+                         "bondValue": row.get("bondValue")}
+    equips = {eid: {"lv": r.get("level"), "limitBreak": r.get("limit_break") if r.get("limit_break_known") else None}
+              for eid, r in ces.items()}
+    return {"region": region, "servants": servants, "equips": equips}, warnings
+
+
+def _apply_overrides(raw, patch, region):
+    _check(isinstance(patch, dict) and _region(patch.get("region", region)) == region and
+           not patch.keys() - {"region", "supports", "mysticCodes", "servants", "equips"}, "覆盖文件区服或字段不符。")
+    result = dict(raw)
+    for field, key in (("servants", "svtId"), ("equips", "id")):
+        if field not in patch:
+            continue
+        base = _indexed(raw.get(field, []), key)
+        for identity, update in _indexed(patch[field], key).items():
+            _check(identity in base, f"覆盖文件中的 {key} {identity} 不在本账号 BOX。")
+            target = base[identity]
+            unknown = target.get("uncertain", [])
+            _check(isinstance(unknown, list) and all(isinstance(k, str) for k in unknown), "未确认字段列表无效。")
+            target["uncertain"] = [f for f in unknown if f not in update]
+            _check("uncertain" not in update, "请为未知字段填写实际数值。")
+            target.update(update)
+        result[field] = base
+    if "supports" in patch:
+        result["supports"] = patch["supports"]
+    if "mysticCodes" in patch:
+        _check(isinstance(raw.get("mysticCodes", {}), dict) and isinstance(patch["mysticCodes"], dict),
+               "御主礼装应按 ID 指定等级。")
+        result["mysticCodes"] = {**raw.get("mysticCodes", {}), **patch["mysticCodes"]}
+    return result
+
+
+def read_snapshot(path):
+    try:
+        with Path(path).open("rb") as stream:
+            data = stream.read(MAX_CAPTURE_BYTES + 1)
+        _check(len(data) <= MAX_CAPTURE_BYTES, "BOX 文件过大。")
+        raw = _load_capture_json(data)
+    except (OSError, ValueError, RecursionError):
+        raise EditorError("farm_box", "无法读取 BOX 文件，请检查本机 JSON。", 422) from None
+    _check(isinstance(raw, dict), "BOX 文件应是 JSON 对象。")
+    return raw
+
+
+def load_box(root, region="CN", *, allow_empty=False):
+    from ..box_accounts import current
+    root, binding = current(root)
+    region = _region(region)
+    base = root / "config/Farm" / region
+    path = within(base / "box.json", root)
+    overrides = within(base / "overrides.json", root)
+    if path.exists():
+        raw, warnings = read_snapshot(path), []
+        _check(_region(raw.get("region")) == region, "BOX 区服与当前实例不符。")
+    else:
+        raw, warnings = _inventory_box(root, region)
+    from .. import box_scan
+    from ..ai_team.training import _declared
+    snapshot = box_scan.load(root)
+    if snapshot.get("lastScan"):
+        box_scan.overlay(raw, snapshot, _declared(root))
+        warnings.append("已合并国服 Box 练度，请核对未确认的字段。")
+    if overrides.exists():
+        raw = _apply_overrides(raw, read_snapshot(overrides), region)
+    result = normalize_box(raw, region, allow_empty=allow_empty)
+    # Resolve after merging manual corrections, even for an imported roster with no OCR snapshot.
+    for sid, member in result["servants"].items():
+        box_scan.apply_versions(sid, member, snapshot["quests"])
+    for support in result["supports"]:
+        box_scan.apply_versions(support["svtId"], support, {})
+    if any(m.get("cnAssumed") for m in result["servants"].values()):
+        result["warnings"].append("强化本及幕间强化默认按国服开放进度启用，实际通关情况请在游戏内核对。")
+    if binding:
+        result["accountTag"] = binding["tag"]
+    result["warnings"].extend(warnings)
+    return result

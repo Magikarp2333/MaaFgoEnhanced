@@ -14,22 +14,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+if __package__ and __package__.endswith(".battle_editor"):
+    from ..core.storage import ProjectError as EditorError, utc_now, within, within_resolved as _within_resolved
+else:
+    from core.storage import ProjectError as EditorError, utc_now, within, within_resolved as _within_resolved
+
 MAX_JSON_BYTES = 4 * 1024 * 1024
 # Multiple HTTP handlers (and storage objects in this process) share one sidecar.
 _LIBRARY_LOCK = threading.RLock()
 # Only the listing projections are cached, never data for opening or saving.
 _SUMMARY_LIMIT = 512
 _SUMMARY_FILE_LIMIT = 64 * 1024
-
-
-class EditorError(Exception):
-    def __init__(self, code: str, message: str, status: int = 400, details: Any = None):
-        super().__init__(message)
-        self.code, self.message, self.status, self.details = code, message, status, details
-
-
-def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def digest(raw: bytes) -> str:
@@ -60,17 +55,6 @@ def encode_json(value: Any) -> bytes:
     if len(raw) > MAX_JSON_BYTES:
         raise EditorError("too_large", "JSON 超过 4 MiB 限制", 413)
     return raw
-
-
-def within(path: Path, base: Path) -> Path:
-    return _within_resolved(path, base.resolve())
-
-
-def _within_resolved(path: Path, boundary: Path) -> Path:
-    resolved = path.resolve()
-    if not resolved.is_relative_to(boundary):
-        raise EditorError("unsafe_path", "路径超出本实例允许的目录", 403)
-    return resolved
 
 
 def battle_name(value: Any) -> str:
@@ -425,6 +409,18 @@ class BattleStorage:
                     raise EditorError("invalid_name", "新建文件名请包含队名，避免与线上分享 ID 混淆")
                 if path.exists():
                     raise EditorError("already_exists", "同名文件已经存在，请另存或打开后覆盖", 409)
+                # Deleting a plan preserves its local policy. Recreating identical JSON under
+                # the old name would silently reactivate the previous resource allowances.
+                policy = self.root / "config/Tactics/projects" / path.name
+                try:
+                    policy.lstat()
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    raise EditorError("policy_unreadable", "无法核实同名作业的本机额度，已停止新建。请检查目录权限。", 409) from exc
+                else:
+                    raise EditorError("policy_name_conflict",
+                                      "该名称仍有旧作业的本机额度。请换一个新名称保存，再单独确认额度。", 409)
             else:
                 if not isinstance(expected_hash, str) or not re.fullmatch("[0-9a-f]{64}", expected_hash):
                     raise EditorError("hash_required", "覆盖前必须提供打开文件时的 expectedHash")

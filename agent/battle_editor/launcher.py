@@ -245,7 +245,7 @@ def _check_install(root: Path):
     entry = root / "agent" / "battle_editor" / "main.py"
     if not entry.is_file():
         raise EditorLaunchError(f"编辑器服务文件缺失：{entry}")
-    static_roots = (root / "assets" / "web" / "battle-editor", root / "web" / "battle-editor")
+    static_roots = (root / "web/battle-editor/dist", root / "assets/web/battle-editor", root / "web/battle-editor")
     if not any((path / "index.html").is_file() and not (path / "src").is_dir() for path in static_roots):
         raise EditorLaunchError("编辑器页面未构建或缺失，请在开发目录运行 npm --prefix web/battle-editor run build")
     return entry

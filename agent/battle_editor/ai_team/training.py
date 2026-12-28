@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import RLock
 
 from ..storage import BattleStorage, EditorError, MAX_JSON_BYTES, decode_json, utc_now, within
+from ..box_accounts import data_root, inventory_lock
 
 
 _FILE = Path("ai-team/training.json")
@@ -28,6 +29,12 @@ def _validate(svt_id: int, fields: dict) -> None:
 
 
 def list_training(root: Path) -> list[dict]:
+    from ..box_views import training_view
+    root = data_root(root)
+    return training_view(root, _declared(root))
+
+
+def _declared(root: Path) -> list[dict]:
     path = within(root / "config/BattleEditor" / _FILE, root)
     try:
         with path.open("rb") as stream:
@@ -52,9 +59,10 @@ def list_training(root: Path) -> list[dict]:
 
 def update_training(root: Path, svt_id: int, fields: dict) -> dict:
     _validate(svt_id, fields)
+    root = data_root(root)
     # Separate HTTP requests and chat turns can update different fields of the same servant.
-    with _LOCK:
-        entries = {entry["svtId"]: entry for entry in list_training(root)}
+    with _LOCK, inventory_lock(root / "config/Inventory"):
+        entries = {entry["svtId"]: entry for entry in _declared(root)}
         if fields:
             entry = {"svtId": svt_id, "np": None, "skills": None, **entries.get(svt_id, {}),
                      **fields, "updatedAt": utc_now()}

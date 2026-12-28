@@ -1,5 +1,7 @@
+import base64
 import gzip
 import json
+from urllib.parse import quote_from_bytes
 import unittest
 from unittest.mock import patch
 
@@ -55,24 +57,6 @@ class CaptureInventoryTests(unittest.TestCase):
 
     def parse(self, data):
         return parse_capture_inventory(json.dumps(data).encode('utf-8'), self.catalog)
-
-    def test_gzip_json_respects_decompressed_size_limit(self):
-        data = self.response(string_numbers=True)
-        raw = json.dumps(data).encode()
-        expected = self.parse(data)
-        with patch('agent.battle_editor.capture_inventory.MAX_CAPTURE_BYTES', len(raw)):
-            self.assertEqual(parse_capture_inventory(gzip.compress(raw), self.catalog), expected)
-            with self.assertRaisesRegex(EditorError, '解压后超过') as error:
-                parse_capture_inventory(gzip.compress(raw + b' '), self.catalog)
-            self.assertEqual(error.exception.status, 413)
-
-    def test_corrupt_gzip_does_not_expose_capture_or_accept_partial_json(self):
-        compressed = gzip.compress(json.dumps(self.response()).encode())
-        for raw in (compressed[:-1], compressed[:-8] + bytes(8), compressed[:10] + b'\xff'):
-            with self.subTest(size=len(raw)), self.assertRaises(EditorError) as error:
-                parse_capture_inventory(raw, self.catalog)
-            self.assertEqual(error.exception.code, 'capture_inventory_invalid_gzip')
-            self.assertNotIn('fixture-session-key', str(error.exception))
 
     def test_cn_and_jp_full_inventory_uses_held_copies_and_projects_only_safe_fields(self):
         for string_numbers in (False, True):
@@ -148,9 +132,47 @@ class CaptureInventoryTests(unittest.TestCase):
             parse_capture_inventory(b'{"token":"fixture-session-key"', self.catalog)
         self.assertNotIn('fixture-session-key', str(error.exception))
         with patch('agent.battle_editor.capture_inventory.MAX_CAPTURE_BYTES', 1):
-            with self.assertRaisesRegex(EditorError, '超过 64 MiB') as error:
+            with self.assertRaisesRegex(EditorError, '抓包文件超过 64 MiB') as error:
                 parse_capture_inventory(b'{}', self.catalog)
-        self.assertEqual(error.exception.status, 413)
+        self.assertEqual((error.exception.code, error.exception.status), ('capture_inventory_too_large', 413))
+
+    def test_gzip_txt_and_base64_are_equivalent_and_bounded(self):
+        raw = json.dumps(self.response(string_numbers=True)).encode()
+        compressed = gzip.compress(raw)
+        expected = parse_capture_inventory(raw, self.catalog)
+        encoded = quote_from_bytes(base64.b64encode(raw), safe="").encode()
+        for payload in (b"\xef\xbb\xbf" + raw, compressed, encoded, gzip.compress(encoded),
+                        quote_from_bytes(base64.b64encode(compressed), safe="").encode()):
+            self.assertEqual(parse_capture_inventory(payload, self.catalog), expected)
+        with patch("agent.battle_editor.capture_inventory.MAX_CAPTURE_BYTES", len(compressed)):
+            with self.assertRaisesRegex(EditorError, "解压后超过") as caught:
+                parse_capture_inventory(compressed, self.catalog)
+            self.assertEqual(caught.exception.status, 413)
+
+    def test_gzip_json_respects_decompressed_size_limit(self):
+        raw = json.dumps(self.response(string_numbers=True)).encode()
+        expected = parse_capture_inventory(raw, self.catalog)
+        with patch('agent.battle_editor.capture_inventory.MAX_CAPTURE_BYTES', len(raw)):
+            self.assertEqual(parse_capture_inventory(gzip.compress(raw), self.catalog), expected)
+            large = gzip.compress(raw + b' ')
+            for payload in (large, quote_from_bytes(base64.b64encode(large), safe='').encode()):
+                with self.subTest(size=len(payload)), self.assertRaisesRegex(EditorError, '解压后超过') as error:
+                    parse_capture_inventory(payload, self.catalog)
+                self.assertEqual((error.exception.code, error.exception.status), ('capture_inventory_too_large', 413))
+
+    def test_corrupt_gzip_does_not_expose_capture_or_accept_partial_json(self):
+        compressed = gzip.compress(json.dumps(self.response()).encode())
+        for raw in (compressed[:-1], compressed[:-4], compressed[:-8] + bytes(8), compressed[:10] + b'\xff',
+                    b'\x1f\x8bfixture-session-key'):
+            for payload in (raw, quote_from_bytes(base64.b64encode(raw), safe='').encode()):
+                with self.subTest(size=len(payload)), self.assertRaises(EditorError) as error:
+                    parse_capture_inventory(payload, self.catalog)
+                self.assertEqual((error.exception.code, error.exception.status), ('capture_inventory_invalid_gzip', 400))
+                self.assertNotIn('fixture-session-key', str(error.exception))
+        with self.assertRaises(EditorError) as error:
+            parse_capture_inventory(gzip.compress(b'{"token":"fixture-session-key"'), self.catalog)
+        self.assertEqual(error.exception.code, 'capture_inventory_not_json')
+        self.assertNotIn('fixture-session-key', str(error.exception))
 
 
 if __name__ == '__main__':

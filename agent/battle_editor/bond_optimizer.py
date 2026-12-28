@@ -7,11 +7,8 @@ from __future__ import annotations
 
 import copy
 from contextlib import nullcontext
-import importlib.util
 import json
-import math
 from pathlib import Path
-import sys
 
 from .inventory_storage import bond_progress as _bond_progress, inventory_document_status, positive_id as _id
 from .storage import EditorError, within
@@ -28,55 +25,18 @@ try:
 except ModuleNotFoundError:
     from ..support_ce import resolve_external_image
 
-_name = '_maafgo_editor_bond_matcher'
-if _name not in sys.modules:
-    _spec = importlib.util.spec_from_file_location(_name, Path(__file__).resolve().parents[1] / 'custom/bond_matcher.py')
-    _module = importlib.util.module_from_spec(_spec)
-    sys.modules[_name] = _module
-    _spec.loader.exec_module(_module)
-matcher = sys.modules[_name]
-
-DEFAULT_OPTIONS = {'costLimit':117, 'bondBase':1200, 'preferredRarity':5,
-                   'preferFullEquips':False, 'preferOwnerBond':False, 'allowedClassKeys':[],
-                   'ownedServantsOnly':True, 'ownedEquipsOnly':True,
-                   'modifyEquips':False, 'confirmedMlbOnly':False,
-                   'excludeMaxBondServants':True,
-                   'reservedSupportSlot':None, 'excludeServantIds':[], 'excludeBondSlots':[], 'currentCost':None}
-
-
-def _integer(value, label, minimum, maximum):
-    if type(value) is not int or not minimum <= value <= maximum:
-        raise EditorError('bond_option_invalid', f'{label}必须是{minimum}～{maximum}的整数')
-    return value
-
-
-def _excluded_bond_slots(value, roster, supports):
-    label = '“本次不计羁绊的号位”'
-    if not isinstance(value, list) or any(type(slot) is not int or not 0 <= slot < len(roster) for slot in value):
-        raise EditorError('bond_option_invalid', f'无法读取{label}，请重新打开“自动羁绊最大化”，从 1～6 号位中勾选已上阵的自有从者。')
-    slots = set()
-    for slot in value:
-        if slot in slots:
-            raise EditorError('bond_option_invalid', f'{label}中第{slot+1}号位重复。请重新打开“自动羁绊最大化”，每个号位只勾选一次。')
-        if slot in supports:
-            raise EditorError('bond_option_invalid', f'第{slot+1}号位是助战，本来就不计入自身羁绊。请在{label}中只勾选自有从者。')
-        if not roster[slot]:
-            raise EditorError('bond_option_invalid', f'第{slot+1}号位是空位，无法排除尚未上阵的从者。请在{label}中只勾选已上阵的自有从者。')
-        slots.add(slot)
-    return slots
-
-
-def _first_equip(member, key):
-    stored = member.get(key) or {}
-    if not isinstance(stored, dict):
-        raise EditorError('bond_team_invalid', '礼装字段必须是对象')
-    # The top-level equipment is the primary choice. `candidates` contains alternates.
-    legacy = member if key == 'equip1' else {}
-    raw_id = stored.get('id')
-    if raw_id is None:
-        raw_id = legacy.get('ceId')
-    limit_break = stored.get('limitBreak', legacy.get('ceLimitBreak')) is True
-    return stored, _id(raw_id), limit_break
+if __package__ and __package__.endswith(".battle_editor"):
+    from ..modules.bond import matcher
+    from ..modules.bond.roster import (
+        DEFAULT_OPTIONS, _integer, _excluded_bond_slots, _read_roster, _first_equip, _requires_mlb,
+        _BOND_TARGET_LABELS, _with_bond_source, _bond_breakdown
+    )
+else:
+    from modules.bond import matcher
+    from modules.bond.roster import (
+        DEFAULT_OPTIONS, _integer, _excluded_bond_slots, _read_roster, _first_equip, _requires_mlb,
+        _BOND_TARGET_LABELS, _with_bond_source, _bond_breakdown
+    )
 
 
 def _json(root, relative):
@@ -87,16 +47,18 @@ def _json(root, relative):
 
 
 def _inventory(root, kind):
+    from .box_views import project_inventory
     try:
         document = _json(root, f'config/Inventory/player_{kind}.json')
-        return inventory_document_status(document, kind)
+        return inventory_document_status(project_inventory(root, document, kind), kind)
     except (OSError, ValueError, UnicodeError, EditorError) as error:
         return {'available':False, 'count':0, 'message':str(error)}, {}
 
 
 def read_inventory(root):
     """Read both inventories under the same lock as capture replacement."""
-    root = Path(root).resolve()
+    from .box_accounts import data_root
+    root = data_root(root)
     directory = (root / 'config/Inventory').resolve()
     lock = inventory_lock(directory) if directory.is_relative_to(root) else nullcontext()
     try:
@@ -104,60 +66,6 @@ def read_inventory(root):
             return {kind:_inventory(root, kind) for kind in ('servants', 'equips')}
     except TimeoutError as error:
         raise EditorError('bond_inventory_busy', '个人库存正在更新，无法读取完整的从者库和礼装库。请等导入或构建库存完成后，重新打开“自动羁绊最大化”。', 409) from error
-
-
-def _requires_mlb(equip):
-    return any(isinstance(e, dict) and e.get('strength_status') == 99
-               for e in (equip.get('bond') or {}).get('atlas_effects') or [])
-
-
-_BOND_TARGET_LABELS = {
-    'all':'全体', 'female':'女性', 'male':'男性',
-    'saber_class':'剑阶', 'archer_class':'弓阶', 'lancer_class':'枪阶', 'rider_class':'骑阶',
-    'caster_class':'术阶', 'assassin_class':'杀阶', 'berserker_class':'狂阶',
-}
-
-
-def _with_bond_source(equip, slot, key, limit_break):
-    """Keep the wearer on this copy only. Owned and borrowed copies can share an ID."""
-    bond = equip['bond']
-    # The description may quote a different (e.g. owned, MLB) amount. Use only its target.
-    target = str(bond.get('effect_desc') or '').partition('+')[0].strip()
-    source = {
-        'slot':slot, 'equipKey':key, 'equipId':int(equip['id']), 'name':equip.get('name'),
-        'support':equip.get('_bond_support') is True,
-        'limitBreak':limit_break if _requires_mlb(equip) else None,
-        'targetLabel':_BOND_TARGET_LABELS.get(bond.get('target'), target or '符合条件的从者'),
-    }
-    return {**equip, '_bond_source':source}
-
-
-def _bond_breakdown(servants, equips, bond_base, front_supports):
-    """Explain only the two displayed teams, using the planner's adjusted effects and rounding."""
-    effects = sorted(matcher._unique_family_equips(equips),
-                     key=lambda e: (e['_bond_source']['slot'], e['_bond_source']['equipKey']))
-    rows = []
-    for servant in sorted(servants, key=lambda s: s['slot']):
-        bonuses = []
-        for equip in effects:
-            percent = matcher._best_percent(equip, servant)
-            flat = matcher._flat_bonus(equip)
-            if not (percent or flat):
-                continue
-            conditional = bool(percent) and not matcher.target_matches(
-                equip['bond'].get('target'), (servant.get('bond') or {}).get('tags') or [])
-            bonuses.append({**equip['_bond_source'], 'percent':percent, 'flat':flat, 'conditional':conditional})
-        base = matcher._base_points(bond_base, servant, front_supports)
-        percent = sum(b['percent'] for b in bonuses)
-        flat = math.floor(sum(b['flat'] for b in bonuses))
-        total = matcher._bond_points(base, percent, flat)
-        rows.append({
-            'slot':servant['slot'], 'servantId':int(servant['id']),
-            'frontPercent':matcher.front_bond_percent(servant), 'basePoints':base,
-            'percent':percent, 'percentPoints':total - base - flat, 'flatPoints':flat,
-            'total':total, 'bonuses':bonuses,
-        })
-    return rows
 
 
 class BondPlanner:
@@ -269,6 +177,36 @@ class BondPlanner:
             raise EditorError('bond_form_data_missing', '玛修的形态COST资料不完整，无法继续羁绊规划。请更新编队编辑器后重试。')
         return form
 
+    def _equip(self, eid, slot, limit_break, warnings, *, free=False, support=False):
+        raw = self.equips.get(eid)
+        if raw is None:
+            if not free:
+                raise EditorError('bond_cost_unknown', f'槽位{slot+1}礼装#{eid}缺少COST资料')
+            # Support and Grand extra slots are free even without a catalog entry.
+            raw = {'id':str(eid), 'cost':0, 'bond':{'bonus_type':'none','bonus':0}, '_bond_unknown':True}
+        item = matcher.bond_equip_effects(raw, limit_break=limit_break, support=support)
+        if free: item['cost'] = 0
+        if item.get('_bond_unknown'):
+            cost_note = '该助战不计COST' if support else '该冠位额外礼装不计COST' if free else '计入COST'
+            warnings.append(f'槽位{slot+1}礼装#{eid}缺少常驻羁绊公式，{cost_note}，羁绊按零加成估算。')
+        if matcher.equip_is_permanent_bond(raw) and _requires_mlb(raw) and not limit_break:
+            warnings.append(f'槽位{slot+1}礼装未要求满破，按未满破/已知保守效果估算。')
+        return item
+
+    def _equipped(self, member, slot, support, warnings):
+        grand = bool(member.get('grandSvt'))
+        board = member.get('classBoardData')
+        np50 = isinstance(board, dict) and board.get('grandBondEquipSkillChange') is True
+        keys = ('equip1','equip2','equip3') if grand else ('equip1',)
+        for key in keys:
+            stored, eid, limit_break = _first_equip(member, key)
+            existing = (self._equip(eid, slot, limit_break, warnings, free=support or key != 'equip1', support=support)
+                        if eid and (key != 'equip2' or not np50) else None)
+            contributes = existing is not None and matcher.equip_is_permanent_bond(existing)
+            if contributes:
+                existing = _with_bond_source(existing, slot, key, limit_break)
+            yield key, stored, eid, existing, contributes
+
     def optimize(self, data, supplied=None):
         if not isinstance(supplied, dict) or set(supplied) - set(DEFAULT_OPTIONS):
             raise EditorError('bond_option_invalid', '羁绊选项格式无效')
@@ -303,27 +241,9 @@ class BondPlanner:
             raise EditorError('bond_inventory_unavailable', '本地从者库不可用，请先构建库存或明确选择全部图鉴')
         if options['ownedEquipsOnly'] and not self.equip_status['available']:
             raise EditorError('bond_inventory_unavailable', '本地礼装库不可用，请先构建库存或明确选择全部图鉴')
-        if not isinstance(data, dict) or not isinstance(data.get('team'), dict):
-            raise EditorError('bond_team_invalid', '需要有效的当前编队')
         before = copy.deepcopy(data)
         result = copy.deepcopy(data)
-        roster = []
-        for key in ('onFieldSvts','backupSvts'):
-            rows = result['team'].get(key)
-            if rows is None: rows = []
-            if not isinstance(rows, list) or len(rows) > 3 or any(x is not None and not isinstance(x, dict) for x in rows):
-                raise EditorError('bond_team_invalid', '编队必须是六个有效槽位')
-            rows = [None if is_empty_member(member) else member for member in rows]
-            if any(m is not None and (
-                (_id(m.get('svtId')) is None and not (
-                    m.get('supportType') == 'friend' and (m.get('svtId') is None
-                    or type(m.get('svtId')) is int and m['svtId'] == 0)))
-                or m.get('supportType') not in (None,'none','friend','npc','fixed')) for m in rows):
-                raise EditorError('bond_team_invalid', '已有成员的从者ID或类型无效，请先修正编队')
-            roster.extend([*rows, *([None] * (3-len(rows)))])
-        supports = [i for i,m in enumerate(roster) if m and m.get('supportType') in ('friend','npc','fixed')]
-        if len(supports) > 1:
-            raise EditorError('bond_team_invalid', '编队只能包含一个助战槽位')
+        roster, supports = _read_roster(result)
         excluded_bond_slots = _excluded_bond_slots(options['excludeBondSlots'], roster, supports)
         if supports:
             reserved = supports[0]
@@ -389,21 +309,6 @@ class BondPlanner:
                 raise EditorError('bond_cost_unknown', f'槽位{slot+1}从者#{sid}缺少COST资料')
             form = self._mash_form(sid, roster[slot], slot=slot, allow_unknown=has_grand and options['currentCost'] is not None)
             return {**record, **({'cost':form['cost'], 'rarity':form['rarity']} if form else {}), 'slot':slot}
-        def equip(eid, slot, limit_break, *, free=False, support=False):
-            raw = self.equips.get(eid)
-            if raw is None:
-                if not free:
-                    raise EditorError('bond_cost_unknown', f'槽位{slot+1}礼装#{eid}缺少COST资料')
-                # Support and Grand extra slots are free even without a catalog entry.
-                raw = {'id':str(eid), 'cost':0, 'bond':{'bonus_type':'none','bonus':0}, '_bond_unknown':True}
-            item = matcher.bond_equip_effects(raw, limit_break=limit_break, support=support)
-            if free: item['cost'] = 0
-            if item.get('_bond_unknown'):
-                cost_note = '该助战不计COST' if support else '该冠位额外礼装不计COST' if free else '计入COST'
-                warnings.append(f'槽位{slot+1}礼装#{eid}缺少常驻羁绊公式，{cost_note}，羁绊按零加成估算。')
-            if matcher.equip_is_permanent_bond(raw) and _requires_mlb(raw) and not limit_break:
-                warnings.append(f'槽位{slot+1}礼装未要求满破，按未满破/已知保守效果估算。')
-            return item
         for slot, member in enumerate(roster):
             support = bool(supports) and slot == reserved
             if not member or (not support and (slot == reserved or not member.get('svtId'))):
@@ -428,14 +333,8 @@ class BondPlanner:
                 if eid is not None:
                     grand_bond_assignments.append((slot, eid))
             locked = grand or not options['modifyEquips']
-            keys = ('equip1','equip2','equip3') if grand else ('equip1',)
-            for key in keys:
-                stored, eid, limit_break = _first_equip(member, key)
-                existing = (equip(eid, slot, limit_break, free=support or key != 'equip1', support=support)
-                            if eid and (key != 'equip2' or not np50) else None)
-                contributes = existing is not None and matcher.equip_is_permanent_bond(existing)
+            for key, stored, eid, existing, contributes in self._equipped(member, slot, support, warnings):
                 if contributes:
-                    existing = _with_bond_source(existing, slot, key, limit_break)
                     original_equips.append(existing)
                 if support:
                     if contributes:
@@ -473,7 +372,7 @@ class BondPlanner:
             member['equip2'] = {**(member.get('equip2') or {}), 'id':eid}
             if inventory.get('limit_break_known') is True:
                 member['equip2']['limitBreak'] = mlb
-            existing = equip(eid, slot, mlb, free=True)
+            existing = self._equip(eid, slot, mlb, warnings, free=True)
             if matcher.equip_is_permanent_bond(existing):
                 fixed.append(_with_bond_source(existing, slot, 'equip2', mlb))
 
@@ -550,7 +449,7 @@ class BondPlanner:
                     for row in eligible:
                         if row.get('rarity') != rarity or row['cost'] > budget:
                             continue
-                        key = (row['cost'], tuple(matcher._best_percent(e,row) for e in [*fixed,*equip_candidates]))
+                        key = (row['cost'], tuple(matcher.best_percent(e,row) for e in [*fixed,*equip_candidates]))
                         groups.setdefault(key,{**row,'slot':slot})
                     ranked = matcher.rank_servants(list(groups.values()), recipients, fixed, equip_candidates,
                                                    len(equip_slots)+1, budget, options['bondBase'],

@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import base64
+import gzip
+import io
+import zlib
 from collections import defaultdict
 from datetime import datetime, timezone
-import gzip
-from io import BytesIO
 import json
 from urllib.parse import unquote_to_bytes
-import zlib
 
 from .storage import EditorError
 
@@ -76,7 +76,7 @@ def _item_fields(identity, record):
 
 
 def _bond(identity, held_ids, collection):
-    level = None
+    level = value = None
     # The album keys bond by servant identity, not by the instance ID of a held card.
     # Some forms share a canonical catalog entry. Prefer that entry, then held aliases.
     for source_id in (identity, *sorted(held_ids - {identity})):
@@ -86,45 +86,65 @@ def _bond(identity, held_ids, collection):
             continue
         if level is None:
             level = rank
+            value = _integer(entry.get('friendship'))
         unlocks = _integer(entry.get('friendshipExceedCount'))
         if unlocks is not None and unlocks >= 0:
             # Chaldea's UserServantCollectionEntity.maxFriendshipRank starts Mash at 5.
             limit = (5 if identity == MASH_ID else 10) + unlocks
             if rank <= limit:
-                return rank, limit
-    return (0 if level is None else level), None
+                return rank, limit, _integer(entry.get('friendship'))
+    return level, None, value
 
 
-def _load_capture_json(raw: bytes):
-    # Some capture tools save the original gzip response body with a .txt suffix.
+def _unpack(raw):
+    if len(raw) > MAX_CAPTURE_BYTES:
+        raise EditorError('capture_inventory_too_large',
+                          '抓包文件超过 64 MiB，无法导入。请只导出单次登录的 toplogin 响应正文后重试。', 413)
     if raw.startswith(b'\x1f\x8b'):
         try:
-            with gzip.GzipFile(fileobj=BytesIO(raw), mode='rb') as stream:
-                raw = stream.read(MAX_CAPTURE_BYTES + 1)
-        except (gzip.BadGzipFile, EOFError, zlib.error):
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
+                raw = gz.read(MAX_CAPTURE_BYTES + 1)
+        except (OSError, EOFError, zlib.error):
             raise EditorError('capture_inventory_invalid_gzip',
                               '抓包的 Gzip 数据损坏或不完整，无法解压。请重新导出完整的登录响应正文，再点击“导入抓包文件”。') from None
         if len(raw) > MAX_CAPTURE_BYTES:
             raise EditorError('capture_inventory_too_large',
                               '抓包解压后超过 64 MiB，无法导入。请只导出单次登录的 toplogin 响应正文后重试。', 413)
+    return raw
+
+
+def _unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("登录文件中有重复的 JSON 字段")
+    return result
+
+
+def _load_capture_json(raw: bytes):
+    raw = _unpack(raw)
     text = raw.decode('utf-8-sig')
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=_unique_keys)
     except json.JSONDecodeError:
         # Some toplogin exports wrap the JSON in percent-escaped standard Base64.
         encoded = unquote_to_bytes(text.strip(' \t\r\n'))
         decoded = base64.b64decode(encoded, validate=True)
-        return json.loads(decoded.decode('utf-8-sig'))
+        return json.loads(_unpack(decoded).decode('utf-8-sig'), object_pairs_hook=_unique_keys)
 
 
 def parse_capture_inventory(raw: bytes, catalog: dict) -> dict:
     """Read full login JSON without persisting or returning account/session data."""
-    if len(raw) > MAX_CAPTURE_BYTES:
-        raise EditorError('capture_inventory_too_large', '抓包文件超过 64 MiB，无法导入。请只导出单次登录的 toplogin 响应正文后重试。', 413)
+    return project_capture(load_capture(raw), catalog)
+
+
+def load_capture(raw):
     try:
-        document = _load_capture_json(raw)
+        return _load_capture_json(raw)
     except (ValueError, RecursionError):
-        raise EditorError('capture_inventory_not_json', '无法读取抓包 JSON。请选择登录成功后导出的 toplogin 响应正文（JSON 或 TXT），不要选择请求正文或抓包日志。') from None
+        raise EditorError('capture_inventory_not_json', '无法读取抓包 JSON。请选择完整的 FGO Stat Exporter 或 toplogin 文件。') from None
+
+
+def project_capture(document, catalog, *, detailed_bond=False):
     responses = document.get('response') if isinstance(document, dict) else None
     if not isinstance(responses, list) or not any(
         isinstance(row, dict) and row.get('nid') == 'login' and _integer(row.get('resCode')) == 0
@@ -169,9 +189,13 @@ def parse_capture_inventory(raw: bytes, catalog: dict) -> dict:
     servant_inventory = []
     for identity, cards in sorted(servants.items()):
         record = servants_by_id[identity]
-        level, limit = _bond(identity, set(cards), collection)
+        level, limit, value = _bond(identity, set(cards), collection)
+        if not detailed_bond and level is None:
+            level = 0  # Legacy inventory consumers require an integer even with an unknown cap.
         servant_inventory.append({**_item_fields(identity, record), 'class': record.get('classKey', ''),
                                   'bond_level': level, 'bond_limit': limit, 'copies': len(cards)})
+        if detailed_bond and value is not None and 0 <= value <= 10**9:
+            servant_inventory[-1]['bondValue'] = value
 
     equip_inventory = []
     for identity, cards in sorted(equips.items()):

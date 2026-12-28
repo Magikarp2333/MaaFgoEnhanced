@@ -354,8 +354,9 @@ def _servant_bond_levels(document: dict, aliases: dict[int, int]) -> dict[str, i
 
 
 def _inventory(root: Path, kind: str, aliases: dict[int, int]) -> dict:
+    from .box_views import project_inventory
     path = root / "config" / "Inventory" / f"player_{kind}.json"
-    data = _read(path, {})
+    data = project_inventory(root, _read(path, {}), kind)
     if not isinstance(data, dict):
         data = {}
     records = data.get(kind, []) if isinstance(data, dict) else []
@@ -616,8 +617,10 @@ def _build_catalog(project_root: Path | str, *, initial: bool) -> dict:
         code["image"] = _image(root, "mystic", [item.get("image")], media_cache)
         code["skills"] = [_skill(root, skill, media_cache) for skill in item.get("skills", [])]
         mystics.append(code)
-    with inventory_lock(root / "config/Inventory"):
-        inventory = _inventory(root, "servants", aliases) | _inventory(root, "equips", {})
+    from .box_accounts import data_root
+    account = data_root(root)
+    with inventory_lock(account / "config/Inventory"):
+        inventory = _inventory(account, "servants", aliases) | _inventory(account, "equips", {})
     return {
         "servants": servants, "equips": equips, "mysticCodes": mystics,
         "specialSkillChoices": special_skill_catalog(),

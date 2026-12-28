@@ -139,7 +139,11 @@ class CandidateContractTests(unittest.TestCase):
 
     def test_too_many_choices_fail_without_silent_truncation(self):
         data = share(member())
-        data['team']['onFieldSvts'][0]['equip1']['candidates'].append({'id': 404})
+        extra = data['team']['onFieldSvts'][0]['equip1']['candidates']
+        extra.extend({'id': n} for n in range(400, 429))
+        self.assertEqual(len(criteria(data)['ce_groups'][0]['candidates']), 32)
+        self.assertTrue(validate_battle(data)['valid'])
+        extra.append({'id': 429})
         before = copy.deepcopy(data)
         with self.assertRaises(ValueError):
             criteria(data)

@@ -11,18 +11,56 @@ from urllib.parse import unquote, urlsplit
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(script_dir)
+sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from configure import configure_ocr_model
+from agent.core.manifest import RUNTIME_FILES
+from agent.battle.perception.config import CARD_FEATURES, CARD_FEATURES_SHA256
 
 working_dir = Path(__file__).parent.parent
 install_path = working_dir / Path("install-mxu")
 version = len(sys.argv) > 1 and sys.argv[1] or "v0.0.1"
+ENHANCED_DOCS = ("agent-mcp.md", "battle-state.md", "native-tactics.md", "card-fusion.md",
+                 "np-fusion.md", "equip-fusion.md", "bond-forecast.md", "guarded-story.md", "enhancement-status.md",
+                 "farm.md", "farm-box.md", "farm-search.md", "box-ocr.md", "data-import.md",
+                 "BBC配置转Chaldea本地队伍.md")
+ENHANCED_MODULES = (
+    "custom/story_bond.py",
+    "battle_editor/data_import.py", "battle_editor/stat_import.py", "battle_editor/farm/login.py",
+    "battle_editor/stat_fields.py", "battle_editor/login_provider.py",
+    "battle_editor/box_login.py",
+    "battle_editor/box_accounts.py", "custom/box_friend.py",
+    "custom/box_vision.py", "custom/box_scan_action.py", "custom/box_tour.py", "battle_editor/box_scan.py",
+    "battle_editor/box_management.py",
+    "battle_editor/box_views.py",
+    "battle_editor/farm/__init__.py", "battle_editor/farm/box.py", "battle_editor/farm/laplace.py",
+    "battle_editor/farm/planner.py", "battle_editor/farm/search.py", "battle_editor/farm/session.py",
+    "project_mcp.py", "maafgo_mcp.py", "battle_editor/ai_team/compiler.py",
+    "battle_editor/run_history.py", "battle_editor/instances.py", "battle_editor/instance_lock.py",
+    "battle_editor/scheduler.py", "battle_editor/local_runner.py", "battle_editor/native_jobs.py",
+    "battle_editor/project_tasks.py", "battle_editor/project_runner.py",
+    "battle_editor/project_bbc.py", "battle_editor/project_host.py",
+    "battle_editor/mcp_receipts.py", "battle_editor/mcp_stdio.py", "battle_editor/mcp_desktop.py",
+    "battle_editor/battle_probe.py", "battle_editor/tactics_settings.py", "battle_editor/bond_forecast.py",
+    *RUNTIME_FILES,
+    "custom/battle_share.py", "battle/runtime/bond_stop_state.py", "custom/bond_priority.py", "custom/bond_rotation_planner.py",
+    "battle/runtime/identity.py", "battle/runtime/progress.py", "battle/runtime/run_policy.py",
+    "battle/perception/battle_icons.py", "battle/perception/battle_hud.py",
+    "battle/perception/config.py", "battle/perception/np_fusion.py",
+    "battle/perception/card_fusion.py",
+    "battle/perception/status_values.py", "battle_editor/identity_checkpoint.py", "battle_editor/bbc_roundtrip.py",
+)
+
+
+def editor_assets(root):
+    built = root / "web/battle-editor/dist"
+    return built if (built / "index.html").is_file() else root / "assets/web/battle-editor"
 
 
 def validate_editor_bundle(root, *, packaged=False):
     """Fail before packaging an incomplete offline editor; no build/network IO."""
     root = Path(root).resolve()
-    static = root / ("web/battle-editor" if packaged else "assets/web/battle-editor")
+    static = root / "web/battle-editor" if packaged else editor_assets(root)
     resource = root / ("resource" if packaged else "assets/resource")
     data = root / "agent/battle_editor/data"
 
@@ -74,6 +112,15 @@ def validate_editor_bundle(root, *, packaged=False):
             raise RuntimeError(f"编队编辑器首页必须使用随包静态资源：{reference}")
         required(path)
 
+    for name in ENHANCED_DOCS:
+        required(root / "docs" / name)
+    for name in ENHANCED_MODULES:
+        required(root / "agent" / name)
+    features = required(root / CARD_FEATURES)
+    if hashlib.sha256(features.read_bytes()).hexdigest() != CARD_FEATURES_SHA256:
+        raise RuntimeError(f"普通卡融合特征包校验失败：{features}")
+    required(root / "tools/evaluate_battle_state.py")
+    required(root / "tools/verify_enhanced_mcp.py")
     for relative in (
         "agent/battle_editor/__init__.py", "agent/battle_editor/main.py",
         "agent/battle_editor/launcher.py", "agent/battle_editor/server.py",
@@ -259,7 +306,7 @@ def install_resource():
     # 确保 install_path 目录存在
     install_path.mkdir(parents=True, exist_ok=True)
 
-    editor_static = working_dir / "assets" / "web" / "battle-editor"
+    editor_static = editor_assets(working_dir)
     if not (editor_static / "index.html").is_file():
         raise RuntimeError("编队编辑器静态产物缺失，请先运行 npm --prefix web/battle-editor run build")
     shutil.copytree(editor_static, install_path / "web" / "battle-editor", dirs_exist_ok=True)
@@ -326,8 +373,12 @@ def install_chores():
         shutil.copy2(announcement, install_path)
 
     (install_path / "docs").mkdir(parents=True, exist_ok=True)
-    for name in ("HTML编队与战斗逻辑工具使用说明.md", "AI组队使用说明.md"):
+    for name in ("HTML编队与战斗逻辑工具使用说明.md", "AI组队使用说明.md", *ENHANCED_DOCS):
         shutil.copy2(working_dir / "docs" / name, install_path / "docs" / name)
+    (install_path / "tools").mkdir(parents=True, exist_ok=True)
+    for name in ("evaluate_battle_state.py", "install_farm_laplace.py", "import_farm_box.py", "farm.py",
+                 "verify_enhanced_mcp.py", "install_box_login.py", "check_stat_exporter.py"):
+        shutil.copy2(working_dir / "tools" / name, install_path / "tools")
 
 
 def install_agent():
