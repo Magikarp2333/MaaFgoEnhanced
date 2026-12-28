@@ -54,6 +54,7 @@ npm --prefix web/battle-editor run build
 | --- | --- | --- |
 | 看自己的练度还缺哪些 | [个人 Box → 数据导入](docs/data-import.md) | 查看覆盖率，选择分项扫描或文件补缺 |
 | 试算指定关卡的周回队 | [个人 Box → 自动配队](docs/farm.md#在工坊试算) | 用本机 Laplace 回放候选，可另存作业，不操作模拟器 |
+| 自动周常与满绊轮换 | [周常进度复核](docs/weekly-vision.md#从游戏进度执行周常) · [同关轮换](docs/farm.md#自动配队后按满绊结果轮换) | 工坊生成 MCP 预检参数。国服终端逐场核对，按场数与自然 AP 上限执行。完整实机验收待补 |
 | 比较两套队伍刷十场会浪费多少羁绊 | [MCP 的 bond_forecast](docs/bond-forecast.md) | 按成员、礼装、茶壶和剩余点数估算收益与溢出 |
 | 主线遇到满绊成员时保留前排 | [自动推主线 → 关前满绊处理](docs/guarded-story.md) | 选「只换后排，前排满绊则停止」，换人会保存游戏队伍 |
 | 二面偶尔剩血，想留住三面的技能 | [回合逻辑 → 动态策略与模板](docs/native-tactics.md) | 单独配置第二面的补刀动作与出卡方案 |

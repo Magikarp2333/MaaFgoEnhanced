@@ -4,7 +4,7 @@ import time
 import cv2
 import numpy as np
 
-from core.accounts import bind, normalize_code
+from core.accounts import bind, current, identity, normalize_code
 from modules.box.readings import agreed_code
 from box_tour import Tour
 from box_vision import compact
@@ -55,7 +55,7 @@ class FriendCheck(Tour):
             time.sleep(.24)
         return results[0]
 
-    def identify(self, *, adopt=False, home_only=False):
+    def identify(self, *, adopt=False, home_only=False, verify_only=False):
         if home_only:
             self.wait(self.at_home, "请从国服终端首页启动账号核验", 12)
         start = self.s._frame()
@@ -76,6 +76,11 @@ class FriendCheck(Tour):
             self.guarded(self.own, (90, 40), "好友页面关闭按钮")
             self.wait(self.at_home if home_only else self.menu_available, "未返回游戏菜单所在页面", 12)
         self.s._check()
+        if verify_only:
+            home, info = current(self.root)
+            if not info or identity(value) != home.name:
+                raise RuntimeError("游戏内好友 ID 与已绑定 BOX 不一致，未切换账号")
+            return home, info
         home, info = bind(self.root, value, adopt=adopt)
         self.s._focus(f"Box 已核验 {info['label']}", "green")
         return home, info

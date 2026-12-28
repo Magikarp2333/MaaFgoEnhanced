@@ -159,7 +159,7 @@ def adapt_screencap_focus(value):
 LOCAL_RESOURCE_FILES = {
     "base/image": {"100130@0.png", "f_1001300.png", "f_94003400.png"},
     "cn/image": {"test.png", "test2.png", "test3.png", "test4.png", "test5.png", "术.png"},
-    "base/pipeline": {"测试点击.json", "自动助战测试导航.json", "自动编队测试导航.json"},
+    "base/pipeline": {"测试点击.json", "自动助战测试导航.json", "自动编队测试导航.json", "自动周回核验.json"},
 }
 
 
@@ -184,7 +184,7 @@ def copy_agent(source: Path, target: Path):
         if Path(folder) == source:
             patterns += ["battle_editor", "maafgo_mcp.py", "maafgo_knowledge"]
         if Path(folder) == source / "custom":
-            patterns += ["bbc*.py", "chaldea_import_action.py", "battle_editor_action.py"]
+            patterns += ["bbc*.py", "chaldea_import_action.py", "battle_editor_action.py", "farm_route_action.py"]
         if Path(folder) == source / "chaldea":
             patterns += ["bbc_servant_ids.json"]
         return shutil.ignore_patterns(*patterns)(folder, names)

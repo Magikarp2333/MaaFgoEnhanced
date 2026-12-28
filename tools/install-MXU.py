@@ -27,12 +27,13 @@ ENHANCED_DOCS = ("agent-mcp.md", "battle-state.md", "native-tactics.md", "card-f
 ENHANCED_MODULES = (
     *(f"mission_solver/{name}" for name in (
         "__init__.py", "__main__.py", "data_loader.py", "matcher.py", "models.py", "solver.py",
-        "weekly.py", "master_missions_CN.json", "quest_enemies_CN.json", "free_index_CN.json",
+        "weekly.py", "live.py", "master_missions_CN.json", "quest_enemies_CN.json", "free_index_CN.json",
     )),
     *(f"battle/vision/{name}.py" for name in (
         "__init__", "config", "fallback", "models", "orchestrator", "parser", "prompts", "provider", "trigger",
     )),
     "custom/story_bond.py",
+    "custom/farm_route_action.py", "battle_editor/farm/routes.py", "battle_editor/farm/automation.py",
     "battle_editor/data_import.py", "battle_editor/stat_import.py", "battle_editor/farm/login.py",
     "battle_editor/stat_fields.py", "battle_editor/login_provider.py",
     "battle_editor/box_login.py",

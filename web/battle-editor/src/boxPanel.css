@@ -39,6 +39,7 @@
 .bx-weekly .bx-goal{display:grid;grid-template-columns:minmax(0,1fr) 72px;gap:12px;align-items:center;font-size:13px}
 .bx-weekly .bx-line{flex-wrap:wrap;gap:10px}
 .bx-weekly .bx-goal input{min-width:0;width:100%}
+.bx-weekly textarea{box-sizing:border-box;width:100%;resize:vertical;min-height:7em;font:13px/1.5 monospace}
 .bx-card,.bx-edit{padding:14px;border:1px solid var(--line-bright);border-radius:8px;background:var(--surface-2)}
 .bx-edit{border-color:var(--purple-strong)}
 .bx h3{font-size:15px;margin:0}

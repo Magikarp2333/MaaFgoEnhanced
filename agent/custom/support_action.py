@@ -1469,7 +1469,8 @@ class SupportAction(CustomAction):
                     )
                     return CustomAction.RunResult(success=False)
                 share_data, _, _ = fetch_share_data(source)
-                if policy.strict and not (share_data or {}).get("_maaFarm"):
+                proof = "_maaWeekly" if attach.get("weekly_native") is True else "_maaFarm"
+                if policy.strict and not (share_data or {}).get(proof):
                     raise ValueError("自动配队的助战配置已变更")
                 try:
                     criteria = build_support_criteria(share_data, self._get_servant_map(), resolve_name=_support_ce_name)

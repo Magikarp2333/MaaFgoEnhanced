@@ -12,12 +12,12 @@ from .storage import within
 if __package__ and __package__.endswith(".battle_editor"):
     from ..modules.jobs.native import (
         KINDS, JobSpec, policy_info, preview_risks, configure_task, _guarded_quest, _spectrum_alpha,
-        _strict_farm, _tactical_checks
+        _strict_farm, _tactical_checks, _verified_formation
     )
 else:
     from modules.jobs.native import (
         KINDS, JobSpec, policy_info, preview_risks, configure_task, _guarded_quest, _spectrum_alpha,
-        _strict_farm, _tactical_checks
+        _strict_farm, _tactical_checks, _verified_formation
     )
 
 
@@ -91,6 +91,11 @@ def _battle(plan, project, runner, opts, members):
     limits = opts.get("limits", {})
     if "_maaFarm" in project["data"]:
         _strict_farm(plan, project["data"], runner.layer, members)
+    if "_maaWeekly" in project["data"]:
+        require(runner.layer == "cn" and opts.get("automatic") is True and opts.get("stopOnBondMax") is True
+                and plan.count == 1 and not project["data"].get("actions"), "周常原生编队仅支持逐场核验")
+        _verified_formation(plan, weekly=True)
+    if "_maaFarm" in project["data"] or "_maaWeekly" in project["data"]:
         # Bind even a new file with no prior policy to its digest. The agent
         # verifies it on each battle and explicitly disables AP replenishment.
         restrict_policy(raw, limits, plan.hash)
@@ -119,7 +124,7 @@ def _battle(plan, project, runner, opts, members):
                 plan.icons.add(f"recovery/{runner.layer}-{suffix}.png")
 
 
-def build_job(runner, args, project=None):
+def build_job(runner, args, project=None, *, weekly_native=False):
     kind = args["kind"]
     require(kind in KINDS, "未知原生任务")
     require(kind not in ("battle", "formation") or project, "此任务需要作业 name 和 hash")
@@ -136,12 +141,18 @@ def build_job(runner, args, project=None):
     members = []
     if project:
         plan.name, plan.hash = project["name"], project["hash"]
+        if "_maaWeekly" in project["data"]:
+            require(weekly_native and kind == "battle" and "_maaFarm" not in project["data"],
+                    "自动周常的动态队伍仅支持周常调度")
         if "_maaFarm" in project["data"]:
             require(kind == "battle", "已验证的自动配队作业仅支持同关周回入口")
         team = project["data"].get("team")
         if team:
             members = team["onFieldSvts"] + team["backupSvts"]
-    if kind == "battle":
+    if kind in ("weekly", "farm_rotate"):
+        from .farm.automation import configure
+        configure(plan, runner, opts)
+    elif kind == "battle":
         _battle(plan, project, runner, opts, members)
     elif kind in ("story", "strengthening"):
         _guarded_quest(plan, runner.layer, opts)
@@ -154,7 +165,7 @@ def build_job(runner, args, project=None):
                     eid = (m.get(key) or {}).get("id")
                     if eid:
                         plan.icons.add(f"grand/{eid}.png")
-    if kind in ("tower", "ooku", "battle", "story", "strengthening"):
+    if kind in ("tower", "ooku", "battle", "story", "strengthening", "weekly", "farm_rotate"):
         if project:
             _tactical_checks(plan, (project["data"].get("delegate") or {}).get("maaTactics"), runner.layer)
         require(runner.layer == "cn" or not (plan.fusion["cards"] or plan.fusion["np"]), "普通卡与宝具融合仅支持国服")

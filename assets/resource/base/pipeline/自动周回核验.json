@@ -1,0 +1,9 @@
+{
+    "自动周回核验": {
+        "action": {
+            "type": "Custom",
+            "param": {"custom_action": "farm_route_checkpoint"}
+        },
+        "on_error": []
+    }
+}

@@ -537,8 +537,9 @@ class AutoFormationFromChaldea(CustomAction):
 
             self._init_paths()
             share_data, _quest_id, _team_id = fetch_share_data(source)
+            proof = "_maaWeekly" if attach.get("weekly_native") is True else "_maaFarm"
             if self.farm_strict and (not self.auto_equip or self.use_support_substitution
-                                     or not (share_data or {}).get("_maaFarm")):
+                                     or not (share_data or {}).get(proof)):
                 raise ValueError("自动配队作业已变更或未开启严格换装")
             expected = self._build_expected(share_data)
             if expected is None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 
 from ..ai_team.compiler import compile_workshop
@@ -126,6 +126,28 @@ def _provisional(planner, box, core, options):
     return core + [_bind(box, {"svtId": sid}) for sid in pool[:6-len(core)]]
 
 
+def _party_member(planner, box, core, options):
+    wanted = options.get("_party")
+    if not wanted:
+        return core
+
+    def matches(sid):
+        cls = planner.public.get(sid, {}).get("classKey")
+        if wanted == "extra":
+            return cls in ("shielder", "ruler", "avenger", "moonCancer", "alterEgo",
+                           "foreigner", "pretender", "beast", "unBeast")
+        return cls == wanted
+
+    if any(m["supportType"] == "none" and matches(m["svtId"]) for m in core):
+        return core
+    used = set(options["exclude"]) | {m["svtId"] for m in core}
+    pool = [sid for sid in box["servants"] if sid not in used and sid in planner.servants and matches(sid)]
+    if not pool or len(core) >= 6:
+        raise Rejected("没有符合周常职阶条件的可用自有从者")
+    sid = min(pool, key=lambda i: (planner.servants[i]["cost"], i))
+    return core + [_bind(box, {"svtId": sid})]
+
+
 def _trial(root, planner, box, quest, options, engine, candidate):
     core = [_bind(box, m) for m in candidate["team"]]
     _verify_identity(core, options)
@@ -134,6 +156,7 @@ def _trial(root, planner, box, quest, options, engine, candidate):
         raise Rejected("未登记该御主礼装")
     level = box["mysticCodes"][mc]
     _check_skills(core, turns)
+    core = _party_member(planner, box, core, options)
     provisional = _provisional(planner, box, core, options)
     engine.verify(quest, provisional, turns, mc, level)
     base = quest["bond"]
@@ -153,7 +176,58 @@ def _trial(root, planner, box, quest, options, engine, candidate):
                 forecast=forecast, margin=damage_margin, warnings=warnings + forecast["warnings"])
 
 
-def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None):
+def _exclude_caps(planner, box, opts):
+    # Alternate ascensions share bond. A borrowed support earns no player bond.
+    caps = set(opts["exclude"]) | {sid for sid, row in box["servants"].items()
+                                  if row.get("remaining") == 0 or
+                                  (row.get("bond_limit") and row.get("bond_level") == row["bond_limit"])}
+    canon = {planner.canonical.get(sid, sid) for sid in caps}
+    opts["exclude"] = sorted(caps | {i for i in box["servants"] if planner.canonical.get(i, i) in canon})
+
+
+def weekly_team(root, stage, options, rotation):
+    """CN starter free quests and beginner gate only. Dynamic cards, no Laplace proof."""
+    if stage["warId"] not in (100, 101) and stage.get("daily") not in ("ember", "training"):
+        raise Rejected("原生周常仅支持冬木、奥尔良和初级日常")
+    opts = settings("cn", stage["questId"], stage["phase"], options)
+    box, catalog = _account(root), build_catalog(root)
+    planner = BondPlanner(root, catalog)
+    _profile(planner, box)
+    _exclude_caps(planner, box, opts)
+    opts["_party"] = rotation.get("party")
+    pinned = rotation.get("pinned")
+    if pinned and any(m["svtId"] in opts["exclude"] and m["supportType"] != "friend" for m in pinned["team"]):
+        if rotation["mode"] == "reserve":
+            raise Rejected("战斗核心已满绊，只换后排模式停止")
+        pinned = None
+    if pinned:
+        core = [_bind(box, row) for row in pinned["team"]]
+    else:
+        units = [s for s in box["servants"].values() if s["svtId"] not in opts["exclude"]
+                 and s["lv"] >= 60 and s["svtId"] in planner.servants]
+        units.sort(key=lambda s: (s["svtId"] != opts.get("attacker"), -s["lv"], -s["atkFou"], s["svtId"]))
+        if len(units) < 2 or ("attacker" in opts and opts["attacker"] != units[0]["svtId"]):
+            raise Rejected("原生周常需要两名未满绊且至少 60 级的自有前排，请检查指定打手")
+        support = max(box["supports"], key=lambda s: s["lv"])
+        core = [_bind(box, {"svtId": s["svtId"]}) for s in units[:2]]
+        core.append(_bind(box, dict(support, supportType="friend")))
+    mc = opts.get("mysticCodeId") or max(box["mysticCodes"], key=box["mysticCodes"].get)
+    if mc not in box["mysticCodes"]:
+        raise Rejected("未登记指定御主礼装")
+    team, _, _ = _optimize(planner, box, _party_member(planner, box, core, opts), 1, opts)
+    _verify_identity(team, opts)
+    data = _data(team)
+    data["team"].update(name="自动周常 · " + stage["name"], mysticCode=dict(mysticCodeId=mc, level=box["mysticCodes"][mc]))
+    data["actions"] = []
+    report = validate_battle(data, catalog)
+    if not report["valid"]:
+        raise Rejected(str(report["issues"][:1]))
+    data["_maaWeekly"] = dict(questId=stage["questId"], phase=stage["phase"],
+                              boxDigest=fingerprint({k: v for k, v in box.items() if k != "warnings"}))
+    return dict(data=data, pinned={"team": team[:3]})
+
+
+def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None, rotation=None):
     from .search import candidates
 
     root = Path(root).resolve()
@@ -174,7 +248,25 @@ def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None):
         warnings.append("仅敌方编成使用指定日服样本。请确认国服敌人一致。")
     warnings.append("按已建模机制和最低伤害逐面验证。国服已开放的强化本与幕间强化默认生效，缺少实测记录时属于配队假设。")
     trials, passed, reasons = 0, [], Counter()
-    for candidate in islice(candidates(box, quest, catalog, opts), opts["maxTrials"]):
+    pool = candidates(box, quest, catalog, opts)
+    if rotation is not None:
+        _exclude_caps(planner, box, opts)
+        stage = rotation["stage"]
+        if (quest.get("warId") != stage["warId"] or quest.get("consumeType") != "ap" or
+                quest.get("consume") != stage["ap"] or quest.get("name") != stage["name"]):
+            raise Rejected("关卡名称、章节或 AP 消耗与导航目录不一致")
+        opts["_party"] = rotation.get("party")
+        pinned = rotation.get("pinned")
+        if pinned:
+            # Exhaust the original core first. Re-search is allowed only when
+            # explicitly configured, and still has to pass both replays.
+            affected = any(m["svtId"] in opts["exclude"] and m["supportType"] != "friend"
+                           for m in pinned["team"])
+            if affected and rotation["mode"] == "reserve":
+                raise Rejected("战斗核心已满绊，只换后排模式停止")
+            if not affected:
+                pool = [pinned] if rotation["mode"] == "reserve" else chain([pinned], pool)
+    for candidate in islice(pool, opts["maxTrials"]):
         trials += 1
         notify(trials=trials, passed=len(passed), label=candidate["label"])
         try:
@@ -182,7 +274,13 @@ def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None):
             report = validate_battle(result["data"], catalog)
             if not report["valid"]:
                 raise Rejected(str(report["issues"][:1]))
+            if rotation is not None:
+                team = result["data"]["team"]
+                lineup = team["onFieldSvts"] + team["backupSvts"]
+                result["pinned"] = {**candidate, "team": lineup[:len(candidate["team"])]}
             passed.append(result)
+            if rotation is not None and candidate is pinned:
+                break
         except (Rejected, EditorError) as exc:
             if isinstance(exc, EditorError) and exc.code.startswith("farm_"):
                 raise

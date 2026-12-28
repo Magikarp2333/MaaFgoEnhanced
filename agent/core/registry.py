@@ -18,7 +18,7 @@ AGENT_GROUPS = (
         "bbc_to_chaldea_action", "battle_editor_action",
     ), desktop_only=True),
     RegistrationGroup("desktop_guards", (
-        "bond_flame_once", "bond_replace_once", "merlin_skill_guard", "raid_loot_guard",
+        "bond_flame_once", "bond_replace_once", "merlin_skill_guard", "raid_loot_guard", "farm_route_action",
     ), desktop_only=True),
     RegistrationGroup("rewards", (
         "box_action", "material_exchange_action", "expball_action", "ticket_summon_action",

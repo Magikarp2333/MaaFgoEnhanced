@@ -11,6 +11,8 @@ else:
 
 
 KINDS = {
+    "weekly": "国服终端读取周常并逐场复核、换本和配队。会另存作业、调整游戏队伍并消耗自然 AP，不领奖。",
+    "farm_rotate": "国服终端按指定关卡自动编队，满绊后重新模拟并调整队伍。会另存作业和消耗自然 AP。",
     "project": "按顺序执行本机项目任务或内置任务。核对 validation.steps、所需资源和风险后再启动。",
     "story": "国服当前主线地图或队伍页按 NEXT 推进，可跳过剧情，按关前满绊设置检查或修改当前队伍。只用自然 AP。",
     "strengthening": "国服强化列表、助战或队伍页起步，按关前满绊设置检查或修改当前队伍。只用自然 AP。",
@@ -37,9 +39,9 @@ def preview_risks(kind, policy, options):
     def add(code, label, **details):
         rows.append({"code": code, "label": label, **details})
 
-    if kind in ("battle", "story", "strengthening", "tower", "ooku"):
+    if kind in ("battle", "story", "strengthening", "tower", "ooku", "weekly", "farm_rotate"):
         add("ap", "出击可能消耗 AP")
-    if kind in ("formation", "battle", "tower") or (
+    if kind in ("formation", "battle", "tower", "weekly", "farm_rotate") or (
             kind in ("story", "strengthening") and options.get("bondHandling") != "check"):
         add("formation", "可能改变当前编队或站位")
     if kind == "inventory":
@@ -90,6 +92,7 @@ class JobSpec:
     request_id: str | None = None
     steps: list = field(default_factory=list)
     risks: list = field(default_factory=list)
+    route: dict = field(default_factory=dict)
 
     def describe(self, options, *, configured, state, layer, device):
         if self.kind in ("story", "strengthening"):
@@ -149,6 +152,11 @@ def _strict_farm(plan, data, layer, members):
             ) for a in attacks) and not (data.get("delegate") or {}).get("maaTactics"),
             "自动配队仅支持每波一回合且指定宝具的固定作业")
 
+    _verified_formation(plan)
+    plan.override[plan.entry]["action"]["param"]["custom_action_param"]["farm_strict"] = True
+
+
+def _verified_formation(plan, *, weekly=False):
     # Starting on a preselected formation would bypass checks on the support's
     # skills, NP, CE and level. Re-entry must use the same support filter.
     nodes = plan.override
@@ -168,7 +176,11 @@ def _strict_farm(plan, data, layer, members):
     formation["next"] = ["自动编队完成"]
     nodes["执行羁绊补齐自动编队"]["attach"]["bond_completion_enabled"] = False
     nodes[plan.entry]["attach"].update(bond_rotation_mode="off", bond_flame_enabled=False)
-    nodes[plan.entry]["action"]["param"]["custom_action_param"]["farm_strict"] = True
+    if weekly:
+        nodes[plan.entry]["action"]["param"]["custom_action_param"]["weekly_native"] = True
+        for node in ("Chaldea助战action", "执行自动编队"):
+            nodes[node]["attach"]["weekly_native"] = True
+    nodes["原生战斗-风暴罐配置"] = {"attach": {"use_storm_pod": False}}
     nodes["原生战斗-茶壶配置"] = {"attach": {"use_teapot": False}}
 
 

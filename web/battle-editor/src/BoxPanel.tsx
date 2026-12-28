@@ -5,6 +5,7 @@ import {Avatar} from './Avatar';
 import {Modal} from './EditorModal';
 import {BoxImport} from './BoxImport';
 import {WeeklyPlan} from './WeeklyPlan';
+import {FarmAutomation} from './FarmAutomation';
 import './boxPanel.css';
 
 type Row={id:number;name:string;no?:number;class?:string;image?:string;rarity?:number;
@@ -94,6 +95,11 @@ function Farm({data}:{data:any}){
  <button className="button primary" disabled={busy||!data.engine||!ok||!info||(info.enemySource==='JP'&&!confirm)} onClick={()=>run('search')}><Swords size={15}/>搜索队伍</button>}</div>
  {info&&<div className="bx-card"><strong>{info.name} · {info.enemySource} 敌方数据</strong>{info.waves.map((w:any[],i:number)=><p key={i}>第 {i+1} 波　{w.map(e=>e.name+' '+e.hp.toLocaleString()).join('　')}</p>)}
  {info.enemySource==='JP'&&<label><input type="checkbox" checked={confirm} onChange={e=>agree(e.target.checked)}/> 已核对同关日服敌人，允许本次使用该样本</label>}</div>}
+ <FarmAutomation disabled={busy||active} cost={Number(cost)} farm={info&&(info.enemySource==='CN'||confirm)?{
+   questId:Number(questId), phase:Number(phase), count:Number(count), maxTrials:Number(trials), offline,
+   ...(attacker?{attacker:Number(attacker)}:{}),
+   ...(info.enemySource==='JP'?{jpEnemyHashes:{[questId]:info.enemyHash}}:{})
+ }:undefined}/>
  {error&&<p role="alert">{error}</p>}
  {job?.searchId&&<p role="status">已试算 {job.trials} 组 · 通过 {job.passed} 组 · {({running:'搜索中',cancelling:'正在取消',cancelled:'已取消',ready:'回放完成',failed:'未找到可用方案'} as any)[job.status]}</p>}
  {job?.message&&<p role="alert">{job.message}</p>}

@@ -183,6 +183,8 @@ class NativeRunner:
             if result.get("kind") == "project":
                 result["progress"] = {**result.get("progress", {}), **{k: result[k] for k in
                                       ("stepName", "stepIndex", "stepsCompleted", "stepPaused") if k in result}}
+            if result.get("kind") in ("weekly", "farm_rotate"):
+                result["progress"] = {**result.get("progress", {}), **result.get("route", {})}
             return result
 
     def start(self, project, count=1, automatic=False):
@@ -240,7 +242,7 @@ class NativeRunner:
                              "requested": plan.count}
                 if plan.recovery_from:
                     self.info["recoveryFrom"] = plan.recovery_from
-                if plan.kind != "project":
+                if plan.kind not in ("project", "weekly", "farm_rotate"):
                     (Path(self.temp.name) / "run.id").write_text(self.info["runId"], "ascii")
                 run_history.begin(self, plan, self.info)
                 self.thread = threading.Thread(target=self._run_locked, args=(plan, lease), daemon=True)
@@ -266,10 +268,14 @@ class NativeRunner:
                         self.info["historyWarning"] = "终态写入失败，请核对现场和最近检查点"
 
     def _run(self, plan):
-        if plan.kind == "project":
+        if plan.kind in ("project", "weekly", "farm_rotate"):
             try:
-                from .project_runner import run_queue
-                run_queue(self, plan)
+                if plan.kind == "project":
+                    from .project_runner import run_queue
+                    run_queue(self, plan)
+                else:
+                    from .farm.automation import run_route
+                    run_route(self, plan)
                 with self.lock:
                     self.info.update(status="stopped" if self.stop.is_set() else "completed")
             except Exception as exc:

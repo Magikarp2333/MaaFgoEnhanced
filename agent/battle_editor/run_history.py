@@ -10,6 +10,7 @@ from .storage import digest, project_identity
 
 KEEP = 128
 _FIELDS = ("stepIndex", "stepName", "stepsCompleted", "stepPaused",
+           "questId", "apReserved", "weekId", "remaining", "rotatedOut", "bondSlots", "bondColumns",
            "battle", "completed", "settledTurns", "planIndex", "wave", "sampledAt",
            "raidQP", "raidQPGain", "raidQPEvidence",
            "stopReason", "refillStopNode", "drops", "spent", "meanSeconds", "stage", "resets", "observedAt", "_frames")

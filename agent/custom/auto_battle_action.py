@@ -198,6 +198,7 @@ class AutoBattleAction(CustomAction):
                 return CustomAction.RunResult(success=False)
         param = _load_action_param(argv.custom_action_param)
         strict = param.get("farm_strict") is True
+        weekly = param.get("weekly_native") is True
         rotation = bond_stops.rotation(root)
         if rotation is not None:
             if rotation.pending:
@@ -215,7 +216,7 @@ class AutoBattleAction(CustomAction):
         if restricted:
             skip_bond_check_for_restricted_formation(context)
         formation_reset = restricted or param.get("native_battle_formation_reset") is True
-        if strict and (support_fallback or formation_reset or initial_formation is None):
+        if (strict or weekly) and (support_fallback or formation_reset or initial_formation is None):
             mfaalog.error("[自动配队] 未能核验原阵容或检测到助战替代，停止本场。")
             return CustomAction.RunResult(success=False)
         continued_formation_reset = (formation_reset and initial_formation is not None
@@ -287,8 +288,9 @@ class AutoBattleAction(CustomAction):
             except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                 # 只在结算确实需要号位时提示，不能中断已经开始的战斗。
                 mfaalog.diagnostic(f"[羁绊结算] 无法建立备用编队：{exc}")
-        if strict:
-            if not (share or {}).get("_maaFarm") or not plan or not chaldea_roster:
+        if strict or weekly:
+            proof = "_maaFarm" if strict else "_maaWeekly"
+            if not (share or {}).get(proof) or (strict and not plan) or not chaldea_roster:
                 mfaalog.error("[自动配队] 未能读取完整的已验证作业，停止本场。")
                 return CustomAction.RunResult(success=False)
             members = share["team"]["onFieldSvts"] + share["team"]["backupSvts"]

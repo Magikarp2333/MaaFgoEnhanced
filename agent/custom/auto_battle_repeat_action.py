@@ -459,7 +459,10 @@ class AutoBattleRepeatAction(CustomAction):
             confirmed = stopped.reason in BOND_GOAL_REASONS | {"bond_upgrade_unconfirmed", "bond_cap_review"}
             if confirmed and stopped.battle == success_count + 1:
                 success_count += 1
-            publish(completed=success_count, stopReason=stopped.reason)
+            evidence = {}
+            if stopped.reason == "bond_max" and getattr(stopped, "formation_slots", ()):
+                evidence = dict(bondSlots=list(stopped.formation_slots), bondColumns=list(stopped.result_columns))
+            publish(completed=success_count, stopReason=stopped.reason, **evidence)
             prefix = "条件达成停止" if stopped.reason in BOND_GOAL_REASONS else "羁绊检查停止"
             display_text = html.escape(f"{prefix}：{stopped.display()}（累计完成{success_count}场）")
             context.override_pipeline({"bbc弹窗信息输出": {

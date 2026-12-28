@@ -48,6 +48,7 @@ TOOLS = {
                       {"data": "object", "name": "string", "options": "object"}, ["options"]),
     "create_project": ("校验后新建 JSON 文件，不覆盖现有作业", {"name": "string", "data": "object"}, ["name", "data"]),
     "preview_job": ("预检原生任务，不执行。kind=project 按 options.tasks 列表执行本机项目或内置任务，无需 MXU。"
+                    "国服终端 weekly 自动周常和 farm_rotate 满绊轮换都需 count 和 maxAP 上限，后者还需 questId。"
                     "用 inspect_mxu_task(instance_id='native') 查名称与选项。先看 validation.steps 和 requiredConfirmations，"
                     "获得对应授权后才用 options.confirmRisks 重新预检。battle 和 formation 必须提供 name、hash，tower 和 ooku 可选作业。"
                     "国服 story、strengthening 只用自然 AP，默认按 Box 换下满绊成员并保存当前游戏队伍，可设 bondHandling=check 只查。"
@@ -93,6 +94,20 @@ def job_options_schema(draft):
     props = {k: {"type": "boolean"} for k in ("automatic", "useCurrentTeam", "stopOnBondMax", "autoEquip", "substituteSupport", "bondOnly",
                                               "skip", "ten", "oneClick", "probe")}
     props.update({k: {"type": "integer", "minimum": 1, "maximum": 999} for k in ("count", "limit")})
+    props.update({k: {"type": "integer", "minimum": lo, "maximum": hi} for k, (lo, hi) in LIMITS.items()})
+    props.update(maxAP={"type": "integer", "minimum": 1, "maximum": 99999},
+                 questId={"type": "integer", "minimum": 1},
+                 phase={"type": "integer", "minimum": 1, "maximum": 999},
+                 maxWarId={"type": "integer", "minimum": 0, "maximum": 9999},
+                 questIds={"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": 500},
+                 exclude={"type": "array", "items": {"type": "integer", "minimum": 1}, "maxItems": 1000},
+                 rotation={"type": "string", "enum": ["reserve", "replan"],
+                           "description": "默认 reserve 保留战斗核心，replan 允许核心满绊时重搜。"},
+                 weeklyStrategy={"type": "string", "enum": ["native", "laplace"],
+                                 "description": "weekly 默认在冬木、奥尔良和初级日常使用原生战斗。laplace 使用固定回放验证自由本，初级日常仍用原生战斗。"},
+                 offline={"type": "boolean"},
+                 jpEnemyHashes={"type": "object", "additionalProperties": {"type": "string"},
+                                "description": "仅使用逐关明确核对过的敌方样本，键为关卡 ID。"})
     props["tasks"] = {**deepcopy(draft), "maxItems": 100,
                       "description": "project 专用。传 1～100 个按顺序执行的 {name,options}。无需桌面标签。"}
     props["confirmRisks"] = {"type": "array", "items": {"type": "string"}, "uniqueItems": True,

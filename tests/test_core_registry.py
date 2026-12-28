@@ -18,6 +18,7 @@ AGENT = Path(__file__).resolve().parents[1] / "agent"
 DESKTOP_ONLY = (
     "bbc_action", "bbc_start", "bbc_stop", "chaldea_import_action", "bbc_to_chaldea_action",
     "battle_editor_action", "bond_flame_once", "bond_replace_once", "merlin_skill_guard", "raid_loot_guard",
+    "farm_route_action",
 )
 SHARED = (
     "box_action", "material_exchange_action", "expball_action", "ticket_summon_action",

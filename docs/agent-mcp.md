@@ -28,6 +28,7 @@ python -B -X utf8 agent/project_mcp.py
 | 本地作业 | `projects`、`read_project`、`validate`、`create_project`、`update_project`、`favorite` | 创建不覆盖，更新需旧 hash 并自动备份。原生运行中禁止覆盖 |
 | 导入与草稿 | `import_bbc`、`export_bbc`、`import_chaldea`、`drafts`、`read_draft`、`save_draft` | 草稿使用 revision 做冲突检查。BBC 无法表达动态规则时拒绝导出 |
 | [数据导入](data-import.md) | `preview_job`、`start_job`、`inventory` | kind 为 inventory，importScope 选 main 扫一轮，选 append 单独读取追加技能。终端首页启动，自动核验好友 ID |
+| [自动周常](weekly-vision.md) 与 [满绊轮换](farm.md) | `preview_job`、`start_job`、`status` | 国服终端使用 weekly 或 farm_rotate，均须填写 count 和 maxAP。轮换另需 questId。执行会修改编队、另存作业并消耗自然 AP |
 | 库存与羁绊 | `inventory`、`training`、`record_training`、`bond_settings`、`autofill`、`bond_forecast`、`lookup_bond` | 区分扫描持有情况与玩家声明练度。补位与预估不写入作业 |
 | 战斗工坊 | `search`、`get_servant`、`get_equip`、`get_quest`、`estimate_damage`、`search_teams`、`get_team` | 按名字找内部 ID，查技能和关卡，试算伤害、筛选分享队伍。关卡查询或导入可能访问 Atlas 或 Chaldea |
 | 会话预览与编译 | `write_plan`、`optimize_bond`、`workshop_state`、`reset_workshop`、`compile_workshop`、`plan_mxu_tasks` | 按名字或 ID 编排、补位、编译为完整作业，或生成桌面导入文本 |
