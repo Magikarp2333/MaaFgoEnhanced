@@ -1,0 +1,58 @@
+.bx{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:14px;padding:14px 22px 18px;font-size:13px}
+.bx-line,.bx-tools,.bx-tabs,.bx-name,.bx-actions{display:flex;align-items:center;gap:10px}
+.bx-actions,.bx-tools{flex-wrap:wrap}
+.bx-line{justify-content:space-between}
+.bx-line span,.bx small,.bx-foot,.bx p{color:var(--muted);line-height:1.55}
+.bx span svg{vertical-align:middle;margin-right:6px}
+.bx .button{min-height:33px;padding:7px 12px}
+.bx-tabs{gap:3px;border-bottom:1px solid var(--line);overflow:auto;flex:none}
+.bx-tabs button{padding:10px 13px;background:none;border:0;white-space:nowrap;color:var(--muted);font-weight:600;border-bottom:2px solid transparent}
+.bx-tabs button[aria-pressed=true],.bx-tabs button:hover{color:var(--purple);border-color:var(--purple-strong);background:var(--purple-bg)}
+.bx-metrics,.bx-fields,.bx-party{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:10px;min-width:0}
+.bx-metrics>div,.bx-party>div{padding:10px;background:var(--surface-2);border:1px solid var(--line);border-radius:7px}
+.bx-metrics strong,.bx-name small,.bx-party b{display:block;margin-top:4px}
+.bx-metrics strong{font-size:17px;font-variant-numeric:tabular-nums}
+.bx-metrics strong small{font-size:11px;font-weight:400}
+.bx progress{display:block;margin-top:9px;accent-color:var(--purple);width:100%;height:5px}
+.bx input:not([type=checkbox]),.bx select{background:var(--bg);border-radius:5px;min-height:34px;padding:4px 8px;color:var(--text);border:1px solid var(--line-bright);min-width:0}
+.bx-tools input:not([type=checkbox]){flex:1;min-width:125px}
+.bx input[type=checkbox]{accent-color:var(--purple);vertical-align:middle}
+.bx-list{min-height:150px;overflow:auto;flex:1 0 auto;max-height:43vh;border:1px solid var(--line);border-radius:8px}
+.bx-list table{width:100%;border-collapse:separate;border-spacing:0;text-align:left;font-size:12px;font-variant-numeric:tabular-nums}
+.bx-list td,.bx-list th{padding:7px;white-space:nowrap;border-bottom:1px solid var(--line)}
+.bx-list th{position:sticky;top:0;background:var(--surface-3);z-index:1}
+.bx-list tr:hover td{background:var(--surface-2)}
+.bx-name .avatar{width:38px;height:38px;flex:none;overflow:hidden}
+.bx-name b{display:block;max-width:170px;overflow:hidden;text-overflow:ellipsis}
+.bx-empty{text-align:center;margin:36px}
+.bx-null{color:var(--muted)}
+.bx-manual{color:var(--purple)}
+.bx [role=alert]{color:var(--error)}
+.bx [role=status]{color:var(--success)}
+.bx .bx-warn,.bx summary{color:var(--warning)}
+.bx p{margin:3px 0}
+.bx-farm,.bx-edit,.bx-card{display:flex;flex-direction:column;gap:12px}
+.bx-fields{border:0;margin:0;padding:0;grid-template-columns:repeat(auto-fit,minmax(122px,1fr))}
+.bx-fields label{display:grid;gap:6px;font-size:12px}
+.bx-card,.bx-edit{padding:14px;border:1px solid var(--line-bright);border-radius:8px;background:var(--surface-2)}
+.bx-edit{border-color:var(--purple-strong)}
+.bx h3{font-size:15px;margin:0}
+.bx-party>div{min-width:0;overflow-wrap:anywhere;background:var(--surface)}
+.bx-import,.bx-preview,.bx-file{display:grid;gap:12px}
+.bx-login{display:flex;align-items:center;justify-content:space-between;flex-flow:row wrap;gap:12px}
+.bx-login h3 small{margin-left:6px;font-weight:400}
+.bx-login p{margin:6px 0}
+.bx-login .button{flex-shrink:0}
+.bx-export-instructions{flex:1 1 390px;min-width:0}
+.bx-export-path,.bx-login>small{flex-basis:100%;min-width:0}
+.bx-export-path .bx-tools{margin-bottom:6px}
+.bx-login input{vertical-align:middle;margin:0 6px 2px 0}
+.bx-preview{padding:10px 0;border-top:1px solid var(--line)}
+.bx-sources{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:14px}
+.bx-sources h3{display:flex;gap:8px;align-items:center}
+.bx-sources h3 svg{color:var(--purple)}
+.bx-sources .bx-card{min-width:0}
+.bx-sources input[type=file]{padding:6px;max-width:100%;width:100%;font-size:12px}
+.bx-sources input::file-selector-button{background:var(--purple-bg);color:var(--text);padding:6px;border-radius:5px;border:0;margin-right:10px;cursor:pointer}
+.bx-sources textarea{max-width:100%;min-height:72px}
+@media(max-width:680px){.bx{padding:12px}.bx-tabs button{padding:9px}.bx-metrics{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}.bx-metrics>div{padding:6px}.bx-metrics strong{font-size:14px}.bx-list{max-height:50vh}.bx-actions{justify-content:flex-end}}

@@ -124,7 +124,7 @@ test('only executable support slots accept additional candidates and rejected ed
 test('incomplete and oversized imported candidate trees remain readable without automatic rewriting',()=>{
  const member:Json={supportType:'friend',equip1:{id:101,candidates:[{id:202},null,{id:404}]}};
  const before=structuredClone(member);
- assert.deepEqual(equipCandidatesForDisplay(member,'equip1'),[{id:101},{id:202},{}]);
+ assert.deepEqual(equipCandidatesForDisplay(member,'equip1'),[{id:101},{id:202},{},{id:404}]);
  assert.throws(()=>setEquipCandidate(member,'equip1',0,505));assert.deepEqual(member,before);
  const empty:Json={supportType:'friend'};assert.throws(()=>setEquipCandidate(empty,'equip1',1,202));assert.deepEqual(empty,{supportType:'friend'});
 });

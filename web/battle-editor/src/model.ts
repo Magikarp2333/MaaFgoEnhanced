@@ -320,6 +320,7 @@ export function actionTitle(entry:Entry,data:Json,catalog:Catalog):string {
  if(a.svt==null){const skills=catalog.mysticCodes.find(m=>m.id===data.team?.mysticCode?.mysticCodeId)?.skills;const skill=skills?.find(s=>s.num===a.skill+1)??skills?.find((s,i)=>s.num==null&&i===a.skill);return `御主 · ${skill?.name??`技能 ${Number(a.skill)+1}`}`;}const member=actionMemberAt(data,entry.index,a),servant=servantFor(catalog,member?.svtId);const name=battleMemberLabel(member,catalog),slot=battleSlotNumber(data,Number(a.svt));if(!hasServantIdentity(member))return `前排 ${slot} · ${name} · 未指定从者，无法安排技能`;return `前排 ${slot} · ${name} · ${skillAt(member,servant,a.skill)?.name??`技能 ${Number(a.skill)+1}`}`;
 }
 export function remapSlots(data:Json,first:number,second:number) { // Only safe while no order changes or unknown actions exist.
+ if(data.delegate?.maaTactics)throw new Error('动态策略包含初始成员或当前号位，请保留槽位指向并逐项核对。');
  const actions=allPlanActions(data);
  if(actions.some(a=>!['attack','skill'].includes(a?.type)||isSwap(data,a)))throw new Error('存在换人或未知动作，不能可靠重映射角色。请使用保留槽位指向。');
  if(first>=3||second>=3) {if((data.actions??[]).length)throw new Error('前排与候补交换会改变执行资格，不能自动重映射。请逐项检查后保留槽位指向。');}

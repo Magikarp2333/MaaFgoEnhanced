@@ -1,5 +1,5 @@
 import type {Json} from './model';
-import {clearEquipRequirement,equipForDisplay,hasStoredEquipRequirement,supportsEquipCandidates} from './equipRequirements';
+import {MAX_EQUIP_CANDIDATES,clearEquipRequirement,equipForDisplay,hasStoredEquipRequirement,supportsEquipCandidates} from './equipRequirements';
 
 export type EquipDragKey='equip1'|'equip2'|'equip3';
 export interface EquipDragPosition {slot:number;key:EquipDragKey}
@@ -29,7 +29,7 @@ function wellFormed(member:Json,key:EquipDragKey):boolean {
  if(stored!=null&&!record(stored))return false;
  if(record(stored)&&!emptyOrId(stored.id))return false;
  if(record(stored)&&stored.candidates!=null){
-  if(!Array.isArray(stored.candidates)||stored.candidates.length>2||stored.candidates.some((candidate:unknown)=>!record(candidate)||!Number.isSafeInteger(candidate.id)||candidate.id<=0))return false;
+  if(!Array.isArray(stored.candidates)||stored.candidates.length>=MAX_EQUIP_CANDIDATES||stored.candidates.some((candidate:unknown)=>!record(candidate)||!Number.isSafeInteger(candidate.id)||candidate.id<=0))return false;
  }
  // An explicit zero suppresses the old ID. A current positive ID also wins.
  if(key==='equip1'&&stored?.id==null&&!emptyOrId(member.ceId))return false;

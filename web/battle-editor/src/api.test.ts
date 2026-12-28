@@ -15,6 +15,31 @@ async function withAPI(search:string|undefined,run:(api:ApiModule)=>Promise<void
  finally{globalThis.fetch=originalFetch;if(originalWindow)Object.defineProperty(globalThis,'window',originalWindow);else Reflect.deleteProperty(globalThis,'window');}
 }
 
+test('Box JSON previews keep the file on the bound editor and separate replacement from fill',async()=>{
+ await withAPI(`?project=${firstProject}`,async api=>{
+  const uploads:string[]=[];
+  const sample=new Blob(['fixture'],{type:'application/x-gzip'});
+  globalThis.fetch=async(path,options)=>{
+   if(path==='/health')return json(health());
+   if(path==='/api/session')return json({token:'first-token',projectId:firstProject});
+   assert.equal(options?.body,sample);
+   assert.equal(options?.redirect,'error');
+   assert.equal(options?.credentials,'same-origin');
+   const headers=options?.headers as Record<string,string>;
+   assert.equal(headers['Content-Type'],'application/gzip');
+   assert.equal(headers['X-Editor-Project'],firstProject);
+   assert.equal(headers['X-Editor-Token'],'first-token');
+   uploads.push(String(path));
+   return json({previewId:'fixture'});
+  };
+  await api.session();
+  await api.previewBoxLogin(sample,'snapshot');
+  await api.previewBoxLogin(sample);
+  await assert.rejects(api.previewBoxLogin(new Blob([]),'snapshot'),/64 MiB/);
+  assert.deepEqual(uploads,['/api/box/snapshot-preview','/api/box/import-preview']);
+ });
+});
+
 test('launcher project binding is carried by session, JSON, image and PNG requests',async()=>{
  await withAPI(`?project=${firstProject}`,async api=>{
   const requests:{path:string;options:RequestInit|undefined}[]=[];
@@ -212,6 +237,26 @@ test('capture import sends the raw file to the bound session and rejects redirec
   await api.session();
   assert.deepEqual(await api.apiBondInventory(capture,controller.signal),response);
   assert.deepEqual(paths,['/health','/api/session','/api/heartbeat','/api/bond/import-inventory']);
+ });
+});
+
+test('TXT and Gzip captures are uploaded byte-for-byte with the bound session',async()=>{
+ await withAPI('',async api=>{
+  for(const type of ['text/plain','application/gzip','application/x-gzip']){
+   const file=new Blob([new Uint8Array([31,139,0,255])],{type});
+   let received=false;
+   globalThis.fetch=async(path,options)=>{
+    if(path==='/health')return json(health());
+    if(path==='/api/session')return json({token:'fixture',projectId:firstProject});
+    if(path==='/api/heartbeat')return json({ok:true,bondInventoryImport:true});
+    assert.equal(path,'/api/bond/import-inventory');
+    assert.equal(new Headers(options?.headers).get('Content-Type'),type==='text/plain'?'application/json':'application/gzip');
+    assert.equal(options?.body,file);
+    received=true;
+    return json({inventory:{servants:{available:true},equips:{available:true}},imported:{servants:1,equips:1,bondKnown:1}});
+   };
+   await api.session();await api.apiBondInventory(file);assert.ok(received);
+  }
  });
 });
 

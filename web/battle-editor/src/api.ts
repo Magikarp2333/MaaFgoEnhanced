@@ -86,7 +86,8 @@ export async function apiBondInventory(file:Blob,signal?:AbortSignal):Promise<Bo
  const unconfirmed='暂时无法确认抓包导入结果。请重新打开“自动羁绊最大化”核对库存，再决定是否重新导入。';
  let res:Response,body:unknown;
  try{
-  res=await fetch('/api/bond/import-inventory',{method:'POST',headers:{'Content-Type':'application/json',...sessionHeaders()},body:file,signal,credentials:'same-origin',redirect:'error'});
+  const mime=/^application\/(?:x-)?gzip$/i.test(file.type)?'application/gzip':'application/json';
+  res=await fetch('/api/bond/import-inventory',{method:'POST',headers:{'Content-Type':mime,...sessionHeaders()},body:file,signal,credentials:'same-origin',redirect:'error'});
   body=await res.json();
  }catch(cause){
   if(cause instanceof Error&&cause.name==='AbortError')throw cause;
@@ -96,6 +97,17 @@ export async function apiBondInventory(file:Blob,signal?:AbortSignal):Promise<Bo
  const result=body as BondInventoryImportResult|null;
  if(!result?.inventory?.servants?.available||!result.inventory.equips?.available||!result.imported||
   ![result.imported.servants,result.imported.equips,result.imported.bondKnown].every(count=>Number.isSafeInteger(count)&&count>=0))throw new Error(unconfirmed);
+ return result;
+}
+
+export async function previewBoxLogin(file:Blob, mode:'fill'|'snapshot'='fill'){
+ if(!file.size||file.size>64*1024*1024)throw new Error('登录文件解压前后均不能超过 64 MiB。请选择完整的登录文件。');
+ const mime=/^application\/(?:x-)?gzip$/i.test(file.type)?'application/gzip':'application/json';
+ const url=mode==='snapshot'?'/api/box/snapshot-preview':'/api/box/import-preview';
+ const response=await fetch(url,{method:'POST',body:file,
+  headers:{'Content-Type':mime,...sessionHeaders()},credentials:'same-origin',redirect:'error'});
+ const result=await response.json();
+ if(!response.ok)throw new ApiError(response.status,result);
  return result;
 }
 

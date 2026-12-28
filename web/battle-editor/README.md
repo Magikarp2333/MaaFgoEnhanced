@@ -1,7 +1,7 @@
 # MaaFGO 编队与战斗编辑器前端
 
 玩家使用软件根目录的 CMD 或 MXU 启动任务，无需 Node.js 或联网。
-本目录保存源码；发布静态产物位于 `assets/web/battle-editor/`。
+本目录保存源码。本地运行和 MXU 打包优先读取 `npm run build` 生成的 `dist/`，未构建时使用仓库原有页面。修改源码后请重新构建，发布包中的页面位于 `web/battle-editor/`。
 
 第三方许可正文统一维护于 `public/THIRD_PARTY_NOTICES.md`。每次 Vite 构建
 会自动把 `public/` 内容复制进发布目录，保证许可与页面一起打包分发。

@@ -1,10 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {equipForDisplay} from './equipRequirements';
+import {equipCandidatesForDisplay,equipForDisplay,setEquipCandidate,updateEquipCandidate} from './equipRequirements';
 import type {Json} from './model';
 import {canDropEquipDrag,canStartEquipDrag,equipDragPosition,swapEquipRequirements} from './equipDrag';
 
 const at=(slot:number,key='equip1')=>({slot,key});
+
+test('1–32 choices including primary survive edit, drag and JSON round trip',()=>{
+ for(const size of [1,3,4,32,33]){
+  const group={id:1,candidates:Array.from({length:size-1},(_,i)=>({id:i+2,limitBreak:i%2===0}))};
+  const member:Json={supportType:'friend',grandSvt:true,equip1:group};
+  const data:Json={team:{onFieldSvts:[member,null,null],backupSvts:[]}};
+  if(size===33){
+   assert.throws(()=>setEquipCandidate(member,'equip1',0,51));
+   assert.equal(canStartEquipDrag(data,at(0)),false);
+   assert.equal(member.equip1.candidates.length,32);
+   continue;
+  }
+  assert.equal(equipCandidatesForDisplay(member,'equip1').length,size);
+  setEquipCandidate(member,'equip1',0,51);
+  updateEquipCandidate(member,'equip1',size-1,{limitBreak:true});
+  const before=structuredClone(member.equip1);
+  assert.equal(swapEquipRequirements(data,at(0),at(0,'equip3')),true);
+  const saved=JSON.parse(JSON.stringify(data)).team.onFieldSvts[0];
+  assert.deepEqual(saved.equip3,before);
+  assert.deepEqual(equipCandidatesForDisplay(saved,'equip3').map(c=>c.id),[51,...group.candidates.map(c=>c.id)]);
+ }
+});
 
 test('candidate groups move as one requirement only between executable support slots',()=>{
  const data:Json={team:{onFieldSvts:[{svtId:1,supportType:'friend',grandSvt:true,equip1:{id:101,candidates:[{id:202,limitBreak:true,future:{keep:null}}]},equip3:{id:303,limitBreak:false}},{svtId:2,supportType:'none',equip1:{id:404}},null],backupSvts:[null,null,null]},actions:[]};

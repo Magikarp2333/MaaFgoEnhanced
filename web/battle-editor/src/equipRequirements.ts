@@ -42,14 +42,14 @@ export function equipForDisplay(member:Json|null,key:string):Json|undefined {
  return display;
 }
 
-export const MAX_EQUIP_CANDIDATES=3;
+export const MAX_EQUIP_CANDIDATES=32;
 
 export function supportsEquipCandidates(member:Json|null,key:string):boolean {
  assertEquipKey(key);
  return !!member&&['friend','npc','fixed'].includes(member.supportType)&&(key==='equip1'||(key==='equip3'&&member.grandSvt===true));
 }
 
-/** Three visible slots, retaining malformed imported positions until explicitly edited. */
+/** Retain malformed imported positions until explicitly edited. */
 export function equipCandidatesForDisplay(member:Json|null,key:string):Json[] {
  const primary=equipForDisplay(member,key),stored=record(member)?member[key]:undefined;
  const extras=record(stored)&&Array.isArray(stored.candidates)?stored.candidates:[];
@@ -64,7 +64,7 @@ function editableRequirement(member:Json,key:string):Json {
  if(!record(member))throw new Error('请先选择有效的从者或助战。');
  const stored=member[key];
  if(stored!=null&&!record(stored))throw new Error('礼装记录无效，请先在原始 JSON 中修正。');
- if(stored?.candidates!=null&&(!Array.isArray(stored.candidates)||stored.candidates.length>2||stored.candidates.some((c:unknown)=>!record(c))))throw new Error('礼装候选记录无效或超过3项，请先在原始 JSON 中修正。');
+ if(stored?.candidates!=null&&(!Array.isArray(stored.candidates)||stored.candidates.length>=MAX_EQUIP_CANDIDATES||stored.candidates.some((c:unknown)=>!record(c))))throw new Error(`礼装候选记录无效或超过${MAX_EQUIP_CANDIDATES}项，请先在原始 JSON 中修正。`);
  return equipForDisplay(member,key)??(record(stored)?structuredClone(stored):{});
 }
 

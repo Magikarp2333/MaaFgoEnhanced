@@ -22,7 +22,7 @@ function SafeImage({src,alt,className}:{src?:string|null;alt:string;className?:s
 }
 
 function CandidateArtwork({member,equipKey,catalog,paused=false}:{member:Json|null;equipKey:string;catalog:Catalog;paused?:boolean}) {
- const candidates=equipCandidatesForDisplay(member,equipKey).filter(candidate=>Number.isSafeInteger(candidate.id)&&candidate.id>0).slice(0,supportsEquipCandidates(member,equipKey)?3:1),count=candidates.length;
+ const candidates=equipCandidatesForDisplay(member,equipKey).filter(candidate=>Number.isSafeInteger(candidate.id)&&candidate.id>0).slice(0,supportsEquipCandidates(member,equipKey)?undefined:1),count=candidates.length;
  const signature=candidates.map(candidate=>`${candidate.id}:${candidate.lv??''}:${candidate.limitBreak??''}`).join('|');
  const [frame,setFrame]=useState(0),[animated,setAnimated]=useState(false);
  useEffect(()=>{

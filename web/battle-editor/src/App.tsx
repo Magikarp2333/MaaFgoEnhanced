@@ -1,4 +1,5 @@
 import {Avatar} from './Avatar';
+import {BoxPanel} from './BoxPanel';
 import {ServantBrowser} from './ServantBrowser';
 import {setServantForm} from './servantForms';
 import type {ServantForm} from './servantForms';
@@ -20,6 +21,8 @@ import type {Json,Catalog,Servant,Equip,Mystic,Entry,Turn} from './model';
 import {actionRosterAt,actionSlotLayout,resolveActionActor,resolveAllyTarget} from './actionRoster';
 import {PartyCard} from './PartyCard';
 import {Modal} from './EditorModal';
+import {TacticsDialog,PolicyDialog} from './TacticsDialog';
+import {editTactics,setTactics} from './tacticsModel';
 import {EditorError} from './EditorError';
 import {BattleStage} from './BattleStage';
 import {EnemyTargetField} from './EnemyTargetField';
@@ -213,7 +216,7 @@ export default function App(){
  const [cardPreviewRegion,setCardPreviewRegion]=useState(()=>resolveCardPreviewRegion(localStorage.getItem('maafgo-editor-card-region-v1')));
  const [eventRegion,setEventRegion]=useState(()=>initialEventRegion(window.location.search,readStoredEventRegion()));
  const [offlineText,setOfflineText]=useState('');
- const [modal,setModal]=useState<'library'|'import'|'local-import'|'save'|'json'|'swap'|'drafts'|'bond'|'rotation'|'bond-lookup'|'cost'|'share-export'|'offline-copy'|'common-teams'|'star-map-support'|null>(null),[selector,setSelector]=useState<{type:'servant'|'equip'|'mystic';slot?:number;equip?:string;candidate?:number;createSupport?:boolean;formFor?:number;purpose?:'preferred-attacker'|'opening-hand'}|null>(null),[libraryQuery,setLibraryQuery]=useState(''),[fileName,setFileName]=useState(''),[validation,setValidation]=useState<Json|null>(null),[raw,setRaw]=useState(''),[rawOriginal,setRawOriginal]=useState<string|null>(null),[swapTarget,setSwapTarget]=useState(1);
+ const [modal,setModal]=useState<'box'|'library'|'import'|'local-import'|'save'|'json'|'swap'|'drafts'|'bond'|'rotation'|'bond-lookup'|'cost'|'share-export'|'offline-copy'|'common-teams'|'star-map-support'|'tactics'|'policy'|null>(null),[selector,setSelector]=useState<{type:'servant'|'equip'|'mystic';slot?:number;equip?:string;candidate?:number;createSupport?:boolean;formFor?:number;purpose?:'preferred-attacker'|'opening-hand'}|null>(null),[libraryQuery,setLibraryQuery]=useState(''),[fileName,setFileName]=useState(''),[validation,setValidation]=useState<Json|null>(null),[raw,setRaw]=useState(''),[rawOriginal,setRawOriginal]=useState<string|null>(null),[swapTarget,setSwapTarget]=useState(1);
  const costWarning=status==='loading'?null:partyCostLimitWarning(costSummary,costLimit);
  const reviewIssues:Json[]=[...(validation?.issues??[]),...(costWarning?[costWarning]:[])];
  const draft=useRef(newDraftSession());const draftTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),draftChain=useRef(Promise.resolve(true));const current=useRef(data);current.current=data;
@@ -474,7 +477,10 @@ export default function App(){
   apply(d=>{
    const list=clone(turnsOf(d,catalog));
    target=editTurnList(list,operation);
-   if(target)writeTurns(d,list,catalog);
+   if(target){
+    editTactics(d,operation,turnsOf(d,catalog).length);
+    writeTurns(d,list,catalog);
+   }
   });
   if(target&&current.current!==previous)selectTurn(target);
  };
@@ -545,7 +551,7 @@ export default function App(){
   if(before===current.current)return;
   setNotice(`已清除御主礼装。${warning?'请在“回合逻辑”中核对原换人后的技能和出卡。':''}可按 Ctrl+Z 撤销。`);
  };
- const safeRemap=planActions.every((a:any)=>['skill','attack'].includes(a?.type)&&!isSwap(data,a))&&slot<3&&swapTarget<3;
+ const safeRemap=!data.delegate?.maaTactics&&planActions.every((a:any)=>['skill','attack'].includes(a?.type)&&!isSwap(data,a))&&slot<3&&swapTarget<3;
  const actionSlot=actionSlotLayout(data).partySlots.indexOf(slot);
  const usedActions=actionSlot<0?[]:planActions.filter((a:any)=>a?.svt===actionSlot||(Array.isArray(a?.attacks)&&a.attacks.some((c:any)=>c?.svt===actionSlot)));
 
@@ -560,7 +566,7 @@ export default function App(){
   {status!=='ready'&&<div className="connection-banner" role="status"><AlertTriangle size={17}/>{status==='loading'?'正在连接本地编辑服务…':'本地服务连接中断。当前页面内容保留，可在服务恢复后重试。'}<button disabled={status==='loading'} onClick={()=>void connect()}>重新连接</button></div>}
   {error.message&&<EditorError key={error.id} title={error.scope==='card'?'出卡未更新':'操作未完成'} message={error.message} onClose={dismissError}/>}
   <main>
-   {tab==='team'&&<div className="team-layout"><section className="team-main"><div className="section-heading"><div><span className="eyebrow">PARTY COMPOSITION</span><h1>编队配置 <span>让每个位置，各司其职</span></h1></div><button className="button" onClick={()=>{setSwapTarget((slot+1)%6);setModal('swap');}}><ArrowLeftRight size={16}/>交换 / 移动槽位</button></div>
+   {tab==='team'&&<div className="team-layout"><section className="team-main"><div className="section-heading"><div><span className="eyebrow">PARTY COMPOSITION</span><h1>编队配置 <span>让每个位置，各司其职</span></h1></div><div className="bx-actions"><button className="button" disabled={status!=='ready'||busy} onClick={()=>setModal('box')}><BookOpen size={16}/>个人 Box</button><button className="button" onClick={()=>{setSwapTarget((slot+1)%6);setModal('swap');}}><ArrowLeftRight size={16}/>交换 / 移动槽位</button></div></div>
     <div className="fgo-party-scroller"><div className="fgo-party-board"><div className="fgo-party-groups"><div><strong>前排成员</strong><span>STARTING MEMBERS</span></div><div><strong>候补成员</strong><span>SUB MEMBERS</span></div></div><div className="fgo-party-grid">{roster.map((m,index)=><PartyCard key={index} member={m} servant={servantFor(catalog,m?.svtId,m)} catalog={catalog} index={index} defaultSupport={index===defaultSupportSlot} selected={slot===index} dragging={draggedSlot===index} dropTarget={dropSlot===index&&draggedSlot!==index} equipDrag={equipDrag} onSelect={()=>{setSlot(index);requestAnimationFrame(()=>document.getElementById('member-details')?.scrollIntoView({behavior:'smooth',block:'start'}));}} onChoose={()=>{setSlot(index);setSelector({type:'servant',slot:index});}} onEquip={key=>{setSlot(index);setSelector({type:'equip',slot:index,equip:key});}} onClearEquip={key=>clearMemberEquip(index,key)} onClearMember={()=>clearMemberRequirement(index)} onBondEffectChange={value=>apply(d=>{const member=members(d)[index];if(member)setGrandBondEffect(member,value);})} {...partyDrag.bindCard(index)}/>)}</div></div></div>
     <div className="party-interaction-hint"><GripVertical size={15}/><span>拖动从者交换整位成员与礼装 · 拖动礼装仅调整该礼装 · 点击头像更换从者 · 点击礼装选择</span></div>
     <div className="party-footer-tools"><div className="mystic-panel">
@@ -616,10 +622,14 @@ export default function App(){
       <ActionEditor scope={`${parentIndex}:${extraIndex}`} entry={selectedEntry} turnIndex={activeTurnIndex} data={activeData} catalog={catalog} npCardPreview={cap.npCardPreview} cardPreviewRegion={cardPreviewRegion} edit={editEntry} error={message=>setError(message,'card')}/>
      </details>
      <AdvancedStrategy key={draft.current.key} data={data} catalog={catalog} onChooseServant={()=>setSelector({type:'servant',purpose:'preferred-attacker'})} onChooseOpeningServant={()=>setSelector({type:'servant',purpose:'opening-hand'})} onChange={patch=>apply(d=>patchAdvancedStrategy(d,patch))} onError={setEditError} onValidityChange={setStrategyFormError}/>
+     <button className="button full" disabled={busy||status!=='ready'} onClick={()=>setModal('tactics')}><Settings2 size={16}/>动态策略与模板{data.delegate?.maaTactics?' · 已配置':''}</button>
     </aside></div>}
 
 
    {tab==='check'&&<div className="check-layout"><section><div className="section-heading"><div><span className="eyebrow">REVIEW & SAVE</span><h1>检查与保存<span>将想法变成可调用的方案</span></h1></div><button className="button" onClick={()=>void validate().catch(e=>setError(e.message))}><RefreshCw size={16}/>重新检查</button></div><div className={`validation-hero ${validation?.valid?'success':''}`}><div className="validation-icon">{validation?.valid?<CheckCircle2 size={29}/>:<AlertTriangle size={29}/>}</div><div><h2>{!validation?'等待检查':validation.valid?'方案通过当前执行能力检查':'方案仍有需要处理的问题'}</h2><p>{validation?.valid?'结构与支持范围检查通过；实战技能、NP 与识别状态仍以游戏为准。':'请处理下方阻断问题。当前内容可继续保存草稿或下载保真副本。'}</p></div><span>{validation?.issues?.filter((i:any)=>i.severity==='error').length??0}<small>阻断问题</small></span></div><div className="issues-panel"><div className="subsection-title">问题与能力提示 <Chip>{reviewIssues.length}</Chip></div>{reviewIssues.length?reviewIssues.map((issue:Json,i:number)=><button className={`issue-row ${issue.severity}`} data-issue-code={issue.code} key={i} onClick={()=>locate(issue)}><AlertTriangle size={17}/><div><strong>{issue.message}</strong><code>{issue.path||issue.code}</code></div><span>定位 →</span></button>):<div className="empty-issues"><CheckCheck size={21}/>{validation?'没有发现结构与支持范围问题。':'点击重新检查获取能力报告。'}</div>}</div><BattleSummary data={data} catalog={catalog} cardPreviewRegion={cardPreviewRegion} npCardPreview={cap.npCardPreview}/></section><aside className="save-panel"><span className="eyebrow">BATTLE FILE</span><h2>保存到本地</h2><p>保存后，在 MXU 的“Chaldea 队伍导入”中填写文件名。</p><label className="field"><span>当前文件</span><div className="file-display">{source?.name??'尚未正式保存'}</div></label><label className="field"><span>实际保存目录</span><div className="path-display">{cap.battleDirectory??'等待服务连接'}</div></label><div className="save-status"><span className={`status-dot ${dirty?'amber':''}`}/>{!source?'尚未创建正式文件':dirty?'正式文件尚未保存当前修改':'正式文件已保存'}</div><button className="button primary full" disabled={busy||status!=='ready'} onClick={()=>void requestSave()}><Save size={17}/>保存方案</button><button className="button full" onClick={()=>void requestSave(true)} disabled={busy||status!=='ready'}><Copy size={16}/>另存为新文件</button><button className="button full" disabled={!source} onClick={()=>void copyText(source?.name??'')}><Clipboard size={16}/>复制文件名</button><div className="panel-divider"/>
+    <button className="button full" disabled={busy||status!=='ready'} onClick={()=>setModal('tactics')}><Settings2 size={16}/>动态策略与模板</button>
+    <button className="button full" disabled={busy||status!=='ready'||!source||dirty} onClick={()=>setModal('policy')}><CheckCheck size={16}/>本机额度与模板</button>
+    {(!source||dirty)&&<Hint>请先保存当前方案，再核对并绑定本机额度。</Hint>}
     <button className="button full" disabled={busy||status!=='ready'} onClick={()=>setModal('share-export')}><ImageIcon size={16}/>导出一图流</button>
     <small className="muted">编队与逐回合行动，可用图片重新导入。</small>
     <button className="button full" disabled={busy||status==='loading'} onClick={()=>void copyOfflinePlan()} aria-describedby="offline-plan-help"><ClipboardCopy size={16}/>复制离线方案</button>
@@ -630,10 +640,16 @@ export default function App(){
   <footer className="app-footer"><span><span className={`status-dot ${status!=='ready'?'amber':''}`}/>{status==='ready'?'本地服务已连接':'服务未就绪'}<i>·</i>{cap.mode==='mxu'?'MXU 托管模式':cap.mode==='standalone'?'独立运行模式':cap.mode??'本地编辑'}</span><span className="footer-path" title={cap.projectRoot}>{cap.projectRoot??'所有编辑数据保存在当前 MaaFGO 实例'}</span><button className="text-button" onClick={async()=>{if(!window.confirm('停止本地编辑服务？当前已接收的草稿会先保存。重新打开请运行 CMD 或 Maa 启动任务。'))return;const synced=await flushDraft();if(!synced&&dirty){setError('草稿未保存成功，服务保持运行。请先重试或下载保真 JSON。');return;}try{await api('/shutdown','POST',{});setStatus('offline');setNotice('本地服务已停止。');}catch(e){setError((e as Error).message);}}}><Power size={13}/>停止服务</button></footer>
   {notice&&<div className="toast" role="status"><CheckCircle2 size={18}/>{notice}<button className="icon" aria-label="关闭通知" onClick={()=>setNotice('')}><X size={14}/></button></div>}
 
+  {modal==='box'&&<BoxPanel close={()=>setModal(null)}/>}
   {waitingForDetails&&<Modal title={selector?'选择概念礼装':'导出编队与战斗一图流'} onClose={()=>{setSelector(null);setModal(null);}}>{detailNotice}</Modal>}
   {selector&&!waitingForDetails&&status==='loading'&&<Modal title="准备编队资料" onClose={()=>setSelector(null)}><p className="modal-content" role="status">正在读取从者和礼装资料…</p></Modal>}
   {selector&&!waitingForDetails&&status!=='loading'&&<Selector type={selector.type} catalog={catalog} identityOnly={!!selector.purpose} servantTitle={selector.purpose==='preferred-attacker'?'选择主输出从者':selector.purpose==='opening-hand'?'选择开局等牌目标从者':undefined} initialFormServant={selector.formFor?servantFor(catalog,selector.formFor):undefined} currentMember={selector.purpose?undefined:members(data)[selector.slot??0]} supportRequirement={selector.type==='equip'?supportEquipRequirement(members(data)[selector.slot??0],selector.equip??'equip1',selector.candidate??0,!!selector.createSupport||defaultSupportSlot===(selector.slot??0)):null} excludedIds={selector.type==='equip'?equipCandidatesForDisplay(members(data)[selector.slot??0],selector.equip??'equip1').filter((_,index)=>index!==(selector.candidate??0)).map(ce=>ce.id):[]} onInstallSupportCE={installSupportExtension} extensionInstalling={extensionInstalling} extensionInstallDisabled={status!=='ready'} onRefreshCatalog={refreshCatalog} catalogRefreshing={catalogRefreshing} catalogRefreshError={catalogRefreshError} onSelect={selectCatalogItem} onClose={()=>setSelector(null)}/>}
   {modal==='bond-lookup'&&<BondLookup catalog={catalog} onClose={()=>setModal(null)}/>}
+  {modal==='tactics'&&<TacticsDialog data={data} count={turns.length} turn={parentIndex} onClose={()=>setModal(null)} onApply={rules=>{
+   if(current.current!==data){setError('作业已切换，请重新打开策略配置。');return;}
+   apply(d=>setTactics(d,rules));setModal(null);setNotice('策略已更新到草稿，可用 Ctrl+Z 撤销。保存后请重新核对本机额度。');
+  }}/>}
+  {modal==='policy'&&source&&!dirty&&<PolicyDialog source={source} onClose={()=>setModal(null)} onSave={()=>{setModal(null);setNotice('本机额度已绑定到 '+source.name+'，在下次任务生效。');}}/>}
   {modal==='common-teams'&&<CommonTeamsDialog catalog={catalog} region={eventRegion} onRegionChange={changeEventRegion} onClose={()=>setModal(null)} onImport={async teamId=>{const r=await api('/import','POST',{source:`https://link.chaldea.center/laplace/share?id=${teamId}`});if(r.teamId!==teamId)throw new Error('Chaldea 返回的队伍与所选队伍不一致，已保留当前方案。请刷新队伍列表后重新导入。');if(!await installImported(r.data,null,undefined,'chaldea',false,undefined,r.validation))return false;setTab('team');setNotice(`Chaldea 队伍 #${teamId} 已导入草稿，请在“检查与保存”核对后保存方案。`);return true;}}/>}
   {modal==='rotation'&&<BondRotation data={data} catalog={catalog} defaultSupportSlot={defaultSupportSlot} onClose={()=>setModal(null)} onApply={settings=>{
    apply(d=>applyBondRotation(d,settings));
