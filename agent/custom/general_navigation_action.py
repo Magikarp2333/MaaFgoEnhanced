@@ -141,6 +141,7 @@ from maa.custom_action import CustomAction
 from maa.context import Context
 import mfaalog
 from resource_package import resolve_resource_package
+from battle.perception.frame import normalize_screencap
 from modules.navigation import map as map_rules
 
 # 方案B常量
@@ -335,36 +336,7 @@ class QuestDetector:
         from utils.yolo_onnx import YoloOnnx
         self.model = YoloOnnx(model_path, imgsz=self.IMGSZ)
 
-    @staticmethod
-    def _norm_img(img):
-        """兼容 Maa screencap 返回的 ndarray/RGBA/Image, 统一为 BGR uint8 ndarray"""
-        import cv2
-        if img is None:
-            return None
-        if hasattr(img, "to_numpy"):
-            img = img.to_numpy()
-        elif not isinstance(img, np.ndarray):
-            try:
-                from PIL import Image
-                if isinstance(img, Image.Image):
-                    img = np.array(img)
-            except Exception:
-                pass
-        arr = np.asarray(img)
-        if arr is None or arr.size == 0:
-            return None
-        if arr.ndim == 2:
-            arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
-        elif arr.ndim == 3:
-            if arr.shape[2] == 4:
-                arr = arr[:, :, :3]
-            if arr.shape[2] != 3:
-                return None
-        else:
-            return None
-        if arr.dtype != np.uint8:
-            arr = arr.astype(np.uint8)
-        return arr
+    _norm_img = staticmethod(normalize_screencap)
 
     def _infer(self, img, conf):
         out = []

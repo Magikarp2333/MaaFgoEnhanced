@@ -23,6 +23,7 @@ import numpy as np
 
 from ..core.models import Confidence
 from ..data.servant_identity import servant_template_ids
+from .frame import normalize_frame as _normalize_image
 
 BASE_WIDTH = 1280
 BASE_HEIGHT = 720
@@ -79,23 +80,6 @@ def default_command_card_roots() -> tuple[Path, ...]:
             if candidate.is_dir() and candidate not in roots:
                 roots.append(candidate)
     return tuple(roots)
-
-
-def _normalize_image(image) -> np.ndarray | None:
-    if image is None:
-        return None
-    if hasattr(image, "to_numpy"):
-        image = image.to_numpy()
-    array = np.asarray(image)
-    if array.size == 0:
-        return None
-    if array.ndim == 2:
-        array = cv2.cvtColor(array, cv2.COLOR_GRAY2BGR)
-    elif array.ndim == 3 and array.shape[2] == 4:
-        array = array[:, :, :3]
-    if array.ndim != 3 or array.shape[2] != 3:
-        return None
-    return array.astype(np.uint8, copy=False)
 
 
 def _read_rgba(path: Path) -> np.ndarray | None:

@@ -13,7 +13,6 @@ else:
     from modules.events import finale
 
 ATLAS_SPOTS = finale.ATLAS_SPOTS
-_edge_position = finale.edge_position
 label_key = finale.label_key
 
 

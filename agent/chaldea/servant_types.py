@@ -98,29 +98,3 @@ MYSTIC_CODE_ID_TO_BBC_SN: Dict[int, int] = {
 
 # 换人服的 mysticCodeId 列表
 ORDER_CHANGE_MYSTIC_CODE_IDS: set = {20, 210, 440}
-
-# 默认常规指令卡优先级策略 (从 BBC 配置文件中提取的经典保底策略)
-DEFAULT_STRATEGY: List[Dict[str, Any]] = [
-    {
-        "card1": {
-            "type": 0,
-            "cards": [1],
-            "criticalStar": 0,
-            "more_or_less": True
-        },
-        "card2": {
-            "type": 1,
-            "cards": ["1A", "1B", "1Q", "2B", "3B", "2A", "3A", "2Q", "3Q"],
-            "criticalStar": 0,
-            "more_or_less": True
-        },
-        "card3": {
-            "type": 1,
-            "cards": ["1A", "1B", "1Q", "2B", "3B", "2A", "3A", "2Q", "3Q"],
-            "criticalStar": 0,
-            "more_or_less": True
-        },
-        "breakpoint": [False, False],
-        "colorFirst": True
-    }
-]

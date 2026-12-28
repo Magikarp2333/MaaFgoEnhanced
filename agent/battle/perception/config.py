@@ -99,18 +99,13 @@ DOUBLE_ROW_ENEMY_TARGET_NODE = "战斗_双排敌人{slot}_选中"
 DOUBLE_ROW_ENEMY_GAUGE_POINTS = ((187, 126), (387, 126), (587, 126),
                                  (287, 27), (487, 27), (687, 27))
 
-# 从者技能 CD/可用识别节点名模板 (servant_slot 1..3, skill_index 1..3)
-SERVANT_SKILL_NODE = "战斗_从者{servant_slot}技能{skill_index}"
+# 从者技能 CD 识别节点名模板 (servant_slot 1..3, skill_index 1..3)
 SERVANT_SKILL_CD_NODE = "战斗_从者{servant_slot}技能{skill_index}_CD"
 
-# 御主技能可用识别节点名模板 (skill_index 1..3)
-MASTER_SKILL_NODE = "战斗_御主技能{skill_index}"
+# 御主技能 CD 识别节点名模板 (skill_index 1..3)
 MASTER_SKILL_CD_NODE = "战斗_御主技能{skill_index}_CD"
 
-# 技能处于 CD 时点击后弹出的提示窗。
-
 # 门控阈值
-MIN_SCENE_CONFIDENCE = 0.95
 MIN_CARD_CONFIDENCE = 0.90
 MIN_NP_CONFIDENCE = 0.80
 

@@ -28,21 +28,18 @@ import mfaalog
 import battle_share
 from modules.battle import settings
 from modules.battle.settings import (
-    _deep_merge, manual_strategy as _manual_advanced_strategy_param,
+    manual_strategy as _manual_advanced_strategy_param,
     without_formation_strategy as _without_formation_strategy,
 )
 from battle_share import TeamFetchError, warn_ignored_rotation as _warn_ignored_rotation
 from battle.core.decider import RuleDecider
-from battle.core.advanced_strategy import (ADVANCED_STRATEGY_FIELD,
-                                          advanced_strategy_to_param,
-                                          validate_advanced_strategy)
+from battle.core.advanced_strategy import advanced_strategy_to_param
 from battle.core.models import (BattlePlan, CONTINUOUS_FORMATION_SOURCE, DEFERRED_FORMATION_SLOT_REASON,
                                 OrderChangeAction, RetireAction, UNCONFIGURED_RESERVE_REASON)
 from battle.core.special_skills import SpecialSkillChoiceError
 from battle.core.plan_parser import (_load_action_param, _parse_battle_policy,
                                     _parse_native_card_strategy, _parse_plan,
                                     _parse_strategy_profile)
-from battle.core.policy import StrategyProfile
 from battle.data.chaldea_converter import convert_chaldea_actions_to_battle_plan
 from battle.data.chaldea_roster import (PlannedBondFormation, is_empty_member,
                                          laplace_replay_slots, rotation_enabled)
@@ -503,11 +500,6 @@ class SupportFallbackActive(CustomRecognition):
         if token and sessions.valid(root, token) and sessions.support_fallback(root, token):
             return CustomRecognition.AnalyzeResult(box=(0, 0, 1, 1), detail="support_fallback")
         return None
-
-
-def _plan_from_chaldea_share(param: dict) -> BattlePlan | None:
-    """Compatibility wrapper returning only the Chaldea battle plan."""
-    return _battle_setup_from_chaldea_share(param)[0]
 
 
 def _battle_setup_from_chaldea_share(

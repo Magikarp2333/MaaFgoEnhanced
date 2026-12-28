@@ -24,9 +24,7 @@ if __package__ and __package__.endswith(".battle_editor.ai_team"):
         _nullable_id, _nullable, _valid, invalid, parse_result, plan_schema
     )
     from ...modules.workshop.drafts import (
-        _resolve_name, _ACTION_PEOPLE, _action_slot, plan_from, note, _RANGES, MEMBER_FIELDS,
-        _EQUIP_CANDIDATES, _member_fields, merge_plan, preview_roster, _model_slot, team_summary,
-        _turns, unapplied_preview
+        plan_from, note, merge_plan, preview_roster, _model_slot, team_summary, _turns, unapplied_preview
     )
 else:
     from modules.workshop import schema
@@ -35,9 +33,7 @@ else:
         _nullable_id, _nullable, _valid, invalid, parse_result, plan_schema
     )
     from modules.workshop.drafts import (
-        _resolve_name, _ACTION_PEOPLE, _action_slot, plan_from, note, _RANGES, MEMBER_FIELDS,
-        _EQUIP_CANDIDATES, _member_fields, merge_plan, preview_roster, _model_slot, team_summary,
-        _turns, unapplied_preview
+        plan_from, note, merge_plan, preview_roster, _model_slot, team_summary, _turns, unapplied_preview
     )
 
 

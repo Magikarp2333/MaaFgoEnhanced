@@ -50,6 +50,7 @@ import mfaalog
 import servant_copy
 from battle.core.models import Confidence, FormationSlot
 from battle.perception import equip_fusion
+from battle.perception.frame import normalize_frame
 from battle.perception.formation_candidates import FormationCandidateIndex
 from battle.runtime.formation_session import context_session, restriction_settings, sessions
 from battle.runtime.bond_stop_state import bond_stops
@@ -333,20 +334,7 @@ def _is_gray_formation_slot(image, roi):
 
 
 def _norm_img(image):
-    if image is None:
-        return None
-    if hasattr(image, "to_numpy"):
-        image = image.to_numpy()
-    array = np.asarray(image)
-    if array.size == 0:
-        return None
-    if array.ndim == 2:
-        array = cv2.cvtColor(array, cv2.COLOR_GRAY2BGR)
-    elif array.ndim == 3 and array.shape[2] == 4:
-        array = array[:, :, :3]
-    if array.ndim != 3 or array.shape[2] != 3:
-        return None
-    return array.astype(np.uint8, copy=True)
+    return normalize_frame(image, copy=True)
 
 
 def _read_image(path):
@@ -1103,15 +1091,6 @@ class AutoFormationFromChaldea(CustomAction):
         image = self._shot()
         result = self._match_template(image, self.config_marker)
         return result is not None and result[0] >= 0.80
-
-    def _in_formation_work_area(self):
-        """普通编辑页，或冠位限制下可直接逐槽编辑的确认页。"""
-        if self._in_formation_edit():
-            return True
-        return bool(
-            getattr(self, "direct_formation_mode", False)
-            and self._on_formation_confirm_page()
-        )
 
     def _formation_page_state(self):
         """返回当前编队页状态；模板结果需由调用方连续复核。"""

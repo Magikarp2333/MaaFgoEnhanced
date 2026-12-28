@@ -3,11 +3,21 @@ from copy import deepcopy
 from types import SimpleNamespace
 import unittest
 
+from agent.battle.core.plan_parser import _load_action_param
 from agent.modules.battle import RuleDecider, repeat, settings, trial
 from agent.modules.events import inventory
 
 
 class BattleFlowTests(unittest.TestCase):
+    def test_single_and_repeat_accept_only_object_parameters(self):
+        params = {"battle_count": 2}
+        for parse in (_load_action_param, repeat.load_param):
+            self.assertIs(parse(params), params)
+            self.assertEqual(parse('{"battle_count": 2}'), params)
+            for raw in (None, 0, [], b"{}", "", " ", "{", "null", "true", "2", "[{}]"):
+                with self.subTest(raw=raw):
+                    self.assertEqual(parse(raw), {})
+
     def test_support_refresh_preserves_priority_and_original_edges(self):
         route = ["[JumpBack]全局-战前吃体力", inventory.CLOSE, {"name": "连续出击-助战界面"}]
         patch = {}

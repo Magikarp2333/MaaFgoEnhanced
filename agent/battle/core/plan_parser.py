@@ -8,11 +8,11 @@ import json
 import math
 from typing import Tuple
 
-from battle.core.enums import CardColor
-from battle.core.models import (BattlePlan, MasterSkillAction, OrderChangeAction,
-                                ServantSkillAction, TurnPlan, is_enemy_slot, is_slot)
-from battle.core.policy import (BattlePolicy, CardPolicy, Goal, NativeCardStrategy, OpeningHandPolicy, SkillPolicy,
-                                StrategyProfile)
+from .enums import CardColor
+from .models import (BattlePlan, MasterSkillAction, OrderChangeAction,
+                     ServantSkillAction, TurnPlan, is_enemy_slot, is_slot)
+from .policy import (BattlePolicy, CardPolicy, Goal, NativeCardStrategy, OpeningHandPolicy, SkillPolicy,
+                     StrategyProfile)
 
 
 def _parse_plan(param: dict | None) -> BattlePlan | None:
@@ -159,6 +159,7 @@ def _load_action_param(raw_param: object) -> dict:
     except (json.JSONDecodeError, TypeError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
 
 def _parse_strategy_profile(param: dict) -> StrategyProfile:
     """解析运行参数；非法或越界值回退到安全默认值。"""

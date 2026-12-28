@@ -3,15 +3,9 @@ import json
 from ..storage import within
 
 if __package__ and __package__.endswith(".battle_editor.ai_team"):
-    from ...modules.jobs.catalog import (
-        IMPORT_GUIDE, _LEVEL_TASK, _ALL_SERVANTS, _LEVEL_OPTIONS, _DEFAULTS, _NOTES, _SUMMON_TITLES,
-        _task_warning, _invalid, _settings, _share, _default, _input_fields, _encode, CatalogRules
-    )
+    from ...modules.jobs.catalog import IMPORT_GUIDE, _default, _invalid, CatalogRules
 else:
-    from modules.jobs.catalog import (
-        IMPORT_GUIDE, _LEVEL_TASK, _ALL_SERVANTS, _LEVEL_OPTIONS, _DEFAULTS, _NOTES, _SUMMON_TITLES,
-        _task_warning, _invalid, _settings, _share, _default, _input_fields, _encode, CatalogRules
-    )
+    from modules.jobs.catalog import IMPORT_GUIDE, _default, _invalid, CatalogRules
 
 
 class TaskCatalog(CatalogRules):

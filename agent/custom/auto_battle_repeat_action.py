@@ -55,10 +55,8 @@ from battle.data.chaldea_roster import rotation_enabled
 from modules.battle import repeat
 from modules.battle.repeat import (
     _NODE_REPEAT, _NODE_TRIAL, _NODE_FIRST_BATTLE, _NODE_NEXT_BATTLE, _NODE_LAST_BATTLE,
-    _NODE_CONTINUOUS_ENTRY, _CONTINUOUS_SUPPORT_PAGE, _INVENTORY_CLOSE, _INVENTORY_STOP,
-    _FIRST_SUPPORT_NODE, _BATTLE_READY_NODE, _CONTINUOUS_FIRST_SUPPORT_READY_NODE,
-    _SUPPORT_NODES, _REFRESH_BEFORE_SUPPORT, _REFRESH_COMPLETE, _REFILL_STOPS,
-    _MAX_BATTLE_COUNT, _DEFAULT_RESET_HIT_NODES,
+    _NODE_CONTINUOUS_ENTRY, _INVENTORY_CLOSE, _INVENTORY_STOP,
+    _REFRESH_BEFORE_SUPPORT, _REFRESH_COMPLETE, _REFILL_STOPS, _DEFAULT_RESET_HIT_NODES,
     rotation_settlement_override as _rotation_settlement_override,
     support_refresh_interval as _support_refresh_interval,
     load_param as _load_param, parse_battle_count as _parse_battle_count,
@@ -548,10 +546,6 @@ def _configure_rotation(root, param, battle_count, attach) -> bool:
         message += f"同一号位按「{order}」依次判断，只选第一项已开启且符合条件的操作。若有号位触发停止，整队本轮{skipped}。"
     mfaalog.progress(message)
     return not original or not original.get("team")
-
-
-def _support_node(context):
-    return repeat.support_node(context.get_node_data)
 
 
 def _schedule_support_refresh(context, override, entry):

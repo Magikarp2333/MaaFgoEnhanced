@@ -69,7 +69,6 @@ ICON_LAYOUT_RECOVERY_TIMEOUT_SECONDS = platform_timeout(2.5, 10.0)
 
 # “构建个人从者礼装库”独占小图标布局：8 列，卡片纵向节距约 149px。
 # 其他任务仍使用各自的大/中图标参数，不能复用这里的坐标与缩放。
-INVENTORY_ICON_SCALE = 0.75
 INVENTORY_CARD_X = (83, 223, 362, 502, 642, 781, 921, 1061)
 INVENTORY_CARD_WIDTH = 123
 INVENTORY_ROW_PITCH = 149
@@ -131,16 +130,6 @@ def _runs(values):
         else:
             result[-1].append(value)
     return result
-
-
-def _cluster_positions(values, tolerance=8):
-    groups = []
-    for value in sorted(int(item) for item in values):
-        if not groups or value - groups[-1][-1] > tolerance:
-            groups.append([value])
-        else:
-            groups[-1].append(value)
-    return [int(round(float(np.median(group)))) for group in groups]
 
 
 def _normalized_vector(image, size):
@@ -1170,12 +1159,6 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
             int(round((x + width / 2) * self.sx)),
             int(round((y + height / 2) * self.sy)),
         )
-
-    def _page_crop(self, image):
-        x, y, width, height = self._scale_roi(LIST_ROI)
-        crop = image[y:y + height, x:x + width]
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        return cv2.resize(gray, (232, 106))
 
     def _scroll_thumb_bounds(self, image):
         """返回右侧白色滑块的上下边；短列表的滑块也可能接近整条轨道。"""

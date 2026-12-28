@@ -15,14 +15,12 @@ from .storage import battle_name, digest, within
 if __package__ and __package__.endswith(".battle_editor"):
     from ..core.tasks import SENSITIVE, TASK_RISKS, TASKS
     from ..modules.jobs.project import (
-        ProjectStep, apply_options, check_options, summarize, require, allowed, _risks, _input,
-        _substitute
+        ProjectStep, apply_options, check_options, summarize, require, allowed, _substitute
     )
 else:
     from core.tasks import SENSITIVE, TASK_RISKS, TASKS
     from modules.jobs.project import (
-        ProjectStep, apply_options, check_options, summarize, require, allowed, _risks, _input,
-        _substitute
+        ProjectStep, apply_options, check_options, summarize, require, allowed, _substitute
     )
 
 

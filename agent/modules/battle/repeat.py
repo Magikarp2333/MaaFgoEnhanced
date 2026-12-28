@@ -1,8 +1,12 @@
 """Plan same-quest reentry, refresh and inventory routes without invoking Maa actions."""
-import json
 import logging
 
 from ..events import inventory as finale_inventory
+
+if __package__ and __package__.endswith(".modules.battle"):
+    from ...battle.core.plan_parser import _load_action_param as load_param
+else:
+    from battle.core.plan_parser import _load_action_param as load_param
 
 
 _LOG = logging.getLogger(__name__)
@@ -200,19 +204,6 @@ def continuous_entry_override(node_data, *, check_inventory=False) -> dict:
             "on_error": [],
         }
     return override
-
-
-def load_param(raw_param: object) -> dict:
-    """将 Maa 传入的 custom_action_param 规范化为 dict。"""
-    if isinstance(raw_param, dict):
-        return raw_param
-    if not isinstance(raw_param, str) or not raw_param.strip():
-        return {}
-    try:
-        parsed = json.loads(raw_param)
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
 
 
 def parse_battle_count(param: dict) -> int:

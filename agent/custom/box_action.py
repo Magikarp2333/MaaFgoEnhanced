@@ -35,6 +35,7 @@ from maa.context import Context
 from maa.pipeline import JOCR
 
 if __package__ and __package__.endswith(".custom"):
+    from ..battle.perception.frame import normalize_screencap as _norm_img
     from ..modules.rewards import giftbox
     from . import mfaalog
     from .lottery_action import LotteryResult, enter_giftbox_from_lottery, leave_lottery_for_main, run_lottery
@@ -47,6 +48,7 @@ else:
     _agent = str(Path(__file__).resolve().parents[1])
     if _agent not in sys.path:
         sys.path.insert(0, _agent)
+    from battle.perception.frame import normalize_screencap as _norm_img
     from modules.rewards import giftbox
     import mfaalog
     from lottery_action import LotteryResult, enter_giftbox_from_lottery, leave_lottery_for_main, run_lottery
@@ -120,7 +122,6 @@ MAX_FILTER_GET_SCROLLS = giftbox.MAX_FILTER_GET_SCROLLS
 TAP_CARD1 = (136, 248)             # 第一张卡片中心（长按起点，待实测）
 SWIPE_SELECT_RIGHT = 964           # 右滑终点 x（宫格最右）
 SWIPE_SELECT_BOTTOM = 700          # 下滑终点 y（贴近屏幕底，触发列表滚动）
-SWIPE_SCROLL_TIMES = 3             # 停在底部触发滚动后，再补滑的次数
 TAP_SELL_JD = (1153, 671)          # 「决定」按钮（多选后点它，判断是否选中）
 MAX_SELL_ROUND = giftbox.MAX_SELL_ROUND
 LJBH_NAV_TIMEOUT = platform_timeout(10.0, 20.0)            # 导航到灵基变还后的最大等待时间（秒）
@@ -128,36 +129,6 @@ LJBH_NAV_POLL_INTERVAL = 0.5       # 灵基变还界面检测轮询间隔（秒�
 
 
 # ==================== 模块级原语 ====================
-
-def _norm_img(img):
-    """把 Maa screencap 返回的 ndarray/RGBA/Image 统一为 BGR uint8 ndarray"""
-    if img is None:
-        return None
-    if hasattr(img, "to_numpy"):
-        img = img.to_numpy()
-    elif not isinstance(img, np.ndarray):
-        try:
-            from PIL import Image
-            if isinstance(img, Image.Image):
-                img = np.array(img)
-        except Exception:
-            pass
-    arr = np.asarray(img)
-    if arr is None or arr.size == 0:
-        return None
-    if arr.ndim == 2:
-        arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
-    elif arr.ndim == 3:
-        if arr.shape[2] == 4:
-            arr = arr[:, :, :3]
-        if arr.shape[2] != 3:
-            return None
-    else:
-        return None
-    if arr.dtype != np.uint8:
-        arr = arr.astype(np.uint8)
-    return arr
-
 
 def _read_tpl(path):
     """读模板图（支持中文路径），返回 BGR ndarray"""

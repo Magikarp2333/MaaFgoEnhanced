@@ -14,13 +14,13 @@ from . import scoring
 from .strategy import DecisionFeatures
 
 if __package__ and __package__.endswith(".modules.battle"):
-    from ...battle.core.enums import CardColor, PrimitiveKind, Scene
+    from ...battle.core.enums import PrimitiveKind, Scene
     from ...battle.core.models import (
         BattleAction, BattlePlan, BattleState, CardPick, CommandCard, PlannedCard, TurnPlan, is_slot,
     )
     from ...battle.core.policy import BattlePolicy, CardPolicy, SkillPolicy
 else:
-    from battle.core.enums import CardColor, PrimitiveKind, Scene
+    from battle.core.enums import PrimitiveKind, Scene
     from battle.core.models import (
         BattleAction, BattlePlan, BattleState, CardPick, CommandCard, PlannedCard, TurnPlan, is_slot,
     )

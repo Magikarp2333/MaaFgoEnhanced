@@ -29,10 +29,3 @@ marginal_equip_gain = matcher.marginal_equip_gain
 optimize_equips = matcher.optimize_equips
 rank_servants = matcher.rank_servants
 optimize_formation = matcher.optimize_formation
-
-# 旧版编辑器使用过的内部名称。
-_best_percent = matcher.best_percent
-_unique_family_equips = matcher.unique_family_equips
-_flat_bonus = matcher.flat_bonus
-_base_points = matcher.base_points
-_bond_points = matcher.bond_points

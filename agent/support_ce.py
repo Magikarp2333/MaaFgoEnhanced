@@ -9,7 +9,6 @@ from functools import lru_cache
 import hashlib
 import io
 import json
-import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil

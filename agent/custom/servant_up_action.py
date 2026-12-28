@@ -30,6 +30,7 @@ from maa.pipeline import JOCR
 
 import mfaalog
 from battle.data.support_forms import OLGA_ID
+from battle.perception.frame import normalize_screencap
 from expball_policy import read_level
 from modules.enhancement import servant as servant_rules
 from resource_package import resolve_resource_package
@@ -87,34 +88,9 @@ _servant_name_pattern = servant_rules.servant_name_pattern
 
 
 def _norm_img(img):
-    if img is None:
-        return None
-    if hasattr(img, "to_numpy"):
-        img = img.to_numpy()
-    elif not isinstance(img, np.ndarray):
-        try:
-            from PIL import Image
-            if isinstance(img, Image.Image):
-                img = np.array(img)
-        except Exception:
-            pass
-    arr = np.asarray(img)
-    if arr is None or arr.size == 0:
-        return None
-    if arr.ndim == 2:
-        arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
-    elif arr.ndim == 3:
-        if arr.shape[2] == 4:
-            arr = arr[:, :, :3]
-        if arr.shape[2] != 3:
-            return None
-    else:
-        return None
-    if arr.dtype != np.uint8:
-        arr = arr.astype(np.uint8)
-    # Maa 截图对象的 native 缓冲区可能在当前调用返回后被复用或释放。
-    # 头像匹配会在同一帧上连续进行多次 cv2 运算，必须持有独立副本。
-    return arr.copy()
+    # 头像匹配多次使用同一帧，不能依赖 Maa 可能复用或释放的截图缓冲区。
+    frame = normalize_screencap(img)
+    return frame.copy() if frame is not None else None
 
 
 def _read_tpl(path):

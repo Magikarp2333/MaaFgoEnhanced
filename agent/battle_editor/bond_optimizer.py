@@ -29,13 +29,13 @@ if __package__ and __package__.endswith(".battle_editor"):
     from ..modules.bond import matcher
     from ..modules.bond.roster import (
         DEFAULT_OPTIONS, _integer, _excluded_bond_slots, _read_roster, _first_equip, _requires_mlb,
-        _BOND_TARGET_LABELS, _with_bond_source, _bond_breakdown
+        _with_bond_source, _bond_breakdown
     )
 else:
     from modules.bond import matcher
     from modules.bond.roster import (
         DEFAULT_OPTIONS, _integer, _excluded_bond_slots, _read_roster, _first_equip, _requires_mlb,
-        _BOND_TARGET_LABELS, _with_bond_source, _bond_breakdown
+        _with_bond_source, _bond_breakdown
     )
 
 

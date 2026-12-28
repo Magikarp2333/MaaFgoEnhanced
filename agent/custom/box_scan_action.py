@@ -7,7 +7,6 @@ import time
 import traceback
 
 import cv2
-import numpy as np
 from maa.agent.agent_server import AgentServer
 from maa.pipeline import JOCR
 

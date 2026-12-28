@@ -63,6 +63,7 @@ from chaldea.servant_aliases import build_servant_lookup
 from chaldea.support_criteria import build_support_criteria
 from battle.runtime.formation_session import context_session, restriction_settings, sessions
 from battle.core.models import Confidence
+from battle.perception.frame import normalize_screencap as _norm_img
 from battle.data.servant_identity import canonical_servant_id
 from battle.data.support_forms import OLGA_FORMS
 from modules.support import (
@@ -450,37 +451,6 @@ def _missing_ce_help():
         "按窗口指引下载包含该礼装的扩展包，再点击“选择扩展包 ZIP”安装，完成后重新运行任务；"
         "也可重新选择已有识别图片的礼装。"
     )
-
-
-def _norm_img(img):
-    """兼容 Maa screencap 返回的 ndarray/RGBA/PIL, 统一为 BGR uint8 ndarray"""
-    import cv2
-    if img is None:
-        return None
-    if hasattr(img, "to_numpy"):
-        img = img.to_numpy()
-    elif not isinstance(img, np.ndarray):
-        try:
-            from PIL import Image
-            if isinstance(img, Image.Image):
-                img = np.array(img)
-        except Exception:
-            pass
-    arr = np.asarray(img)
-    if arr is None or arr.size == 0:
-        return None
-    if arr.ndim == 2:
-        arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
-    elif arr.ndim == 3:
-        if arr.shape[2] == 4:
-            arr = arr[:, :, :3]
-        if arr.shape[2] != 3:
-            return None
-    else:
-        return None
-    if arr.dtype != np.uint8:
-        arr = arr.astype(np.uint8)
-    return arr
 
 
 def _roi(img, bx, by, rx, ry, rw, rh):

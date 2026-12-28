@@ -47,7 +47,7 @@ ENHANCED_MODULES = (
     "battle/runtime/identity.py", "battle/runtime/progress.py", "battle/runtime/run_policy.py",
     "battle/perception/battle_icons.py", "battle/perception/battle_hud.py",
     "battle/perception/config.py", "battle/perception/np_fusion.py",
-    "battle/perception/card_fusion.py",
+    "battle/perception/card_fusion.py", "battle/perception/frame.py",
     "battle/perception/status_values.py", "battle_editor/identity_checkpoint.py", "battle_editor/bbc_roundtrip.py",
 )
 
