@@ -24,7 +24,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.pipeline import JOCR
 
-from bond_matcher import (
+from modules.bond.matcher import (
     equip_is_permanent_bond,
     optimize_equips,
     optimize_formation,

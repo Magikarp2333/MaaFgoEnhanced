@@ -31,7 +31,7 @@ from maa.pipeline import JOCR
 import mfaalog
 from battle.data.support_forms import OLGA_ID
 from battle.perception.frame import normalize_screencap
-from expball_policy import read_level
+from modules.enhancement.expball import read_level
 from modules.enhancement import servant as servant_rules
 from resource_package import resolve_resource_package
 from box_action import ExecuteBoxTask

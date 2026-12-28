@@ -18,7 +18,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 
 from bond_completion_action import CompleteBondFormation, _truthy
-from bond_matcher import equip_is_permanent_bond, rarity_order, team_bond_score
+from modules.bond.matcher import equip_is_permanent_bond, rarity_order, team_bond_score
 import mfaalog
 from modules.bond import completion
 

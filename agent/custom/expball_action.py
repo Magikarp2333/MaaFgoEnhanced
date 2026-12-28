@@ -13,11 +13,11 @@ from maa.custom_action import CustomAction
 
 import mfaalog
 from resource_package import resolve_resource_package
-from expball_policy import (CardObservation, ExpballConfig, ExpballConfigError,
-                            material_allowed, normalize_name, parse_targets,
-                            read_level, read_number)
 from modules.enhancement import expball, servant as servant_rules
-from modules.enhancement.expball import CE_BUDGET_STOPS, ExpballFailure
+from modules.enhancement.expball import (
+    CE_BUDGET_STOPS, CardObservation, ExpballConfig, ExpballConfigError, ExpballFailure,
+    material_allowed, normalize_name, parse_targets, read_level, read_number,
+)
 
 
 class ExpballStopped(ExpballFailure):
