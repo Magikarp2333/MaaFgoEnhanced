@@ -159,7 +159,10 @@ class Integration(unittest.TestCase):
         self.assertEqual(rows[0]["error"]["code"], -32600)
 
     def test_registry_and_inconsistent_child(self):
-        self.assertEqual(self.call("capabilities", {})["registry"]["toolCount"], 61)
+        self.assertEqual(self.call("capabilities", {})["registry"]["toolCount"], 62)
+        weekly = self.call("farm_weekly", {"date": "2026-12-28"})
+        self.assertEqual(weekly["weekId"], 100493)
+        self.assertEqual(weekly["status"], "partial")
         scheduler = Mock(workers={"a": Mock(registered={"partial"})})
         with self.assertRaises(ValueError):
             api.MultiBackend(scheduler)

@@ -12,7 +12,7 @@
 """
 
 import logging
-from math import ceil
+from math import isfinite
 
 from .matcher import count_mission_target
 from .models import Mission, QuestPhase, SolveResult
@@ -43,21 +43,24 @@ def solve(quests: list[QuestPhase], missions: list[Mission]) -> SolveResult:
     Returns:
         SolveResult 包含最优方案、总 AP、总次数和明细
     """
-    # 过滤无效任务
-    valid_missions = [m for m in missions if m.is_valid]
-    if not valid_missions:
+    # 不允许悄悄跳过无效或无法满足的约束。
+    if any(not m.is_valid for m in missions):
+        raise ValueError("任务缺少可求解的条件")
+    if len({q.id for q in quests}) != len(quests) or any(q.consume <= 0 for q in quests):
+        raise ValueError("候选副本重复或 AP 无效")
+    if not missions:
         logger.warning("没有有效的任务条件")
         return SolveResult(plan={})
 
     # 构建贡献矩阵
-    A = _build_matrix(quests, valid_missions)
-    m = len(valid_missions)
+    A = _build_matrix(quests, missions)
+    m = len(missions)
     n = len(quests)
 
     # 过滤对所有任务贡献为 0 的副本
     useful_cols = [i for i in range(n) if any(A[j][i] > 0 for j in range(m))]
-    if not useful_cols:
-        logger.warning("没有副本能完成任何任务")
+    if not useful_cols or any(not any(row) for row in A):
+        logger.warning("存在无法由候选副本满足的任务")
         return SolveResult(plan={})
 
     filtered_quests = [quests[i] for i in useful_cols]
@@ -75,6 +78,8 @@ def solve(quests: list[QuestPhase], missions: list[Mission]) -> SolveResult:
 
     h = highspy.Highs()
     h.silent()
+    h.setOptionValue("time_limit", 5.0)
+    h.setOptionValue("mip_rel_gap", 0.0)
 
     inf = highspy.kHighsInf
 
@@ -90,10 +95,7 @@ def solve(quests: list[QuestPhase], missions: list[Mission]) -> SolveResult:
     for j in range(m):
         indices = [i for i in range(fn) if filtered_A[j][i] > 0]
         values = [float(filtered_A[j][i]) for i in indices]
-        if indices:
-            h.addRow(float(valid_missions[j].count), inf, len(indices), indices, values)
-        else:
-            logger.warning(f"任务 '{valid_missions[j].description}' 无匹配副本")
+        h.addRow(float(missions[j].count), inf, len(indices), indices, values)
 
     # 求解
     h.run()
@@ -111,9 +113,14 @@ def solve(quests: list[QuestPhase], missions: list[Mission]) -> SolveResult:
 
     sol = h.getSolution()
     col_values = sol.col_value
+    if len(col_values) != fn:
+        raise ValueError("求解器返回的副本数量不符")
 
     for i in range(fn):
-        count = int(ceil(col_values[i])) if i < len(col_values) else 0
+        value = col_values[i]
+        if not isfinite(value) or value < -1e-6 or abs(value - round(value)) > 1e-6:
+            raise ValueError("求解器未返回可靠整数解")
+        count = round(value)
         if count > 0:
             quest = filtered_quests[i]
             plan[quest.id] = count
@@ -122,13 +129,16 @@ def solve(quests: list[QuestPhase], missions: list[Mission]) -> SolveResult:
 
             # 计算明细
             quest_details = {}
-            for j, mission in enumerate(valid_missions):
+            for j, mission in enumerate(missions):
                 contribution = filtered_A[j][i] * count
                 if contribution > 0:
                     quest_details[mission.description] = contribution
             if quest_details:
                 details[quest.id] = quest_details
 
+    for mission, row in zip(missions, filtered_A):
+        if sum(n * plan.get(q.id, 0) for n, q in zip(row, filtered_quests)) < mission.count:
+            raise ValueError("计划复核未满足所有任务")
     return SolveResult(
         plan=plan,
         total_ap=total_ap,

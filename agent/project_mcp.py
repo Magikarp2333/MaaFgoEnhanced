@@ -35,6 +35,8 @@ from modules.jobs.tools import GUIDES, TOOLS, TYPES, WORKSHOP, WRITES, project_t
 IDENTITY = {"name": "maafgo-enhanced", "version": "2.4.0"}
 _SOURCES = (Path(__file__), Path(mxu.__file__), Path(sys.modules[build_job.__module__].__file__),
             Path(sys.modules[Scheduler.__module__].__file__),
+            *sorted((ROOT / "agent/mission_solver").glob("*.py")),
+            *sorted((ROOT / "agent/battle/vision").glob("*.py")),
             *(ROOT / "agent" / path for path in RUNTIME_FILES if path.endswith(".py")),
             *[ROOT / "agent/battle_editor" / ("project_" + key + ".py")
               for key in ("tasks", "runner", "bbc", "host")])
@@ -387,6 +389,12 @@ class Backend(Endpoint):
         validate_arguments(name, args)
         if name == "capabilities":
             return self._capabilities()
+        if name == "farm_weekly":
+            from mission_solver.weekly import plan_week
+            try:
+                return plan_week(args, region=self.runner.layer)
+            except (ValueError, OSError) as exc:
+                raise EditorError("farm_weekly", str(exc), 422) from exc
         if name.startswith("farm_"):
             from battle_editor.farm.session import FarmSearch
             if name == "farm_quest":

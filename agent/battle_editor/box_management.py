@@ -202,6 +202,13 @@ class BoxManagement:
 
     def dispatch(self, method, name, body):
         try:
+            if method == "POST" and name == "weekly":
+                if __package__ and __package__.endswith(".battle_editor"):
+                    from ..mission_solver.weekly import plan_week
+                else:
+                    from mission_solver.weekly import plan_week
+                _require(isinstance(body, dict), "周常请求无效")
+                return plan_week(body)
             with self.lock:
                 if method == "GET" and name == "":
                     return self._display()

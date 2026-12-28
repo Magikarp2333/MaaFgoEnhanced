@@ -19,7 +19,7 @@ class MissionCond:
 
     @property
     def is_quest_type(self) -> bool:
-        return self.type in ("quest", "questTrait")
+        return self.type in ("quest", "questTrait", "anyQuest")
 
     @property
     def is_enemy_type(self) -> bool:

@@ -8,7 +8,7 @@
 import json
 import logging
 import os
-from datetime import datetime, date
+from datetime import datetime, date, timedelta, timezone
 from typing import Optional
 
 from .models import QuestPhase, Mission, MissionCond
@@ -70,58 +70,27 @@ def _parse_mission(data: dict) -> Mission:
     )
 
 
+def weekly_entry(region="CN", target_date=None):
+    offset = {"CN": 8, "JP": 9, "NA": -7}[region]
+    day = target_date or datetime.now(timezone(timedelta(hours=offset))).date()
+    matches = []
+    for entry in load_master_missions_schedule(region):
+        if not 100000 <= entry["id"] < 200000:
+            continue
+        start, end = _parse_date(entry["startedAt"]), _parse_date(entry["endedAt"])
+        if start and end and start < end and start <= day <= end:
+            matches.append(entry)
+    if len(matches) > 1:
+        raise ValueError("周常排期重叠，请刷新本地区服数据")
+    return day, matches[0] if matches else None
+
+
 def get_current_missions(region: str = "CN", target_date: Optional[date] = None) -> list[Mission]:
-    """
-    获取当前周的周常任务。
-
-    从本地时间表按日期匹配。如果找不到当前周的数据，返回空列表。
-
-    Args:
-        region: 服务器区域
-        target_date: 目标日期，默认为今天
-
-    Returns:
-        当前周的任务列表
-    """
-    if target_date is None:
-        target_date = date.today()
-
-    schedule = load_master_missions_schedule(region)
-
-    # 收集所有匹配当前日期的条目
-    matched_entries = []
-    for entry in schedule:
-        started = _parse_date(entry.get("startedAt", ""))
-        ended = _parse_date(entry.get("endedAt", ""))
-        if started and ended and started <= target_date <= ended:
-            entry_id = entry.get("id", 0)
-            mission_count = len(entry.get("missions", []))
-            # 跳过常驻新手任务 (id=10001, 时间范围极大)
-            if entry_id == 10001 and mission_count > 100:
-                logger.debug(f"跳过常驻新手任务: id={entry_id}, {mission_count} missions")
-                continue
-            matched_entries.append(entry)
-
-    if not matched_entries:
-        logger.warning(f"未找到 {target_date} 对应的周常任务数据")
+    """Return supported weekly conditions only. Never substitute an event."""
+    _, entry = weekly_entry(region, target_date)
+    if not entry:
         return []
-
-    # 优先选择周常任务 (id 在 100000-199999 范围内)
-    # 100xxx = 周常任务, 200xxx = 活动/特殊任务
-    weekly_entries = [e for e in matched_entries if 100000 <= e.get("id", 0) < 200000]
-    if weekly_entries:
-        # 如果有多个周常任务条目，选择任务数最少的（通常是当前周的）
-        selected = min(weekly_entries, key=lambda e: len(e.get("missions", [])))
-        logger.info(f"选择周常任务: id={selected.get('id')}, {selected.get('startedAt')} ~ {selected.get('endedAt')}")
-    else:
-        # 没有周常任务，选择第一个匹配的活动任务
-        selected = matched_entries[0]
-        logger.info(f"选择活动任务: id={selected.get('id')}, {selected.get('startedAt')} ~ {selected.get('endedAt')}")
-
-    missions = [_parse_mission(m) for m in selected.get("missions", [])]
-    valid_missions = [m for m in missions if m.is_valid]
-    logger.info(f"匹配到 {len(valid_missions)} 条有效任务")
-    return valid_missions
+    return [mission for item in entry["missions"] if (mission := _parse_mission(item)).is_valid]
 
 
 def get_free_quests(region: str = "CN", max_war_id: int = 0) -> list[QuestPhase]:

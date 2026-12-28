@@ -4,6 +4,7 @@ import {api} from './api';
 import {Avatar} from './Avatar';
 import {Modal} from './EditorModal';
 import {BoxImport} from './BoxImport';
+import {WeeklyPlan} from './WeeklyPlan';
 import './boxPanel.css';
 
 type Row={id:number;name:string;no?:number;class?:string;image?:string;rarity?:number;
@@ -77,6 +78,9 @@ function Farm({data}:{data:any}){
  const ok=data.servants.length>=5 && data.coverage.mysticCodes.lv>0;
  return <section className="bx-farm"><div className="bx-line"><h3>Laplace · 国服普通周回</h3><span>{data.engine?'已安装本地引擎':'计算组件缺失'}</span></div>
  <p>先核对敌方数据，再搜索并逐波回放。此处只会试算或另存方案，不会操作模拟器。联网模式会按需请求 Atlas 公开数据。</p>
+ <WeeklyPlan disabled={busy||active} select={step=>{
+   q(String(step.questId)); p(String(step.phase)); r(String(step.runs)); reset();
+ }}/>
  {!ok&&<p className="bx-warn">需要至少 5 名可用从者及 1 件已登记等级的御主礼装。请先扫描或修正。</p>}
  <fieldset disabled={busy||active} className="bx-fields">
  <label>关卡 ID<input inputMode="numeric" value={questId} placeholder="如 93000002" onChange={e=>{q(e.target.value);reset()}}/></label>

@@ -2,7 +2,7 @@
 副本敌人数据 & 周常任务数据更新工具
 
 从 Atlas Academy API 下载国服 Free 副本的敌人信息和周常任务历史数据。
-保存到 assets/resource/Chaldea/ 目录，供周常任务求解器离线使用。
+保存到 agent/mission_solver/ 目录，供周常任务求解器离线使用。
 
 用法:
     python tools/update_quest_data.py
@@ -13,7 +13,9 @@
 
 import json
 import os
-import ssl
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import sys
 import time
 import argparse
@@ -21,7 +23,7 @@ import urllib.request
 from typing import Optional
 
 # 强制 stdout UTF-8
-if sys.stdout.encoding != "utf-8":
+if __name__ == "__main__" and sys.stdout.encoding != "utf-8":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ATLAS_API = "https://api.atlasacademy.io"
@@ -58,15 +60,12 @@ _TRAIT_CLASS_MAP = {
 
 def fetch_json(url: str, timeout: int = 60, retries: int = 3) -> Optional[dict | list]:
     """下载 JSON，带重试"""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
     req = urllib.request.Request(url, headers={"User-Agent": "MaaFgo/1.0"})
 
     for attempt in range(retries):
         try:
-            resp = urllib.request.urlopen(req, timeout=timeout, context=ctx)
-            return json.loads(resp.read().decode("utf-8"))
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.load(resp)
         except Exception as e:
             if attempt < retries - 1:
                 print(f"    重试 ({attempt + 1}/{retries}): {e}")
@@ -263,122 +262,94 @@ def update_quest_enemies(region: str = "CN"):
     print(f"\n  [OK] 副本敌人数据: {len(all_quests)} 个副本 -> {out_path}")
 
 
-def update_master_missions(region: str = "CN"):
-    """下载周常任务数据"""
-    print(f"\n[更新周常任务数据] region={region}")
+def _save(name, value):
+    path = Path(DATA_DIR) / name
+    with NamedTemporaryFile("w", dir=path.parent, encoding="utf8", delete=False) as fp:
+        # One record per line keeps subsequent weekly updates local to their dates.
+        fp.write("[\n")
+        fp.write(",\n".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) for row in value))
+        fp.write("\n]\n")
+    Path(fp.name).replace(path)
 
-    data = fetch_json(f"{ATLAS_API}/export/{region}/nice_master_mission.json")
-    if data is None:
-        print("  [FAIL] 下载失败")
-        return
 
-    # 转换为简化格式
-    schedule = []
+def _mission(em):
+    clears = [c for c in em["conds"] if c["missionProgressType"] == "clear"]
+    if len(clears) != 1:
+        raise ValueError("无法拆分周常完成条件")
+    c = clears[0]
+    if c["condType"] == "eventMissionClear":
+        return None  # 完成其余任务后自动完成
+    result = {"id": em["id"], "description": c.get("conditionMessage") or em["name"],
+              "count": c["targetNum"], "conds": []}
+    parts = c.get("details", [])
+    if c["condType"] != "missionConditionDetail" or len(parts) != 1:
+        return result
+    detail = parts[0]
+    kind = detail["missionCondType"]
+    ids = detail["targetIds"]
+    if any(detail.get(k) for k in ("addTargetIds", "targetEventIds", "targetQuestIndividualities")):
+        return result
+    # Only conditions determined by fixed enemy lists or by clearing a Free Quest.
+    field = {1: "enemy", 2: "trait", 6: "enemy", 10: "quest", 13: "trait",
+             14: "enemyClass", 15: "servantClass", 16: "enemyNotServantClass"}.get(kind)
+    if kind in (24, 31) and ids == [0]:
+        field = "anyQuest"
+    if field and ids:
+        result["conds"] = [{"type": field, "targetIds": ids, "useAnd": kind == 13}]
+    return result
+
+
+def weekly_schedule(data, region):
+    zone = timezone(timedelta(hours={"CN": 8, "JP": 9, "NA": -7}[region]))
+    def day(ts):
+        return datetime.fromtimestamp(ts, zone).date().isoformat()
+
+    rows = []
     for mm in data:
-        started_at = mm.get("startedAt", 0)
-        ended_at = mm.get("endedAt", 0)
-
-        # 时间戳转日期字符串
-        try:
-            started_str = time.strftime("%Y-%m-%d", time.gmtime(started_at)) if started_at else ""
-            ended_str = time.strftime("%Y-%m-%d", time.gmtime(ended_at)) if ended_at else ""
-        except (OSError, ValueError):
+        if not 100000 <= mm["id"] < 200000 or not 0 < mm["startedAt"] < mm["endedAt"]:
             continue
-
-        missions = []
-        for em in mm.get("missions", []):
-            parsed = _parse_event_mission(em)
-            if parsed:
-                missions.append(parsed)
-
-        if missions:
-            schedule.append({
-                "id": mm.get("id", 0),
-                "startedAt": started_str,
-                "endedAt": ended_str,
-                "missions": missions,
-            })
-
-    # 按开始时间排序
-    schedule.sort(key=lambda x: x["startedAt"])
-
-    out_path = os.path.join(DATA_DIR, f"master_missions_{region}.json")
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(schedule, f, ensure_ascii=False, indent=2)
-    print(f"  [OK] 周常任务: {len(schedule)} 周 -> {out_path}")
+        tasks = [task for raw in mm["missions"] if (task := _mission(raw))]
+        if tasks:
+            rows.append(dict(id=mm["id"], startedAt=day(mm["startedAt"]),
+                             endedAt=day(mm["endedAt"]), missions=tasks))
+    if not rows:
+        raise ValueError("未取得周常排期，保留已有数据")
+    return sorted(rows, key=lambda row: row["startedAt"])
 
 
-def _parse_event_mission(em: dict) -> Optional[dict]:
-    """
-    解析单条 EventMission 为简化格式。
-
-    参考 Chaldea CustomMission.fromEventMission()
-    """
-    for cond in em.get("conds", []):
-        if cond.get("missionProgressType") != "clear":
-            continue
-        if cond.get("condType") != "missionConditionDetail":
-            continue
-
-        details = cond.get("details", [])
-        if not details:
-            continue
-
-        conds = []
-        for detail in details:
-            cond_type = _map_cond_type(detail.get("missionCondType", 0))
-            if cond_type is None:
-                continue
-
-            target_ids = detail.get("targetIds", [])
-            if cond_type == "quest" and target_ids == [0]:
-                continue  # "任意副本" 条件，跳过
-
-            use_and = False
-            if cond_type == "trait":
-                # condType=1: enemyKillNum (AND), condType=2: enemyIndividualityKillNum (OR)
-                # condType=13: allIndividualityInEnemyKillNum (AND)
-                mct = detail.get("missionCondType", 0)
-                use_and = mct in (1, 13)  # AND 类型
-
-            conds.append({
-                "type": cond_type,
-                "targetIds": target_ids,
-                "useAnd": use_and,
-            })
-
-        if conds:
-            return {
-                "description": cond.get("conditionMessage", em.get("name", "")),
-                "count": cond.get("targetNum", 0),
-                "conds": conds,
-                "condAnd": False,
-            }
-
-    return None
+def free_index(wars, region):
+    enemies = json.loads((Path(DATA_DIR) / f"quest_enemies_{region}.json").read_text("utf8"))
+    rows = []
+    for war in wars:
+        for spot in war.get("spots", []):
+            for quest in spot.get("quests", []):
+                key = str(quest["id"])
+                if key not in enemies or quest["type"] != "free" or quest["afterClear"] != "repeatLast":
+                    continue
+                if (quest["consume"] != enemies[key]["consume"] or war["id"] != enemies[key]["warId"]
+                        or not quest["phases"] or not quest["consume"]):
+                    continue
+                rows.append(dict(id=quest["id"], name=quest["name"], phase=max(quest["phases"]),
+                                 war=war["name"], warId=war["id"], ap=quest["consume"],
+                                 openedAt=quest["openedAt"], closedAt=quest["closedAt"]))
+    if not rows or len({row["id"] for row in rows}) != len(rows):
+        raise ValueError("Free 副本索引为空或重复")
+    return sorted(rows, key=lambda row: row["id"])
 
 
-# Atlas API missionCondType 到 CustomMissionType 的映射
-# 参考 Chaldea event.dart EventMissionCondDetailType enum 值
-# 注意：Atlas API 的 enum 值是 Chaldea 源码中定义的值，不是 condType 字段直接对应
-_COND_TYPE_MAP = {
-    1: "trait",          # enemyKillNum (traits AND)
-    2: "trait",          # enemyIndividualityKillNum (traits OR)
-    6: "enemy",          # targetQuestEnemyKillNum
-    7: "enemy",          # targetQuestEnemyIndividualityKillNum
-    9: "quest",          # questClear
-    10: "quest",         # questClearNum
-    13: "trait",         # allIndividualityInEnemyKillNum (traits AND)
-    14: "enemyClass",    # targetEnemyClassKillNum
-    15: "servantClass",  # targetSvtEnemyClassKillNum
-    16: "enemyNotServantClass",  # targetEnemyIndividualityClassKillNum
-    24: "quest",         # questPhaseClearNum
-    28: "questTrait",    # questPhaseClearNumQuestType (副本特性)
-}
-
-
-def _map_cond_type(mct: int) -> Optional[str]:
-    return _COND_TYPE_MAP.get(mct)
+def update_master_missions(region: str = "CN"):
+    data = fetch_json(f"{ATLAS_API}/export/{region}/nice_master_mission.json")
+    if not data:
+        raise RuntimeError("周常排期下载失败，未更改文件")
+    rows = weekly_schedule(data, region)
+    if region == "CN":
+        wars = fetch_json(f"{ATLAS_API}/export/CN/nice_war.json")
+        if not wars:
+            raise RuntimeError("国服关卡资料下载失败，未更改文件")
+        index = free_index(wars, region)
+        _save("free_index_CN.json", index)
+    _save(f"master_missions_{region}.json", rows)
+    print(f"  [OK] {region} 周常排期至 {rows[-1]['endedAt']}")
 
 
 # SvtClass name -> id 映射

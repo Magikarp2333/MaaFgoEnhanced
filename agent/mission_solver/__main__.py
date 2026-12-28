@@ -8,9 +8,10 @@
 """
 
 import argparse
+import json
 import logging
 import sys
-from datetime import date, datetime
+from datetime import datetime
 
 from .data_loader import get_current_missions, get_free_quests
 from .solver import solve
@@ -25,6 +26,9 @@ def main():
     parser.add_argument("--region", default="CN", choices=["CN", "JP"], help="服务器区域 (默认 CN)")
     parser.add_argument("--progress", type=int, default=0, help="主线进度 War ID (0=不限)")
     parser.add_argument("--date", type=str, default=None, help="目标日期 YYYY-MM-DD (默认今天)")
+    parser.add_argument("--remaining", type=json.loads, default={}, help='国服剩余数量，如 {"2003431": 5}')
+    parser.add_argument("--quest", type=int, action="append", help="国服候选关卡 ID，可重复")
+    parser.add_argument("--json", action="store_true", help="输出国服周常规划 JSON")
     parser.add_argument("--verbose", "-v", action="store_true", help="详细日志")
     args = parser.parse_args()
 
@@ -32,6 +36,31 @@ def main():
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(message)s",
     )
+
+    if args.region == "CN":
+        from .weekly import plan_week
+        options = dict(maxWarId=args.progress, remaining=args.remaining)
+        if args.date is not None:
+            options["date"] = args.date
+        if args.quest:
+            options["questIds"] = args.quest
+        try:
+            result = plan_week(options)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            print(f"国服 {result['start']} 至 {result['end']}，可规划部分共 {result['totalAP']} AP，{result['totalRuns']} 次")
+            labels = {"planned": "已规划", "manual": "手动核对", "done": "已完成", "unmatched": "无匹配关卡"}
+            for item in result["goals"]:
+                print(f"[{labels[item['status']]}] {item['id']} {item['description']}，剩余 {item['remaining']}")
+            for row in result["route"]:
+                print(f"{row['war']} {row['name']} ×{row['runs']}（{row['ap']} AP）")
+                print(f"  python tools/farm.py {row['questId']} {row['phase']} --count {row['runs']}")
+        return
+    if args.quest or args.remaining or args.json:
+        parser.error("周常进度、候选关卡和 JSON 输出目前仅支持国服")
 
     # 解析日期
     target_date = None
@@ -49,7 +78,7 @@ def main():
     if not missions:
         print("未找到当前周的周常任务数据。")
         print("请确认:")
-        print(f"  1. 数据文件存在: assets/resource/Chaldea/master_missions_{args.region}.json")
+        print(f"  1. 数据文件存在: agent/mission_solver/master_missions_{args.region}.json")
         print("  2. 当前日期有对应的周常任务")
         sys.exit(1)
 

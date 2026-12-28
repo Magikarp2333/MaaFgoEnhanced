@@ -24,6 +24,8 @@ def _has_all_traits(traits: list[int], target_ids: list[int]) -> bool:
 
 def _match_cond_quest(cond: MissionCond, quest: QuestPhase) -> bool:
     """匹配副本类型条件"""
+    if cond.type == "anyQuest":
+        return True
     if cond.type == "quest":
         return quest.id in cond.target_ids
     elif cond.type == "questTrait":

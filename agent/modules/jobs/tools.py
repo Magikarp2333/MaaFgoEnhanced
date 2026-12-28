@@ -7,6 +7,8 @@ from .native import KINDS
 
 
 TOOLS = {
+    "farm_weekly": ("离线选择国服周常 Free 本，按可规划目标最小化 AP。剩余量使用任务 ID，掉落等须手动核对。不会启动周回。",
+                    {"date": "string", "remaining": "object", "questIds": "array", "maxWarId": "integer"}, []),
     "farm_quest": ("只读核对国服小节和敌方样本来源。若为 JP，请先核对，再用 jpEnemyHash 指定该样本。",
                    {"questId": "integer", "phase": "integer", "offline": "boolean"}, ["questId", "phase"]),
     "farm_search": ("国服 BOX 搜索、Laplace 每波验证、羁绊优化与最终回放。异步返回 searchId，不连接设备。",
@@ -75,8 +77,9 @@ TOOLS = {
     "compile_workshop": ("把当前已确认的工坊方案编译为 Chaldea 作业，返回 data、validation 和 warnings，不保存或执行。", {}, []),
     "reset_workshop": ("清空本会话工坊预览、队伍搜索缓存与离线队列，不改作业和游戏。", {}, []),
 }
-TYPES = {"string": str, "object": dict, "integer": int, "boolean": bool}
-GUIDES = {"data_import": "data-import", "farm": "farm", "tactics": "native-tactics", "cards": "card-fusion", "np": "np-fusion", "state": "battle-state",
+TYPES = {"string": str, "object": dict, "integer": int, "boolean": bool, "array": list}
+GUIDES = {"weekly": "weekly-vision", "vision": "weekly-vision",
+          "data_import": "data-import", "farm": "farm", "tactics": "native-tactics", "cards": "card-fusion", "np": "np-fusion", "state": "battle-state",
           "equip": "equip-fusion", "bond": "bond-forecast", "mcp": "agent-mcp", "modules": "enhancement-status"}
 WORKSHOP = {"search", "get_servant", "get_equip", "get_quest", "estimate_damage", "search_teams",
             "get_team", "lookup_bond", "record_training", "plan_mxu_tasks", "write_plan", "optimize_bond"}
@@ -125,6 +128,12 @@ def project_tools(draft, request):
             props["request_id"] = dict(request)
         if key == "enhancement_guide":
             props["topic"]["enum"] = list(GUIDES)
+        if key == "farm_weekly":
+            props["date"].update(description="国服日期 YYYY-MM-DD，默认北京时间今天")
+            props["remaining"].update(description="任务 ID 到剩余数量，0 表示已完成",
+                                      additionalProperties={"type": "integer", "minimum": 0})
+            props["maxWarId"].update(minimum=0, maximum=9999)
+            props["questIds"].update(items={"type": "integer", "minimum": 1}, minItems=1, maxItems=500)
         if key == "farm_search":
             props["options"].update(additionalProperties=False, properties={
                 **{k: {"type": "integer", "minimum": lo, "maximum": hi} for k, (lo, hi) in LIMITS.items()},
