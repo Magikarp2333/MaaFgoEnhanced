@@ -1,9 +1,8 @@
 """国服 SE.RA.PH 的主线钥匙兑换。仅在同一关卡、商品及确认框一致时支付。"""
 
-import re
-
 import mfaalog
 from main_story_action import StoryStopped
+from modules.story import seraph
 
 
 def read_text(runner, field, image, roi=None):
@@ -16,7 +15,7 @@ def read_text(runner, field, image, roi=None):
         })
     if not result or not result.hit:
         return ""
-    return re.sub(r"\s", "", result.best_result.text).replace("（", "(").replace("）", ")")
+    return seraph.normalize_text(result.best_result.text)
 
 
 class SeraphShop:
@@ -30,10 +29,7 @@ class SeraphShop:
         return result
 
     def number(self, image, field, roi=None):
-        text = read_text(self.runner, field, image, roi).replace("，", ",")
-        if not re.fullmatch(r"\d+|\d{1,3}(,\d{3})+", text):
-            raise StoryStopped(f"未能读出{field}，已停止兑换。请在“交换道具”中核对价格和持有数量，返回地图后重试。")
-        return int(text.replace(",", ""))
+        return seraph.read_number(read_text(self.runner, field, image, roi), field)
 
     def wait(self, field, timeout=12, *, button=None):
         deadline = self.runner.clock() + timeout
@@ -83,8 +79,7 @@ class SeraphShop:
                 if key not in keys:
                     continue
                 price = self.number(image, "列表价格", [1097, y + 60, 130, 49])
-                if price not in range(200, 1001, 100):
-                    raise StoryStopped(f"“{key}”显示需要 {price} 樱纸币，未能核实价格。请手动核对并兑换，返回地图后重试。")
+                seraph.require_price(key, price)
                 return key, row, price
             self.runner.action("深海电脑乐土-商店下滑")
             image = self.runner.frame()
@@ -99,8 +94,9 @@ class SeraphShop:
             image = self.runner.frame()
         self.require(image, "纸币确认标题")
         self.require(image, "单价")
-        if self.number(image, "获得") != amount or self.number(image, "支出") != amount * 1000:
-            raise StoryStopped("樱纸币数量或所需QP与预计不符，已停止兑换。请核对当前数量和QP余额，返回地图后重试。")
+        received = self.number(image, "获得")
+        qp = self.number(image, "支出") if received == amount else None
+        seraph.require_currency(amount, received, qp)
         self.click(image, "确认纸币兑换")
         result = self.close_receipt()
         mfaalog.info(f"[自动主线物语] 使用 {amount * 1000} QP 兑换 {amount} 樱纸币")
@@ -115,22 +111,20 @@ class SeraphShop:
         image = self.top(self.wait("商店", 30))
         balance = self.number(image, "余额")
         key, row, price = self.find_key(keys, image)
-        if balance < price:
-            amount = ((price - balance + 99) // 100) * 100
+        plan = seraph.KeyExchange(key, price, balance)
+        if plan.top_up:
             image = self.top(self.runner.frame())
-            if self.number(image, "余额") != balance:
-                raise StoryStopped("两次读取的樱纸币余额不一致，已停止兑换。请核对余额，返回地图后重试。")
-            image = self.buy_currency(image, amount)
-            if self.number(image, "余额") != balance + amount:
-                raise StoryStopped("未确认樱纸币到账，已停止兑换。请在“交换道具”中核对余额，返回地图后重试。")
+            plan.check_balance(self.number(image, "余额"))
+            image = self.buy_currency(image, plan.top_up)
+            plan.check_receipt(self.number(image, "余额"))
             _, row, current = self.find_key((key,), image)
-            if current != price:
-                raise StoryStopped(f"两次读取的“{key}”价格不一致。请手动核对并兑换，返回地图后重试。")
+            plan.check_price(current)
         self.runner.action("深海电脑乐土-主线钥匙", row)
         dialog = self.wait("确认主线钥匙")
         self.require(dialog, "钥匙支付纸币")
-        if read_text(self.runner, "钥匙名", dialog) != key or self.number(dialog, "钥匙价格") != price:
-            raise StoryStopped(f"兑换确认框中的名称或价格与“{key}”不符，已停止兑换。请手动核对，返回地图后重试。")
+        name = read_text(self.runner, "钥匙名", dialog)
+        dialog_price = self.number(dialog, "钥匙价格") if name == key else None
+        plan.check_dialog(name, dialog_price)
         self.click(dialog, "确认钥匙兑换")
         image = self.close_receipt()
         back = self.runner.reco("主线-列表后退", image)

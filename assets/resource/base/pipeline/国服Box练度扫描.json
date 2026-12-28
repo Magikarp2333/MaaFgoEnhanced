@@ -1,0 +1,13 @@
+{
+  "国服Box练度扫描": {
+    "action": {"type": "Custom", "param": {"custom_action": "scan_cn_box"}},
+    "attach": {"stage": "levels", "page_limit": 0, "detail_limit": 0},
+    "on_error": []
+  },
+  "Box-详情关闭标记": {
+    "recognition": {
+      "type": "TemplateMatch",
+      "param": {"template": "友情召唤/详情关闭按钮.png", "roi": [0, 0, 95, 90], "threshold": 0.9}
+    }
+  }
+}

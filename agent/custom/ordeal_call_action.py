@@ -1,15 +1,23 @@
 """白纸化地球的道具获取途径及战前回退。"""
 
-from dataclasses import dataclass
 from html import escape
-import re
-import unicodedata
+from pathlib import Path
+import sys
 
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 from maa.custom_recognition import CustomRecognition
 
 import mfaalog
+
+# 旧的框架入口有时只提供 agent/custom。保留这个目录的搜索优先级。
+if __package__ and __package__.endswith(".custom"):
+    from ..modules.navigation import ordeal
+else:
+    _agent_dir = str(Path(__file__).resolve().parents[1])
+    if _agent_dir not in sys.path:
+        sys.path.append(_agent_dir)
+    from modules.navigation import ordeal
 
 
 CONFIG = "OrdealCall-替代方式"
@@ -27,11 +35,9 @@ MAP_RECOVERY = {
 }
 
 
-@dataclass
-class MapBattleAttempt:
-    started: bool = False
-    bbc_idle: bool = True
-
+MapBattleAttempt = ordeal.MapBattleAttempt
+_normalized = ordeal.normalized
+_catalog_overrides = ordeal.catalog_overrides
 
 _map_attempts: dict[int, MapBattleAttempt] = {}
 
@@ -42,13 +48,6 @@ def map_battle_attempt(context):
 
 def _attach(context):
     return (context.get_node_data(CONFIG) or {}).get("attach", {})
-
-
-def _normalized(text):
-    # OCR can confuse voicing marks and the visually similar カ/力. The map
-    # independently verifies the selected quest's title template before opening it.
-    normalized = unicodedata.normalize("NFKD", text)
-    return re.sub(r"[^\w]", "", normalized).replace("カ", "力")
 
 
 def _succeeded(task):
@@ -71,14 +70,6 @@ def _notify(context, message, *, error=True):
     })
 
 
-def _catalog_overrides(config):
-    quest = config["quest"]
-    return {
-        "OrdealCall-图鉴-道具图标": {"template": f"ordealcall/catalog/{config['item']}.png"},
-        "OrdealCall-图鉴-点关卡": {"template": f"ordealcall/{quest}.png"},
-    }
-
-
 @AgentServer.custom_recognition("ordeal_call_source")
 class OrdealCallSource(CustomRecognition):
     def analyze(self, context, argv):
@@ -97,8 +88,7 @@ class OrdealCallSource(CustomRecognition):
             })
             if result is None or not result.hit:
                 continue
-            lines = sorted(result.filtered_results, key=lambda line: (line.box[1] // 12, line.box[0]))
-            label = "".join(line.text for line in lines)
+            label = ordeal.source_label((line.box[0], line.box[1], line.text) for line in result.filtered_results)
             if any(title in _normalized(label) for title in titles):
                 return self.AnalyzeResult((x, y, width, height), {"title": label})
             mfaalog.debug(f"[OrdealCall] 白纸化地球获取途径识别为 {label!r}")
@@ -140,14 +130,9 @@ class OrdealCallEntry(CustomAction):
                 _map_attempts.pop(root_id, None)
             if context.tasker.stopping:
                 return False
-            if attempt.started:
-                _notify(context, f"「{quest}」开战后中断。请查看上方报错和当前游戏画面，处理后再重试。")
-                return False
-            if not attempt.bbc_idle:
-                _notify(context, "未能确认 BBC 已停止，无法切换进图方式。请先在 BBC 中停止任务，再重试。")
-                return False
-            if not self._at_prebattle(context):
-                _notify(context, f"「{quest}」报错后无法确认游戏仍处于战前界面。请查看当前游戏画面，返回主界面后重试。")
+            blocker = attempt.fallback_blocker(quest, lambda: self._at_prebattle(context))
+            if blocker:
+                _notify(context, blocker)
                 return False
 
         if "item" not in config:
@@ -170,15 +155,7 @@ class OrdealCallEntry(CustomAction):
         quest = config["quest"]
         if "item" not in config:
             return self._no_source(context, quest, mixed=False)
-        item_name = config["item_name"]
-        stages = [
-            ("OrdealCall-图鉴-打开道具列表", {},
-             f"未能打开所持道具列表，无法查找「{quest}」的掉落道具。请回到主界面重试，或将「进图方式」改为「从地图进本」。"),
-            ("OrdealCall-图鉴-找道具", _catalog_overrides(config),
-             f"所持道具列表里未找到「{item_name}」，无法从图鉴进入「{quest}」。请确认持有该道具，或将「进图方式」改为「从地图进本」。"),
-            ("OrdealCall-图鉴-找获取途径", {},
-             f"「{item_name}」的获取途径中未找到可进入的「{quest}」。请确认关卡已解锁，或将「进图方式」改为「从地图进本」。"),
-        ]
+        stages = ordeal.catalog_stages(config, _catalog_overrides(config))
         for entry, override, error in stages:
             if context.tasker.stopping:
                 return False
@@ -188,8 +165,7 @@ class OrdealCallEntry(CustomAction):
                     _notify(context, error)
                 return False
 
-        entry = ("OrdealCall-图鉴-星光之砂进关卡" if config.get("source_opens_map")
-                 else "OrdealCall-图鉴-进关卡")
+        entry = ordeal.quest_entry(config)
         detail = context.run_task(entry, pipeline_override={
             **MAP_RECOVERY, **_catalog_overrides(config),
         })
@@ -217,7 +193,7 @@ class OrdealCallEntry(CustomAction):
             if not _succeeded(detail) or context.tasker.stopping:
                 return False
             attempt = map_battle_attempt(context)
-            if attempt is not None and (not attempt.bbc_idle or (not attempt.started and self._at_prebattle(context))):
+            if attempt is not None and not attempt.can_finish_bbc(lambda: self._at_prebattle(context)):
                 return False
             return _succeeded(context.run_task("执行战斗结束"))
         context.clear_hit_count(NATIVE_ENGINE)

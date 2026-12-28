@@ -193,7 +193,8 @@ class ServantSelectionTests(unittest.TestCase):
     def test_replace_caller_does_not_overwrite_duplicate_error_as_not_found(self):
         action = self.make_action()
         self.prepare_replace(action)
-        with patch.object(f, "_match_servant_list_cards", side_effect=[DUPLICATE, DUPLICATE]), \
+        with patch.object(f.servant_copy, "choose", side_effect=ValueError("未确认同名详情")), \
+                patch.object(f, "_match_servant_list_cards", side_effect=[DUPLICATE, DUPLICATE]), \
                 patch.object(f.time, "sleep"):
             self.assertFalse(action._replace_local_servants())
         action._fail.assert_called_once()

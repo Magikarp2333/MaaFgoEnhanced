@@ -1,6 +1,6 @@
 """BBC启动回归：不连接BBC进程/模拟器，Tk测试只使用隔离的透明窗口。"""
 import ast
-from enum import IntEnum
+import sys
 from pathlib import Path
 import threading
 from types import SimpleNamespace as NS
@@ -9,6 +9,8 @@ from unittest.mock import Mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from agent.modules.bbc import battle as bbc_rules, connection
 
 
 def load_classes(path, names, namespace):
@@ -185,8 +187,9 @@ class AgentStartTests(unittest.TestCase):
         self.status = {"success": True, "battle_running": False, "device_running": False,
                        "top_label": "前辈！请设置好阵容再出战哦！", "start_status": "dispatched"}
         self.errors = {}
-        self.ns = load_classes(ROOT / "agent/custom/bbc_action.py", {"ExecuteBbcTask", "BattleType"}, {
-            "CustomAction": CustomAction, "IntEnum": IntEnum, "threading": threading,
+        self.ns = load_classes(ROOT / "agent/custom/bbc_action.py", {"ExecuteBbcTask"}, {
+            "CustomAction": CustomAction, "threading": threading, "BattleType": bbc_rules.BattleType,
+            "bbc_rules": bbc_rules, "connection": connection,
             "mfaalog": self.log, "time": NS(sleep=Mock()), "get_manager": lambda: self.manager,
             "map_battle_attempt": Mock(return_value=None),
             "close_bbc_processes": Mock(),

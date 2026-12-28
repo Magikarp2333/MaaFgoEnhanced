@@ -1,6 +1,5 @@
 """幕间列表调度；导航独立，单场战斗与限制编队复用主线实现。"""
 import html
-import json
 import time
 
 import cv2
@@ -9,6 +8,8 @@ from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 
 import mfaalog
+from modules.story import gate_defaults, gate_limits
+from modules.story.navigation import recognition_detail
 from battle.runtime.bond_stop_state import BOND_GOAL_REASONS, bond_stops
 from bond_stop_action import BondStopReached
 from interlude_recognition import green_row_tops, row_candidates
@@ -20,14 +21,6 @@ _FILL_THIRD_FRONTLINE = (
     "请回到“队伍确认”页，点第三个先发位的“选择”，补上一名符合关卡限制的从者后，"
     "重新启动“自动幕间副本”。"
 )
-
-
-def recognition_detail(result):
-    best = getattr(result, "best_result", None)
-    detail = getattr(best, "detail", getattr(result, "detail", {}))
-    if isinstance(detail, str):
-        detail = json.loads(detail)
-    return detail if isinstance(detail, dict) else {}
 
 
 def same_list(first, second, *, map_mode=False):
@@ -84,18 +77,10 @@ class InterludeRunner(StoryRunner):
     def __init__(self, context, *, config=None, clock=time.monotonic, sleep=time.sleep):
         # 只复用主线执行器的单场行为，不继承另一任务的运行时选项。
         isolated = context.clone()
-        isolated.override_pipeline({"主线-配置": {"attach": {
-            "quest_limit": 999, "battle_mode": "native", "transition_timeout": 120,
-            "use_spirit_stone": False, "retry_without_spirit_stone": False,
-        }}})
+        isolated.override_pipeline(gate_defaults())
         super().__init__(isolated, clock=clock, sleep=sleep)
         self.config = config if config is not None else (context.get_node_data("幕间-配置") or {}).get("attach", {})
-        self.limit = self.config.get("quest_limit", 999)
-        self.timeout = self.config.get("transition_timeout", 120)
-        if type(self.limit) is not int or not 1 <= self.limit <= 999:
-            raise ValueError("挑战次数无法读取，无法开始幕间任务。请将“挑战次数上限”设为1至999后重试。")
-        if type(self.timeout) is not int or not 10 <= self.timeout <= 600:
-            raise ValueError("幕间界面等待时间无法读取。请恢复任务默认设置后重试。")
+        self.limit, self.timeout = gate_limits(self.config, "幕间")
         self.auto_handle_restrictions = self.config.get("auto_handle_restrictions", True) is True
         self.retry_on_defeat = self.config.get("retry_on_defeat", False) is True
         self.defeat_retry_limit = self.config.get("defeat_retry_limit", 5)

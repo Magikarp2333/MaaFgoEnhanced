@@ -187,7 +187,10 @@ class BattleBudgetTests(unittest.TestCase):
         def fight():
             observed.append((bond_stops.can_defer(ctx.root), bond_stops.is_last_battle(ctx.root)))
         runner.fight = fight
-        message = runner.run()
+        with patch.object(story, "publish") as progress:
+            message = runner.run()
+        self.assertEqual([event.kwargs["completed"] for event in progress.call_args_list], [0, 1, 1, 2])
+        self.assertTrue(all(event.kwargs["requested"] == 2 for event in progress.call_args_list))
         self.assertEqual(observed, [(False, False), (False, True)])
         self.assertEqual((runner.completed, runner.battles), (2, 2))
         self.assertEqual(runner.settle.call_count, 2)

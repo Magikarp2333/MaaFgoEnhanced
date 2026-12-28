@@ -120,7 +120,9 @@ class EntryRoutingTests(unittest.TestCase):
         for name, node in nodes.items():
             node.pop("focus", None)
             node.pop("post_wait_freezes", None)
-            node.update(pre_delay=0, post_delay=0, timeout=20, rate_limit=1)
+            # A simulated loading frame still crosses the Python/native boundary.
+            # Keep the real 30 s timeout assertion and allow the requested frames to arrive.
+            node.update(pre_delay=0, post_delay=0, timeout=max(20, loading_frames * 100), rate_limit=1)
             if (name not in preserve_recognition
                     and node.get("recognition", {}).get("type", "DirectHit") != "DirectHit"):
                 node["recognition"] = {"type": "Custom", "param": {"custom_recognition": "screen"}}

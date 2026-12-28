@@ -241,10 +241,11 @@ def _support_score(tile: np.ndarray, templates: tuple[np.ndarray, ...]) -> float
     return max((float(cv2.minMaxLoc(response)[1]) for response in matches), default=0.0)
 
 
-def _hud_support_slot(frame: np.ndarray, roots: tuple[str, ...], region: str) -> int | None:
+def hud_support_slots(frame: np.ndarray, roots: tuple[str, ...], region: str) -> tuple[int, ...]:
+    """Return a single clear badge or multiple positive hits for conflict handling."""
     artwork = _badge_artwork(roots, region)
     if artwork is None or artwork.shape[0] > 53 or artwork.shape[1] > 151:
-        return None
+        return ()
     template = _badge_pixels(artwork)
     scores = []
     for index in range(3):
@@ -253,7 +254,14 @@ def _hud_support_slot(frame: np.ndarray, roots: tuple[str, ...], region: str) ->
         response = cv2.matchTemplate(hud, template, cv2.TM_CCORR_NORMED)
         scores.append((float(cv2.minMaxLoc(response)[1]), index + 1))
     (top, slot), (runner_up, _), *_ = sorted(scores, reverse=True)
-    return slot if top >= 0.80 and top - runner_up >= 0.15 else None
+    if runner_up >= .80:
+        return tuple(pos for score, pos in scores if score >= .80)
+    return (slot,) if top >= 0.80 and top - runner_up >= 0.15 else ()
+
+
+def _hud_support_slot(frame: np.ndarray, roots: tuple[str, ...], region: str) -> int | None:
+    slots = hud_support_slots(frame, roots, region)
+    return slots[0] if len(slots) == 1 else None
 
 
 class OpeningPreviewRecognizer:

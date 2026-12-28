@@ -441,6 +441,13 @@ class BondCompletionOptionTest(unittest.TestCase):
         self.assertEqual(node["action"]["param"]["target"], [30, 40, 1, 1])
         self.assertEqual(node["action"]["param"]["duration"], 3000)
 
+        action.controller = SimpleNamespace(info={"type": "adb", "input_methods": 1})
+        calls.clear()
+        self.assertEqual(action._check_new_servant_bond(2, {"id": "10", "name": "候选从者"}), "available")
+        self.assertEqual(calls, ["羁绊补齐-打开从者详情", "羁绊补齐-关闭从者详情"])
+        self.assertEqual(action.context.override[calls[0]]["action"], {
+            "type": "Swipe", "param": {"begin": [30, 40, 1, 1], "end": [30, 40, 1, 1], "duration": 3000}})
+
     def test_new_servant_detail_waits_past_stale_formation_frames(self):
         class Result:
             text = "123"

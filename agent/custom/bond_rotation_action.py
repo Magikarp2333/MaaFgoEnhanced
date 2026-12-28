@@ -1,4 +1,4 @@
-"""同关周回的编队换人。只有上一场结算已命中条件才会进入这里。"""
+"""同关周回结算换人和主线、强化本关前检查共用的编队操作。"""
 from __future__ import annotations
 
 import copy
@@ -15,12 +15,14 @@ from battle.data.servant_identity import canonical_servant_id
 from battle.runtime.bond_stop_state import bond_stops
 from battle.runtime.formation_session import context_session, sessions
 from bond_completion_action import CompleteBondFormation
+from modules.bond import completion
 from bond_flame import use_flame
 from bond_priority import BondBatch, decide_batch, inspection_slots
 from bond_rotation_inspect import inspect_bonds
 from bond_rotation_planner import check_cost_change, matches_rotation, plan_rotation, rotation_order, rotation_slots, rotation_targets
 from formation_action import AutoFormationFromChaldea
 from resource_package import resolve_resource_package
+from servant_copy import NoAvailableCopy
 
 
 @AgentServer.custom_recognition("bond_rotation_only_quest")
@@ -33,9 +35,7 @@ class OnlyQuest(CustomRecognition):
         return None
 
 
-def _group(plan, slot):
-    key = "onFieldSvts" if slot <= 3 else "backupSvts"
-    return plan["team"][key]
+_group = completion.member_group
 
 
 def _check_bound_actions(plan, targets):
@@ -47,26 +47,7 @@ def _check_bound_actions(plan, targets):
         return
     roster = _roster_from_share(plan)
     order = laplace_team_order(plan, roster)
-    # 对应 laplace_replay_slots：只有候补开场补入时，战斗前排才会重新排紧。
-    # 剩余候补仍用原槽号。助战可能与自有从者同名，不能按 ID 反查号位。
-    promoted = dict(enumerate(order[0])) if order and order[0][-1] >= 3 else {}
-    for parent in battle.turns:
-        for turn in (parent, *parent.extra_turns):
-            for step in (*turn.skill_sequence, *turn.card_sequence):
-                actor = getattr(step, "actor", None)
-                if not actor:
-                    continue
-                index = promoted.get(actor.initial_slot, actor.initial_slot)
-                if roster is None or roster[index] != canonical_servant_id(actor.servant_id):
-                    raise ValueError(
-                        f"编队第{index + 1}号位与「回合逻辑」绑定的从者不一致，无法确认换人后能否执行原操作。"
-                        "请在编队编辑器中核对前排和候补位置，重新设置该从者的操作并保存方案。"
-                    )
-                if index + 1 in targets:
-                    raise ValueError(
-                        f"第{index + 1}号位需要换人，但「回合逻辑」中有操作绑定了原从者，"
-                        "无法交给新从者执行。请在编队编辑器中调整这些操作，或关闭「满羁绊自动换人」后保存方案。"
-                    )
+    completion.check_bound_actions(battle, roster, order, targets, canonical_servant_id)
 
 
 class _CandidateMissing(Exception):
@@ -81,6 +62,7 @@ class _RotationEdit(CompleteBondFormation):
     """每次操作使用独立实例，只复用编队识别、仓库筛选、替换和 COST 读数。"""
     _fixed_kinds = None
     _use_current_formation = False
+    require_bond_room = True
 
     # 补齐流程的版本只验证类型。换人前后都要逐槽连续确认身份。
     _detect_slots_stable = AutoFormationFromChaldea._detect_slots_stable
@@ -169,8 +151,14 @@ class _RotationEdit(CompleteBondFormation):
         return plan
 
     def _find_and_select_servant(self, servant):
-        if super()._find_and_select_servant(servant):
-            return True
+        try:
+            if super()._find_and_select_servant(servant):
+                return True
+        except NoAvailableCopy:
+            if (not self.context.tasker.stopping and self._confirmed_now(self._in_servant_select)
+                    and self._leave_servant_select()):
+                raise
+            raise ValueError("已确认候选满绊，但未能返回编队页，停止换人") from None
         # 只有正常查找结束且确认返回编辑页才能尝试下一候选。选卡后验证失败不能继续点击。
         if (not self.context.tasker.stopping and self._last_servant_selection_error is None
                 and self._confirmed_now(self._in_servant_select) and self._leave_servant_select()):
@@ -204,9 +192,7 @@ class _RotationEdit(CompleteBondFormation):
             readings = inspect_bonds(self.context, list(targets), controller=self.controller) if targets else {}
         else:
             readings = dict(checked)
-        if not readings.keys() <= targets.keys() or (checked is None and readings.keys() != targets.keys()):
-            raise ValueError("所选号位的羁绊未能全部确认。请在游戏内核对这些位置的从者和助战标记后重试。")
-        left = {slot for slot, info in readings.items() if matches_rotation(settings, *info)}
+        left = completion.pending_replacements(settings, readings, targets, partial=checked is not None)
         if not left:
             # 升级展示未标出号位，不能把未选从者的升级当成候选不足。
             return plan, rotation.used, [], None, rotation.mash_cost
@@ -216,17 +202,22 @@ class _RotationEdit(CompleteBondFormation):
         mash_cost = rotation.mash_cost
         # 每轮至少排除一名候选。按组合规划确定优先级，先释放 COST，再放入高费成员。
         # 每次只落地一格，仓库缺人、羁绊已达标或实际 COST 变化时沿用已经复核的进度。
+        capped = []
         for _ in range(len(settings["servantIds"]) + 1):
             # 只把本轮仍需换下的实测号位交给规划器，不能把刚开放过上限的位置又换掉。
             scoped = {**plan, "maaBondRotation": {**settings, "slots": list(readings)}}
-            proposal = plan_rotation(scoped, readings, used, current_cost=cost,
-                                     grand_class=self.grand_class, region=self.region, mash_cost=mash_cost)
+            try:
+                proposal = plan_rotation(scoped, readings, used, current_cost=cost,
+                                         grand_class=self.grand_class, region=self.region, mash_cost=mash_cost)
+            except ValueError as exc:
+                if capped:
+                    raise ValueError(f"已排除 {len(capped)} 名满绊候选，最近一名为{capped[-1]}。{exc}") from exc
+                raise
             slot = rotation_order(plan, proposal, mash_cost=mash_cost)[0]
             index = slot - 1
             new_id = rotation_slots(proposal)[slot]
             used.add(new_id)
-            next_plan = copy.deepcopy(plan)
-            _group(next_plan, slot)[index % 3] = _group(proposal, slot)[index % 3]
+            next_plan = completion.replace_one(plan, proposal, slot)
             self._set_targets(next_plan)
             equip = self._confirmed_main_equip(index, _group(plan, slot)[index % 3])
             name = self._formation_servant_name(new_id)
@@ -236,16 +227,25 @@ class _RotationEdit(CompleteBondFormation):
             except _CandidateMissing:
                 mfaalog.warning(f"在从者列表中未找到{name}，本次周回将跳过这名候选。")
                 continue
+            except NoAvailableCopy:
+                capped.append(name)
+                mfaalog.progress(f"{name}共享羁绊已满，跳过所有同名个体，继续查找其他从者。")
+                continue
             self._layout()
             if equip and not self._equip_matches_slot_stable(index, equip)[0]:
                 raise ValueError(f"换人后未能确认第{slot}号位原有的主礼装。请在游戏中核对该位置的礼装后重试。")
-            readings.update(inspect_bonds(self.context, [slot], controller=self.controller))
+            checked_slot = inspect_bonds(self.context, [slot], controller=self.controller)
+            if set(checked_slot) != {slot}:
+                raise ValueError(f"换人后第{slot}号位羁绊复核返回错误位置，未保存编队")
+            readings.update(checked_slot)
             new_cost = self._cost()
             mash_cost, warning = check_cost_change(plan, next_plan, slot, cost, new_cost, mash_cost=mash_cost)
             if warning:
                 mfaalog.warning(warning)
             cost, plan = new_cost, next_plan
             if matches_rotation(settings, *readings[slot]):
+                if readings[slot][1]:
+                    capped.append(name)
                 mfaalog.progress(f"{name}的羁绊已达到换人条件，继续查找下一名候选。")
                 continue
             left.remove(slot)
@@ -257,6 +257,7 @@ class _RotationEdit(CompleteBondFormation):
     def _review_party(self, plan, rotation):
         slots = inspection_slots(plan, rotation)
         flame_only = (rotation.flame_slots and not rotation.stop_slots and not rotation.stop_nine
+                      and not rotation.flame_goals and not rotation.flame_limits
                       and not rotation_enabled(plan.get("maaBondRotation")))
         if flame_only:
             # 没有整队停止或换人决策，首次长按即可根据详情入口处理。
@@ -297,6 +298,9 @@ class _RotationEdit(CompleteBondFormation):
             level = None if flame_only else readings[slot][0]
             name = self._formation_servant_name(own[slot])
             mfaalog.info(f"[喂梦火] 检查{slot}号位{name}的羁绊上限开放入口。")
+            from core.run_policy import ACTIVE
+            if ACTIVE and (policy := ACTIVE.get(self.context.get_task_job().job_id)):
+                policy.verify()
             raised = use_flame(self.context, self.controller, slot, level)
             self._layout()
             if raised is None:
@@ -305,6 +309,7 @@ class _RotationEdit(CompleteBondFormation):
                     rotation.capped_ids[slot] = rotation.previous_ids[slot]
                 mfaalog.progress(f"{slot}号位{name}的从者详情中没有可用的羁绊上限开放入口，继续留队。")
             elif raised:
+                rotation.flame_used[slot] = rotation.flame_used.get(slot, 0) + 1
                 mfaalog.progress(f"{slot}号位{name}已开放羁绊上限，继续留队。")
             elif slot in targets and plan["maaBondRotation"]["replaceMax"]:
                 mfaalog.progress(f"{slot}号位{name}开放按钮已置灰，未消耗梦火，按该位置的满羁绊换人设置处理。")
@@ -314,10 +319,10 @@ class _RotationEdit(CompleteBondFormation):
                                  "请检查梦火和 QP 是否足够，或在「满羁绊自动换人」中设置满羁绊换人、号位和候选。")
         return {slot: readings[slot] for slot in sorted(batch.replace)}
 
-    def execute(self, context, rotation):
+    def execute(self, context, rotation, *, controller=None, current_party=False):
         entered_at = time.monotonic()
         self.context = context
-        self.controller = context.tasker.controller
+        self.controller = controller if controller is not None else context.tasker.controller
         self._begin_verified_formation_update()
         try:
             if self._formation_update is None:
@@ -328,7 +333,7 @@ class _RotationEdit(CompleteBondFormation):
             self.grand_class = attach.get("grand_class") if attach.get("quest_type") == "grand" else ""
             auto = (context.get_node_data("执行自动编队") or {}).get("attach") or {}
             rotation_attach = (context.get_node_data("羁绊换人-调整编队") or {}).get("attach") or {}
-            self._use_current_formation = rotation_attach.get("use_current_formation") is True
+            self._use_current_formation = current_party or rotation_attach.get("use_current_formation") is True
             self.use_support_substitution = not self._use_current_formation and auto.get("use_support_substitution") is True
             self.region = "CN" if resolve_resource_package(context, caller="羁绊换人") == "cn" else "JP"
             self.auto_equip = self.direct_formation_mode = self.list_view_prepared = False

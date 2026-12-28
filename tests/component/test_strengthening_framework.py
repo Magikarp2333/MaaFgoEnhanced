@@ -1,7 +1,9 @@
 """国日服强化列表真实OCR回放；无设备、无触控。"""
 import json
+import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
@@ -13,7 +15,7 @@ from maa.tasker import Tasker
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "agent/custom")]
 from strengthening_recognition import StrengtheningEntry, StrengtheningScan
-from strengthening_action import StrengtheningRunner
+from strengthening_action import StrengtheningRunner, bond_stops
 from main_story_action import StoryStopped
 from test_main_story_framework import FrameworkResources, ScreenController
 
@@ -53,6 +55,78 @@ class StrengtheningFrameworkTests(FrameworkResources, unittest.TestCase):
 
     def fixture(self, name="cn_list.png"):
         return cv2.imdecode(np.fromfile(ROOT / "tests/fixtures/strengthening" / name, np.uint8), 1)
+
+    def test_lists_and_download_dialog_are_not_terminal(self):
+        def check(ctx):
+            runner = StrengtheningRunner(ctx)
+            for name in ("cn_list.png", "jp_list.png", "cn_download_error.png", "jp_formation_start.png"):
+                self.assertFalse(runner.reco("强化-结算终端", self.fixture(name)), name)
+        self.probe(self.fixture(), check)
+
+    @unittest.skipUnless(os.environ.get("MAAFGO_RANK_SETTLEMENT_FRAMES"), "需本机强化关结算截图")
+    def test_recorded_terminal_return_and_incomplete_rewards(self):
+        """指向本机 natural-dual-1227。a3 没留下一步原图，借用 a2 的同类画面。"""
+        import auto_battle_action as combat
+        folder = Path(os.environ["MAAFGO_RANK_SETTLEMENT_FRAMES"])
+
+        def frame(name):
+            image = cv2.imdecode(np.fromfile(folder / name, np.uint8), 1)
+            return cv2.resize(image, (1280, 720), interpolation=cv2.INTER_LINEAR)
+
+        pre, loot, home, post, gate, panel, xp = map(frame, (
+            "a3-1/pre.png", "r2loot-1.png", "r3done-1.png", "a3-1/post.png",
+            "endgate-1.png", "n3-1.png", "r2xp-1.png",
+        ))
+
+        def check(ctx):
+            root = ctx.get_task_job().job_id
+            for label, sequence, won, limit, expected in (
+                ("终端", [loot, home, post], True, 3, 1),
+                ("列表", [loot, panel, panel], True, 1, 1),
+                ("无奖励证据", [home, post], True, 3, 0),
+                ("未胜利", [loot, home, post], False, 3, 0),
+                ("断线", [loot, home, self.fixture("cn_download_error.png")], True, 3, 0),
+                ("迦门", [loot, gate, gate], True, 3, 0),
+                ("单帧终端", [loot, home], True, 3, 0),
+                ("结算中", [loot, xp], True, 3, 0),
+            ):
+                bond_stops.begin(root)
+                try:
+                    runner = StrengtheningRunner(ctx)
+                    runner.frame = Mock(side_effect=[pre, *sequence])
+                    runner.clock = lambda: float(runner.frame.call_count)
+                    runner.limit, runner.timeout = limit, len(sequence)
+                    runner.pause, runner.action = Mock(), Mock()
+                    runner.enter = Mock(side_effect=AssertionError("unexpected enter"))
+                    runner.locate = Mock(side_effect=AssertionError("unexpected scan"))
+
+                    def fight():
+                        with patch.object(combat, "AutoBattleRuntime") as runtime, \
+                                patch.object(combat, "inspect_victory_settlement"):
+                            runtime.return_value.run.return_value = NS(
+                                ok=True, reason="victory" if won else "defeat", turns=3)
+                            result = combat.AutoBattleAction().run(
+                                runner.ctx, NS(custom_action_param="{}", node_name="原生自动战斗入口"))
+                            self.assertTrue(result.success)
+
+                    runner.fight = Mock(side_effect=fight)
+                    with patch("main_story_action.check_settlement_bond_stop"), \
+                            patch("strengthening_action.publish") as progress:
+                        if expected:
+                            runner.run()
+                        else:
+                            with self.assertRaises(StoryStopped, msg=label):
+                                runner.run()
+                    self.assertEqual((runner.completed, runner.battles), (expected, expected), label)
+                    self.assertEqual(progress.call_args.kwargs["completed"], expected, label)
+                    runner.fight.assert_called_once()
+                    actions = [c.args[0] for c in runner.action.call_args_list]
+                    if label != "结算中":
+                        self.assertEqual(actions, [] if label == "无奖励证据" else ["作战成功_结束战斗"], label)
+                finally:
+                    bond_stops.finish(root)
+
+        self.probe(pre, check)
 
     def test_jp_list_reads_discounted_and_regular_ap_without_defaulting_to_zero(self):
         image = self.fixture("jp_list.png")

@@ -369,6 +369,12 @@ def adapt_interface(data: dict, assets: Path) -> dict:
         if not data["global_option"]:
             data.pop("global_option")
     options = data["option"]
+    # 安卓没有 battle_editor 的 Box 数据。移除强化任务和主线原生分支的引用，
+    # 后面的可达性筛选会去掉该选项定义，不改变茶壶、风暴罐或战后羁绊保护。
+    cases = (case for option in options.values() for case in option.get("cases", []))
+    for owner in (*data["task"], *cases):
+        if "关前满绊处理" in owner.get("option", []):
+            owner["option"] = [key for key in owner["option"] if key != "关前满绊处理"]
     # 按后端分支识别，避免新增独立任务后遗漏 BBC 依赖，扫描未打包的桌面配置。
     for option in options.values():
         cases = option.get("cases", [])

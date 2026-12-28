@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """编队页御主礼装校验与选择；固定交互维护在御主礼装 Pipeline。"""
 
-from dataclasses import dataclass
 from functools import lru_cache
 import html
 import json
 from pathlib import Path
+import sys
 import time
 
 import cv2
@@ -16,6 +16,19 @@ try:
 except ModuleNotFoundError:
     from . import mfaalog
 
+
+if __package__ and __package__.endswith(".custom"):
+    from ..modules.formation import mystic
+else:
+    # 老版离线脚本可能只把 agent/custom 加入搜索路径。
+    _agent_dir = str(Path(__file__).resolve().parents[1])
+    if _agent_dir not in sys.path:
+        sys.path.append(_agent_dir)
+    from modules.formation import mystic
+
+
+IconMatch = mystic.IconMatch
+extract_mystic_code_id = mystic.extract_mystic_code_id
 
 DATA_PATH = Path(__file__).with_name("mystic_code_data.json")
 TEAM_ROI = (10, 640, 85, 80)
@@ -44,29 +57,6 @@ TEAM_COVERAGE_ICONS = {
 MAX_LIST_PAGES = 10
 
 
-def extract_mystic_code_id(share_data):
-    """兼容编辑器/Chaldea 与旧版顶层格式；0/null 表示未指定。"""
-    if not isinstance(share_data, dict):
-        raise ValueError("invalid_chaldea_team: 编队数据必须是对象")
-    team = share_data.get("team")
-    team_code = team.get("mysticCode") if isinstance(team, dict) else None
-    legacy_code = share_data.get("mysticCode")
-    value = None
-    for code, key in ((team_code, "mysticCodeId"), (legacy_code, "id")):
-        if code is None:
-            continue
-        if not isinstance(code, dict):
-            raise ValueError("invalid_mystic_code: 御主礼装数据必须是对象")
-        value = code.get(key)
-        if value is not None:
-            break
-    if value is None or type(value) is int and value == 0:
-        return None
-    if type(value) is not int or value <= 0:
-        raise ValueError(f"invalid_mystic_code: 无效御主礼装 ID {value!r}")
-    return value
-
-
 @lru_cache(maxsize=1)
 def _catalog():
     with DATA_PATH.open(encoding="utf-8") as stream:
@@ -80,15 +70,6 @@ def _read_icon(path):
     if image is None or image.ndim != 3 or image.shape[2] != 4:
         raise ValueError(f"resource_missing: 御主礼装图标需要透明 PNG: {path}")
     return image
-
-
-@dataclass(frozen=True)
-class IconMatch:
-    score: float
-    center: tuple
-    template: str
-    primary_score: float | None = None
-    area_resampled: bool = False
 
 
 def _icons(formation, item):
@@ -166,15 +147,8 @@ def match_icon(image, icons, scene, *, roi=None, scale=None):
         inner_mask = (cv2.erode(source_mask, np.ones((7, 7), dtype=np.uint8))
                       if scene == "team" else None)
         source_mask = cv2.erode(source_mask, np.ones((5, 5), dtype=np.uint8))
-        # 相邻比例取整后可能是同一尺寸，避免重复匹配。
-        sizes = {
-            (max(1, round(source.shape[1] * factor * sx)),
-             max(1, round(source.shape[0] * factor * sy))): False
-            for factor in scales
-        }
-        if scene == "team" and (extra := TEAM_EXTRA_AREA_SIZES.get(Path(path).name)):
-            # 截图导入时跟随画面缩放。与常规尺寸重合时保留原有匹配方式。
-            sizes.setdefault((max(1, round(extra[0] * sx)), max(1, round(extra[1] * sy))), True)
+        extra = TEAM_EXTRA_AREA_SIZES.get(Path(path).name) if scene == "team" else None
+        sizes = mystic.icon_sizes(source.shape[1], source.shape[0], sx, sy, scales, extra)
         candidates = [(size, source, source_mask, area_only) for size, area_only in sizes.items()]
         if scene == "list" and Path(path).name == "masterequip00211.png":
             # 男款决战服在列表中可能偏移半个像素。原图和已腐蚀的掩码对称内收
@@ -234,13 +208,7 @@ def match_icon(image, icons, scene, *, roi=None, scale=None):
                     fallback = IconMatch(float(inner_score),
                         (x + inner_point[0] + target_size[0] // 2, y + inner_point[1] + target_size[1] // 2),
                         path, float(values[inner_point[1], inner_point[0]]))
-    result = best if best is not None and best.score >= THRESHOLD else fallback or best
-    if best_area is not None and (result is None or best_area.score > result.score):
-        result = best_area
-    # 原有匹配优先。补充结果保留同一位置的原分，不能单帧放行。
-    if covered is not None and (result is None or result.score < THRESHOLD):
-        return covered
-    return result
+    return mystic.select_match(best, fallback, best_area, covered, threshold=THRESHOLD)
 
 
 def _match(formation, icons, scene, name):
@@ -254,17 +222,13 @@ def _match(formation, icons, scene, name):
 
 
 def _stable_match(formation, icons, scene, name, *, max_checks=3):
-    last = None
+    evidence = mystic.StableMatch(THRESHOLD)
     for _ in range(max_checks):
         if formation.context.tasker.stopping:
             return None
         current = _match(formation, icons, scene, name)
-        if current is not None and current.score >= THRESHOLD:
-            if last is not None and max(abs(current.center[i] - last.center[i]) for i in (0, 1)) <= 6:
-                return current
-            last = current
-        else:
-            last = None
+        if evidence.observe(current) is not None:
+            return current
         time.sleep(0.25)
     return None
 
@@ -296,8 +260,7 @@ def ensure_mystic_code(formation, mystic_code_id, *, allow_change, confirmed_fra
             match = match_icon(confirmed_frame, icons, "team")
             if formation.context.tasker.stopping:
                 return False
-            if (match is not None and match.primary_score is None
-                    and match.score >= CONFIRMED_FRAME_THRESHOLD):
+            if mystic.confirmed_frame_match(match, CONFIRMED_FRAME_THRESHOLD):
                 mfaalog.diagnostic(f"[御主礼装] 复用编队确认帧：{name} 最高分={match.score:.4f}")
                 mfaalog.info(f"[御主礼装] 编队已匹配：{name}")
                 return True

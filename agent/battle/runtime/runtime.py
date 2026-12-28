@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import math
+import os
 import time
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -19,9 +20,15 @@ from functools import cache
 import numpy as np
 
 from ..core.decider import Decider, RuleDecider
+if __package__ and __package__.endswith(".battle.runtime"):
+    from ...modules.battle import BattleResult, features_for, np as np_rules
+else:
+    from modules.battle import BattleResult, features_for, np as np_rules
 from ..core.special_skills import SPECIAL_SKILL_GROUPS, TD, SpecialSkillChoiceError, SpecialSkillChoices
 from . import BATTLE_ENTRY_TIMEOUT_S
 from .formation_session import restriction_settings
+from .command_deck import CommandDeck
+from .identity import BattleIdentities, IdentityConflict, support_badges
 from .special_skills import DEFAULT_NP_MENU_ROOTS, NP_IDENTITY_GUARD, SpecialSkillDispatcher
 from ..core.enums import CardColor, PrimitiveKind, Scene
 from ..core.models import (ActorBinding, BattlePlan, BattleState, CardPick, CommandCard, Confidence, InitialFormation,
@@ -100,6 +107,8 @@ def _face_card_diagnostic(card: CommandCard) -> str:
         candidate = (f"候选分{match.score:.3f},分差{match.margin:.3f}"
                      if match.score is not None and match.margin is not None else "无候选模板")
         owner = f"归属未确认,{candidate},原因={match.reason},卡色来源={card.confidence.source}"
+    elif card.owner_reason == "duplicate_owner_badge_unconfirmed" and card.owner_slot is None:
+        owner = f"同名归属未确认,卡面{card.owner_confidence.value:.3f},分差{card.owner_margin:.3f}"
     elif card.owner_slot is None and card.confidence.source == "ocr" and not card.owner_confidence.source:
         owner = "归属未确认,无匹配记录,卡色来源=ocr"
     else:
@@ -122,25 +131,10 @@ def _confirmed_face_during_np_glare(card: CommandCard, profile: StrategyProfile)
     # 合成识别已校验卡面得分和候选分差。归属明确时沿用正常出卡门槛，
     # OCR 兜底或归属未确认的面卡仍需通过更严格的检查。
     threshold = profile.min_card_confidence
-    if not (card.confidence.source == "composed_card" and card.owner_reason == "identified"
+    if not (card.confidence.source in ("composed_card", "card_fusion") and card.owner_reason == "identified"
             and is_slot(card.owner_slot, 1, 3) and card.owner_servant_id):
         threshold = max(MIN_CARD_CONFIDENCE, threshold)
     return card.confidence.passes(threshold)
-
-
-@dataclass(frozen=True)
-class BattleResult:
-    ok: bool
-    reason: str = ""
-    turns: int = 0
-
-    @staticmethod
-    def success(turns: int) -> "BattleResult":
-        return BattleResult(True, "victory", turns)
-
-    @staticmethod
-    def fail(reason: str, turns: int = 0) -> "BattleResult":
-        return BattleResult(False, reason, turns)
 
 
 @dataclass
@@ -168,6 +162,9 @@ class _ExtraTurns:
 
 
 class AutoBattleRuntime:
+    # Enabled only by a generated, validated farm job. A fixed one-turn-per-wave
+    # plan must not silently become an ordinary auto battle or a face-card turn.
+    farm_strict = False
     # 普通结算在出现「下一步」前还由出卡等待循环取图。观察器只复用这段已有的帧。
     bond_result_observer = None
     # 没有编队证据时保留通用选卡；每次更新都替换元组，不共享可变阵容。
@@ -221,6 +218,8 @@ class AutoBattleRuntime:
         self._initial_servant_ids = self.roster_servant_ids
         self._member_order = list(range(6))
         self._retired_instances = set()
+        self._identities = BattleIdentities(self._initial_servant_ids)
+        self._command_deck = CommandDeck()
         # 续战只沿用开局前排，不作为本场完整编队核验的依据。
         self._verified_frontline = self._formation_issue(3) is None
         self._continuous_frontline = self._continuous_ally_snapshot_matches(formation_battle)
@@ -230,7 +229,7 @@ class AutoBattleRuntime:
         self._startup_frontline_failure = ""
         self._turn_index = 0
         # 默认战斗也要补查未标为隐藏的客将。固定方案保留原有的隐藏成员处理。
-        auto = type(decider) is RuleDecider and not self._has_active_plan()
+        auto = features_for(decider).automatic_observation and not self._has_active_plan()
         if initial_formation is None and auto:
             self._unidentified_frontline = frozenset(
                 slot for slot in FRONTLINE_SLOTS if not self.roster_servant_ids[slot - 1]
@@ -247,6 +246,8 @@ class AutoBattleRuntime:
         self._selection_in_flight = False
 
     def _active_turn(self) -> TurnPlan | None:
+        if getattr(self, "_tactical", None) and self._tactical.override:
+            return TurnPlan()
         if self._extra and self._extra.current is not None:
             return self._extra.current
         plan = getattr(self.decider, "plan", None)
@@ -266,19 +267,47 @@ class AutoBattleRuntime:
         turn = self._extra.current
         return not turn.np_order and not any(card.kind is PrimitiveKind.SELECT_NP for card in turn.card_sequence)
 
-    def _planned_np_slots(self) -> set[int]:
+    def _fixed_np_positions(self, state: BattleState | None = None) -> dict[int, int]:
+        """出卡位置（0 起）到必需宝具槽位（1 起）。动态选牌和任意从者不固定槽位。"""
         # 开局预览还未施放充能技能。阶段策略会在观察后才确定计划行。
-        if not isinstance(self.decider, RuleDecider) or getattr(self, "_opening_hand_pending", False):
-            return set()
+        if not features_for(self.decider).turn_plan or getattr(self, "_opening_hand_pending", False):
+            return {}
+        tactical = getattr(self, "_tactical", None)
+        if tactical and (tactical.directive.get("cards") or tactical.directive.get("mode") == "grand"):
+            return {}
         turn = self._active_turn()
         if turn is None:
-            return set()
-        if turn.card_sequence:
-            return {card.servant_slot for card in turn.card_sequence[:3]
-                    if card.kind is PrimitiveKind.SELECT_NP and not card.any_servant}
-        return set(turn.np_order)
+            return {}
+        return np_rules.fixed_positions(turn, state, self.roster_servant_ids,
+                                        canonical=canonical_servant_id, observed=self._np_observed)
+
+    def _np_observed(self, card) -> bool:
+        return np_rules.owner_observed(card, self.roster_servant_ids,
+                                       canonical=canonical_servant_id, minimum=MIN_NP_CONFIDENCE)
+
+    def _fixed_np_failure(self, state, required):
+        """用补拍结果区分身份冲突和宝具未确认，不根据卡面自动变更成员。"""
+        expected, missing, conflict = np_rules.inspect_required(
+            state, required, self.roster_servant_ids, canonical=canonical_servant_id, observed=self._np_observed)
+        if conflict:
+            return "planned_np_identity_mismatch"
+        if not missing:
+            return None
+        image = getattr(self, "_observation_image", None)
+        candidates = self.candidate_servant_ids or self.roster_servant_ids
+        if image is not None and any(candidates):
+            for card in perception.recheck_np_owners(self.ctx, image, self.roster_servant_ids, candidates, missing):
+                slot = card.servant_slot
+                seen = canonical_servant_id(card.owner_servant_id)
+                mfaalog.diagnostic(f"[英灵选卡] 同帧复核宝具{slot} 预期={expected[slot]} "
+                                   f"识别={seen} 可用={card.available} 分数={card.confidence.value:.3f}")
+                if expected[slot] and seen and expected[slot] != seen and card.owner_confidence.passes(MIN_NP_CONFIDENCE):
+                    return "planned_np_identity_mismatch"
+        return "planned_np_unconfirmed"
 
     def _decide(self, state):
+        if getattr(self, "_tactical", None):
+            return self._tactical.decide(state)
         if self._extra and self._extra.current is not None:
             return self.decider.decide_turn(state, self._turn_index, self._extra.current)
         return self.decider.decide(state, turn_index=self._turn_index)
@@ -301,27 +330,104 @@ class AutoBattleRuntime:
                 and self.roster_servant_ids[:3] == self._semantic_roster()[:3])
 
     def _duplicate_support_slot(self) -> int | None:
-        """只把本场已核验的一借一自有映射到当前前排，不从方案猜助战位置。"""
-        initial = getattr(self, "initial_formation", None)
-        front = self.roster_servant_ids[:3]
-        if initial is None or not all(front) or len(set(front)) != 2:
+        """同名角色需要已核验的编队或本场明确的助战角标。"""
+        front = tuple(map(canonical_servant_id, self.roster_servant_ids[:3]))
+        if not all(front) or len(set(front)) != 2:
             return None
-        # 连续出击没有新的编队确认页，只在固定回合沿用本场已确认的助战和未变的前排。
-        if (not (self._verified_frontline or self._tracks_planned_frontline())
-                or front != self._semantic_roster()[:3]):
+        identities, members, roles = self._identity_context()
+        position = identities.support_slot(members, roles)
+        if position is None or front.count(front[position - 1]) != 2:
             return None
-        # 换入的候补可能只有方案身份，没有现场核验记录。
-        supports = []
-        for pos, sid in enumerate(front, 1):
-            if front.count(sid) != 2:
-                continue
-            member = initial.slots[self._member_order[pos - 1]]
-            if (member.status != "identified" or type(member.is_support) is not bool
-                    or canonical_servant_id(member.servant_id) != sid):
+        if not identities.visual_support(members[position - 1]):
+            if (front != tuple(map(canonical_servant_id, self._semantic_roster()[:3]))
+                    or any(m.initial not in roles for m in members[:3] if m.servant == front[position - 1])):
                 return None
-            if member.is_support:
-                supports.append(pos)
-        return supports[0] if len(supports) == 1 else None
+        return position
+
+    def _identity_context(self):
+        self._ensure_member_tracking()
+        if not hasattr(self, "_identities"):
+            self._identities = BattleIdentities(self._initial_servant_ids)
+        identities = self._identities
+        members = identities.members(self.roster_servant_ids, self._member_order, self._retired_instances)
+        initial = getattr(self, "initial_formation", None)
+        roles = {}
+        if initial and (self._verified_frontline or self._tracks_planned_frontline()):
+            for i, member in enumerate(initial.slots):
+                if (member.status == "identified" and type(member.is_support) is bool
+                        and identities.initial[i] and identities.initial[i].servant == canonical_servant_id(member.servant_id)):
+                    roles[i] = member.is_support
+        return identities, members, roles
+
+    def identity_snapshot(self, state):
+        identities, members, roles = self._identity_context()
+        empty = ()
+        if self._verified_frontline and getattr(self, "initial_formation", None):
+            empty = tuple(i for i, member in enumerate(self.initial_formation.slots) if member.status == "empty")
+        return identities.snapshot(members, roles, self._member_order, self._retired_instances, state, empty=empty)
+
+    def _verified_support_replacement(self, front, back):
+        # A change from own to support has positive visual proof. The reverse
+        # direction would require treating a missing badge as proof of ownership.
+        if not self._verified_frontline:
+            return False
+        _, _, roles = self._identity_context()
+        outgoing, incoming = self._member_order[front], self._member_order[back]
+        return (roles.get(outgoing) is False and roles.get(incoming) is True
+                and sum(roles.values()) == 1)
+
+    def _first_reserve(self):
+        return next((i for i in range(3, 6)
+                     if self._member_order[i] not in self._retired_instances
+                     and self._initial_servant_ids[self._member_order[i]] is not None), None)
+
+    def _track_identities(self, state):
+        if state.scene not in (Scene.MAIN_BATTLE, Scene.COMMAND_SELECTION):
+            return state
+        identities, members, roles = self._identity_context()
+        region = card_region(self.ctx)
+        badges = support_badges(self._observation_image, region, state.scene)
+        # A natural departure may have completed before the turn's first
+        # observation. The marker must still verify a fresh portrait and badge.
+        if (state.scene is Scene.MAIN_BATTLE and len(badges) == 1 and self._verified_frontline
+                and not getattr(self, "_tactical", None) and not getattr(self, "_opening_hand_pending", False)):
+            turn = self._active_turn()
+            first = turn.skill_sequence[0] if turn and turn.skill_sequence else None
+            if isinstance(first, RetireAction) and first.servant_slot == badges[0]:
+                front, back = badges[0] - 1, self._first_reserve()
+                if (back is not None and self._verified_support_replacement(front, back)
+                        and members[front] and members[back] and members[front].servant == members[back].servant):
+                    identities.badges = badges
+                    identities.pending = badges[0]
+                    return state
+        planned = getattr(self.decider, "plan", None) is not None
+        initial = getattr(self, "initial_formation", None)
+        allow_guests = not planned and region == "CN" and (
+            initial is None or (self._formation_issue(6) is None and roles == {0: True, 1: True, 2: True}
+                                and all(s.status == "empty" for s in initial.slots[3:])))
+        if allow_guests and initial is None and not identities.guest_front and not all(members[:3]):
+            # 从游戏内战斗接续时没有编队截图。须同帧三枚助战角标与三个前排血条，
+            # 只用于允许通用战斗，不能推断任何未知从者的 ID。
+            allow_guests = (state.scene is Scene.MAIN_BATTLE and badges == (1, 2, 3)
+                            and callable(getattr(self.ctx, "run_recognition", None))
+                            and perception.occupied_frontline_slots(self.ctx, self._observation_image) == badges)
+        if (not planned and region == "CN" and initial and not self.initial_formation_reused
+                and initial.source == "formation_confirmation" and initial.calibration_id not in ("", "unverified")
+                and all(s.status == "empty" and s.reason == "restricted_slot_locked" for s in initial.slots[3:])
+                and all(s.is_support is True for s in initial.slots[:3])
+                and sum(s.status == "identified" for s in initial.slots[:3]) == 2):
+            # 编队截图缺一个灵衣头像时，等战斗内补查，不使用未达标的候选 ID。
+            allow_guests = all(
+                (s.status == "unknown" and s.reason == "identity_score_or_margin_insufficient")
+                or (s.status == "identified" and m and m.servant == canonical_servant_id(s.servant_id))
+                for s, m in zip(initial.slots[:3], members[:3]))
+        conflict = identities.observe(members, roles, badges, state, getattr(self, "_settled_count", 0) + 1,
+                                      planned=planned or self._verified_frontline,
+                                      allow_guest_front=allow_guests)
+        if conflict:
+            state = replace(state, unknown_fields=(*state.unknown_fields, f"identity:{conflict}"))
+            raise IdentityConflict(conflict, state)
+        return state
 
     def _count_wait(self, key: str) -> None:
         if self._wait_counts is not None:
@@ -330,7 +436,28 @@ class AutoBattleRuntime:
     def run(self) -> BattleResult:
         counts = self._wait_counts = Counter()
         try:
-            return self._run_battle()
+            result = self._run_battle()
+            if self.farm_strict and result.ok and (
+                    result.reason != "victory" or result.turns != len(self.decider.plan.turns)):
+                result = BattleResult.fail(f"farm_unconfirmed_clear:{result.reason}", result.turns)
+            from .progress import publish
+            if isinstance(result, BattleResult):
+                publish(battleResult=result.reason, settledTurns=result.turns)
+            return result
+        except IdentityConflict as exc:
+            from .progress import observe, publish
+            turns = getattr(self, "_settled_count", 0)
+            observe(self, exc.state, turns, allow_pause=False)
+            publish(battleResult=str(exc), settledTurns=turns)
+            mfaalog.error(f"[AutoBattle] 从者身份冲突，保留画面停止：{exc}")
+            return BattleResult.fail(str(exc), turns)
+        except ValueError as exc:
+            if not getattr(self, "_tactical", None):
+                raise
+            from .progress import publish
+            publish(battleResult=f"tactics:{exc}")
+            mfaalog.error(f"[maaTactics] {exc}")
+            return BattleResult.fail(f"tactics:{exc}", self._settled_count)
         finally:
             self._wait_counts = None
             mfaalog.diagnostic(
@@ -341,6 +468,11 @@ class AutoBattleRuntime:
             )
 
     def _run_battle(self) -> BattleResult:
+        from .progress import begin_battle
+        begin_battle()
+        self._ensure_member_tracking()
+        self._identities = BattleIdentities(self._initial_servant_ids)
+        self._command_deck = CommandDeck()
         scope = getattr(self, "_special_skill_servant_ids", None)
         mfaalog.info(
             f"[AutoBattle] 特殊技能检测范围={'完整兜底' if scope is None else ','.join(sorted(scope))} "
@@ -374,6 +506,16 @@ class AutoBattleRuntime:
         opening_used = self._opening_hand_pending
         opening_preview_started = False
         opening_plan = getattr(self.decider, "plan", None)
+        farm_prepared = -1
+        if self.farm_strict and (not isinstance(opening_plan, BattlePlan) or self._opening_hand_pending
+                                 or opening_plan.tactics or not opening_plan.turns
+                                 or any(t.extra_turns or not t.np_order for t in opening_plan.turns)):
+            return BattleResult.fail("farm_invalid_plan", 0)
+        self._settled_count = 0
+        self._tactical = None
+        if isinstance(opening_plan, BattlePlan) and opening_plan.tactics:
+            from .tactical import TacticalRun
+            self._tactical = TacticalRun(self, opening_plan.tactics)
         if self._opening_hand_pending and (
             not opening.required_colors or not 0 <= opening.max_wait_turns <= 5
             or not (opening.servant_id or opening.servant_slot)
@@ -385,6 +527,12 @@ class AutoBattleRuntime:
             state = self._observe(settle_main=True)
             if self.ctx.tasker.stopping:
                 return BattleResult.fail("stopped", turns)
+            from .progress import observe
+            paused = observe(self, state, turns)
+            if self.ctx.tasker.stopping:
+                return BattleResult.fail("stopped", turns)
+            if paused:
+                continue
             if self._startup_frontline_failure:
                 return BattleResult.fail(self._startup_frontline_failure, turns)
             # 重开后只接受新识别的选卡页，不能落入主界面分支重复执行本回合技能。
@@ -414,6 +562,11 @@ class AutoBattleRuntime:
                 return BattleResult.fail("unexpected_dialog", turns)
 
             if scene is Scene.MAIN_BATTLE:
+                if self.farm_strict:
+                    expected = (turns + 1, len(opening_plan.turns))
+                    if farm_prepared == turns or not self._has_active_plan() or self._confirm_wave(scene) != expected:
+                        mfaalog.error(f"[自动配队] 无法核对第 {expected[0]}/{expected[1]} 波，停止本场。")
+                        return BattleResult.fail("farm_wave_mismatch", turns)
                 if opening_used and plan_turn == 0 and not self._opening_roster_unchanged():
                     return BattleResult.fail("opening_hand_roster_changed_or_unknown", turns)
                 if self._opening_hand_pending and plan_turn == 0:
@@ -434,9 +587,10 @@ class AutoBattleRuntime:
                         continue
 
             if (scene in (Scene.MAIN_BATTLE, Scene.COMMAND_SELECTION)
-                    and not self._opening_hand_pending and isinstance(self.decider, RuleDecider)):
+                    and not self._opening_hand_pending and features_for(self.decider).turn_plan):
                 # 开局等牌期间不锁定轮次。确认主回合/额外回合后，选卡页沿用同一决定。
-                resolved = self._resolve_wave(plan_turn, scene)
+                resolved = (self._tactical.resolve(plan_turn, scene) if self._tactical
+                            else self._resolve_wave(plan_turn, scene))
                 if resolved is None:
                     return BattleResult.fail("stopped", turns)
                 if resolved != plan_turn:
@@ -447,7 +601,13 @@ class AutoBattleRuntime:
 
             if scene is Scene.MAIN_BATTLE:
                 mfaalog.info("[AutoBattle] MAIN_BATTLE -> deciding skills...")
+                if self._tactical:
+                    state = self._tactical.prepare(state)
                 requested = self._decide(state)
+                if self._identities.pending:
+                    first = requested.skill_sequence[0] if requested.skill_sequence else None
+                    if not isinstance(first, RetireAction) or first.servant_slot != self._identities.pending:
+                        return BattleResult.fail("identity:unconfirmed_replacement", turns)
                 action, skipped_skills = skip_unusable_servant_skills(requested, state, self.profile)
                 if skipped_skills and self._tracks_planned_frontline():
                     recovered = self._recover_planned_casters(state, requested, action)
@@ -462,9 +622,11 @@ class AutoBattleRuntime:
                                                          action.target_enemy)
                 for reason in skipped_skills:
                     mfaalog.info(f"[AutoBattle] servant skill skipped: {reason}")
+                if self.farm_strict and skipped_skills:
+                    return BattleResult.fail("farm_skill_skipped", turns)
                 verdict = validate_main_action(action, state, self.profile)
                 if not verdict.ok:
-                    if verdict.fatal:
+                    if verdict.fatal or self.farm_strict:
                         mfaalog.info(f"[AutoBattle] Main action rejected: {verdict.reason}")
                         return BattleResult.fail(
                             f"invalid_main_action:{verdict.reason}", turns
@@ -500,16 +662,21 @@ class AutoBattleRuntime:
                         )
                         self._mark_action("select_enemy")
                         if not self.executor.select_enemy(enemy.slot, double_row=enemy.double_row):
+                            if self.farm_strict:
+                                return BattleResult.fail("farm_target_missing", turns)
                             mfaalog.warning(
                                 f"[自动战斗] 点击{_enemy_name(action.target_enemy)}未成功，沿用游戏当前目标继续执行。"
                             )
                         elif not self._wait_until_enemy_targeted(action.target_enemy):
+                            if self.farm_strict:
+                                return BattleResult.fail("farm_target_unconfirmed", turns)
                             mfaalog.warning(
                                 f"[自动战斗] 未能确认{_enemy_name(action.target_enemy)}已选中，沿用游戏当前目标继续执行。"
                             )
 
                 if not self._execute_skills(action):
                     return BattleResult.fail("skill_execution_failed", turns)
+                farm_prepared = turns
 
                 mfaalog.info("[AutoBattle] MAIN_BATTLE -> opening command cards (click attack)")
                 opened = False
@@ -546,6 +713,8 @@ class AutoBattleRuntime:
                 return BattleResult.fail("unexpected_order_change_scene", turns)
 
             if scene is Scene.COMMAND_SELECTION:
+                if self.farm_strict and farm_prepared != turns:
+                    return BattleResult.fail("farm_skipped_main_phase", turns)
                 waiting_action = None
                 if self._opening_hand_pending and plan_turn == 0:
                     if not opening_preview_started:
@@ -590,7 +759,26 @@ class AutoBattleRuntime:
                                        if card.available and card.servant_slot not in glare_slots
                                        and card.confidence.passes(MIN_NP_CONFIDENCE)),
                     )
+                required_positions = (self._fixed_np_positions(selection_state)
+                                      if not waiting_action and not self.farm_strict else {})
+                if required_positions:
+                    failure = self._fixed_np_failure(selection_state, required_positions.values())
+                    if failure:
+                        mfaalog.error(f"[自动战斗] 未能核实固定宝具顺序 {list(required_positions.values())}，"
+                                      "保留选卡现场。请检查封印、充能、换人以及上回合退场后的 retire 声明。")
+                        return BattleResult.fail(failure, turns)
                 action = waiting_action or self._decide(selection_state)
+                if self.farm_strict:
+                    required = self._active_turn().np_order
+                    ready = {c.servant_slot for c in selection_state.np_cards
+                             if c.available and c.confidence.passes(MIN_NP_CONFIDENCE)}
+                    prefix = tuple(CardPick(PrimitiveKind.SELECT_NP, slot) for slot in required)
+                    if not ready.issuperset(required) or action.picks[:len(prefix)] != prefix:
+                        return BattleResult.fail("farm_np_unconfirmed", turns)
+                if (not action.picks and not waiting_action
+                        and getattr(self._active_turn(), "card_sequence", ()) and not glare_slots):
+                    mfaalog.error("[自动战斗] 指定成员的普通卡无法确认，保留选卡现场。")
+                    return BattleResult.fail("planned_card_owner_unconfirmed", turns)
                 if glare_slots:
                     slots = "、".join(map(str, glare_slots))
                     if len(action.picks) != 3 or len(set(action.picks)) != 3:
@@ -602,7 +790,7 @@ class AutoBattleRuntime:
                 mfaalog.info(f"[AutoBattle] Decided Action: {action}")
                 
                 verdict = validate_card_action(action, state, self.profile)
-                if not verdict.ok and verdict.fatal:
+                if not verdict.ok and (verdict.fatal or self.farm_strict):
                     mfaalog.info(f"[AutoBattle] Card action rejected: {verdict.reason}")
                     return BattleResult.fail(
                         f"invalid_card_action:{verdict.reason}", turns
@@ -625,7 +813,12 @@ class AutoBattleRuntime:
                         f"原因：{verdict.reason}"
                     )
 
-                if (glare_slots or reselecting) and self.ctx.tasker.stopping:
+                if required_positions and (len(action.picks) != 3 or len(set(action.picks)) != 3 or any(
+                        action.picks[index] != CardPick(PrimitiveKind.SELECT_NP, slot)
+                        for index, slot in required_positions.items())):
+                    mfaalog.error("[自动战斗] 实际选牌与方案指定的宝具位置不符，保留选卡现场。")
+                    return BattleResult.fail("planned_np_order_mismatch", turns)
+                if (glare_slots or reselecting or required_positions) and self.ctx.tasker.stopping:
                     return BattleResult.fail("stopped", turns)
                 mfaalog.info("[AutoBattle] Executing picks...")
                 self._selection_in_flight = True
@@ -648,20 +841,31 @@ class AutoBattleRuntime:
                 if self._post_attack_returned_to_map:
                     # 剧情后或主线超时补查发现地图/列表，交回调度复核，不直接判胜。
                     return BattleResult(True, "story_returned_to_map", turns + 1)
+                self._command_deck.settle(
+                    self._selection_cards, self.roster_servant_ids[:3], self._member_order, turns,
+                )
                 turns += 1
+                self._settled_count = turns
                 reselecting = False
                 self._selection_in_flight = False
                 # 恰好在上限完成最后一次补刀时，优先采纳等待期间已经确认的胜负。
                 if turns == self.profile.max_turns:
                     terminal = getattr(self, "_post_attack_terminal", None)
                     if terminal in (Scene.VICTORY, Scene.DEFEAT):
+                        # No next _observe() at the turn limit. Publish only the
+                        # detected terminal scene, never the previous hand's HUD.
+                        from .progress import publish
+                        publish(state={"scene": terminal.value}, settledTurns=turns,
+                                hud=None, icons=None, identity=None, samplingErrors=[], samplingMs=None)
                         return BattleResult(True, "victory" if terminal is Scene.VICTORY else "defeat", turns)
                 mfaalog.info(f"[AutoBattle] Turn {turns} settled, advancing to turn {turns+1}")
                 if waiting_action is not None:
                     opening_waits += 1
                 else:
                     opening_used = False
-                    if self._extra:
+                    if self._tactical:
+                        plan_turn = self._tactical.settled()
+                    elif self._extra:
                         self._extra.pending = True
                     else:
                         plan_turn = self._plan_turn_after_settlement(plan_turn)
@@ -745,6 +949,8 @@ class AutoBattleRuntime:
 
         # 任一区域读到合法场次即可继续，只有整帧无法识别才重拍一次。
         previous = self._extra.wave if self._extra else None
+        if getattr(self, "_tactical", None) and self._tactical.cursor.wave:
+            previous = (self._tactical.cursor.wave, self._tactical.cursor.total)
         image = self._observation_image
         for attempt in range(2):
             if self.ctx.tasker.stopping:
@@ -913,13 +1119,16 @@ class AutoBattleRuntime:
                                    servant_recognizer=self.servant_recognizer)
         if not verify_frontline and (support_slot := self._duplicate_support_slot()) is not None:
             perception_args["support_slot"] = support_slot
+        if getattr(getattr(self, "_identities", None), "guest_front", ()):
+            # 普通卡融合假设最多一个助战。三客将沿用内置的多头像识别和宝具核验。
+            perception_args["composed_recognizer"] = perception.ComposedCardRecognizer.for_context(self.ctx)
         # 普通观察无需读敌人。点名目标时，初次识别用当前帧，复核用新截图。
         perception_args["enemy_slots"] = () if enemy_slots is None else enemy_slots
         read_skill_cooldowns = self._should_read_skill_cooldowns()
         # 普通自动战斗在前排补查和开局重拍结束后再按需读 CD。开局等牌和其他策略
         # 可能依赖完整状态，不能按普通回合的施法规则裁剪。
         auto_policy = (self.decider.skill_policy
-                       if read_skill_cooldowns and type(self.decider) is RuleDecider
+                       if read_skill_cooldowns and features_for(self.decider).automatic_observation
                        and not getattr(self, "_opening_hand_pending", False)
                        and not self._reads_cooldowns_after_observation else None)
         read_immediately = read_skill_cooldowns and auto_policy is None
@@ -934,7 +1143,8 @@ class AutoBattleRuntime:
         elif scene is Scene.MAIN_BATTLE:
             deadline = (confirmed_at if confirmed_at is not None else time.monotonic()) + _MAIN_BATTLE_SETTLE_S
             # 无需读 CD 的固定回合可在确认前排后提前采用该帧。
-            if (captured_at < deadline and not read_skill_cooldowns and not self._reads_cooldowns_after_observation
+            if (captured_at < deadline and not os.environ.get("MAAFGO_PROGRESS_DIR")
+                    and not read_skill_cooldowns and not self._reads_cooldowns_after_observation
                     and not self._use_positional_skills and all(frontline) and not is_android()
                     and (not self._startup_frontline_pending or self.initial_formation is not None)
                     and perception.occupied_frontline_slots(self.ctx, img) == (1, 2, 3)):
@@ -959,11 +1169,12 @@ class AutoBattleRuntime:
                                                          use_default_wait=confirmed_at is None, reference=reference)
         if result is None:
             result = perception.build(self.ctx, img, **perception_args)
-        planned = self._planned_np_slots() if scene is Scene.COMMAND_SELECTION else set()
+        planned = set(self._fixed_np_positions().values()) if scene is Scene.COMMAND_SELECTION else set()
         np_deadline = (confirmed_at if confirmed_at is not None else captured_at) + _PLANNED_NP_TIMEOUT_S
         for frame_index in range(1, _NP_GLARE_MAX_FRAMES + 1):
             if planned:
                 img, result = self._wait_planned_np(img, result, perception_args, planned, np_deadline)
+            img, result = self._confirm_fusion(img, result, perception_args)
             uncertain = _np_glare_slots(result)
             if result.scene is not Scene.COMMAND_SELECTION or not uncertain or frame_index == _NP_GLARE_MAX_FRAMES:
                 break
@@ -980,11 +1191,12 @@ class AutoBattleRuntime:
             result = perception.build(self.ctx, img, **perception_args)
         unresolved = _np_glare_slots(result)
         if (result.scene is Scene.COMMAND_SELECTION and unresolved and not self._extra_without_np()
-                and not (isinstance(self.decider, RuleDecider) and self.decider.plan is None)):
+                and not (features_for(self.decider).turn_plan and self.decider.plan is None)):
             mfaalog.error(f"[NPGlare] {_NP_GLARE_MAX_FRAMES}帧仍无法确认宝具槽 {unresolved}，保留选卡现场停止")
             raise RuntimeError("np_glare_unresolved")
         # 阶段策略可能在确定本帧计划行后才决定补读 CD，必须使用同一张感知截图。
         self._observation_image = img
+        self._observation_time = time.time()
         if result.scene is Scene.MAIN_BATTLE and use_planned_frontline:
             if self._startup_frontline_pending:
                 if self._continuous_frontline:
@@ -1018,6 +1230,8 @@ class AutoBattleRuntime:
             result = self._patch_skills_available(result)
             mfaalog.diagnostic("[AutoBattle] _observe() -> plan active, present servants' skills patched to available")
 
+        if not verify_frontline:
+            result = self._track_identities(result)
         self._skill_frontline_observation = (
             (result, self._observation_image) if result.scene is Scene.MAIN_BATTLE else (None, None)
         )
@@ -1025,11 +1239,12 @@ class AutoBattleRuntime:
         return result
 
     def _wait_planned_np(self, image, state, perception_args, planned, deadline):
-        """两次面卡识别一致也可能早于宝具展开。只等待缺席的指定槽位，不推断宝具可用。"""
+        """两次面卡识别一致也可能早于宝具展开。对未确认的指定宝具限时补拍。"""
         retries = 0
         while state.scene in (Scene.COMMAND_SELECTION, Scene.UNKNOWN) and not _np_glare_slots(state):
-            # 已识别的封印也是明确结果，直接交给原有补牌规则。
-            missing = planned.difference(card.servant_slot for card in state.np_cards)
+            # 封印是明确的不可用证据，无须继续等待；低分和缺身份仍须补查。
+            missing = planned.difference(card.servant_slot for card in state.np_cards
+                                         if not card.available or self._np_observed(card))
             if not missing:
                 if retries:
                     mfaalog.diagnostic(f"[英灵选卡] 补查{retries}次后已看到方案宝具槽 {sorted(planned)}")
@@ -1048,6 +1263,70 @@ class AutoBattleRuntime:
             # 不跨帧拼接宝具、封印或面卡归属，避免沿用已过期的可用状态。
             state = perception.build(self.ctx, image, **perception_args)
         return image, state
+
+    def _confirm_fusion(self, image, state, perception_args):
+        """Re-read an ambiguous or contradictory hand before any card selection."""
+        hints = {}
+        previous_hand = None
+        for attempt in range(3):
+            issue = next((field for field in getattr(state, "unknown_fields", ())
+                          if field.startswith("card_fusion:")), None)
+            # The native composer has no access to the optional fusion pack.
+            # Resolve a previously unknown same-name pair on this exact frame.
+            front = perception_args.get("frontline_servant_ids", ())
+            if (state.scene is Scene.COMMAND_SELECTION and len(front) == 3 and all(front)
+                    and len(set(front)) == 2 and "support_slot" not in perception_args
+                    and (issue == "card_fusion:support_slot_unknown"
+                         or (not issue and any(c.owner_slot is None for c in state.cards)))):
+                badges = support_badges(image, card_region(self.ctx), state.scene)
+                if len(badges) == 1 and front.count(front[badges[0] - 1]) == 2:
+                    state = perception.build(self.ctx, image, **perception_args, support_slot=badges[0])
+                    issue = next((field for field in state.unknown_fields if field.startswith("card_fusion:")), None)
+            if state.scene is not Scene.COMMAND_SELECTION:
+                return image, state
+            # 内置合成识别的同名歧义不带 card_fusion: 前缀，也需要重拍。
+            # 跨帧只保留待核对的假设；可点性、暴击率、宝具和归属都来自最新整帧。
+            if len(front) == 3 and all(front) and len(set(front)) == 2 and not issue:
+                pending = [c.ui_slot for c in state.cards if c.can_attack and c.owner_slot is None
+                           and c.owner_reason == "duplicate_owner_badge_unconfirmed"]
+                signature = tuple((c.ui_slot, c.owner_servant_id, c.color) for c in state.cards)
+                if previous_hand != signature:
+                    hints = {}
+                contradiction = any(
+                    c.ui_slot in hints and c.owner_slot is not None and c.owner_slot != hints[c.ui_slot]
+                    for c in state.cards
+                )
+                if contradiction:
+                    self._command_deck.reset()
+                    mfaalog.diagnostic("[同名指令卡] 画面与牌组约束不一致，丢弃发牌记录并复查")
+                if (pending or contradiction) and attempt < 2 and not _np_glare_slots(state):
+                    hints = self._command_deck.hints(
+                        state.cards, front, self._member_order, getattr(self, "_settled_count", 0),
+                    )
+                    previous_hand = signature
+                    mfaalog.diagnostic(
+                        f"[同名指令卡] 待确认={pending} 牌组唯一候选={hints} 重拍={attempt+1}/2"
+                    )
+                    issue = "native_duplicate_review"
+            if not issue:
+                return image, state
+            if attempt == 2:
+                if issue in ("card_fusion:np_slot_conflict", "card_fusion:multiple_np_badges",
+                             "card_fusion:badge_disagrees_with_slot", "card_fusion:incompatible_badges"):
+                    self._identities.conflict = issue
+                    return image, state
+                mfaalog.error(f"[CardFusion] {issue}，重拍后仍无法确认归属，保留选卡现场停止")
+                raise RuntimeError(issue)
+            if self.ctx.tasker.stopping:
+                raise RuntimeError("card_fusion_stopped")
+            # Reuse the no-input, 200 ms resampling delay.
+            wait = self.ctx.run_task("战斗_轮次重拍等待")
+            if not (wait and wait.status.succeeded) or self.ctx.tasker.stopping:
+                raise RuntimeError("card_fusion_retry_wait_failed")
+            image = self.controller.post_screencap().wait().get()
+            if image is None:
+                raise RuntimeError("card_fusion_screencap_failed")
+            state = perception.build(self.ctx, image, **perception_args)
 
     def _probe_command_cards(self, image, deadline, perception_args, reference, region):
         # 只跨帧保留待确认的槽位和用于比较的签名。封印、归属与可用性均来自最新完整帧。
@@ -1179,6 +1458,7 @@ class AutoBattleRuntime:
         self.candidate_servant_ids = tuple(dict.fromkeys((*self.candidate_servant_ids,
                                                         *(sid for sid in frontline if sid))))
         self._observation_image = image
+        self._observation_time = time.time()
         if image is not original_image or self._use_positional_skills:
             state = perception.build(self.ctx, image, enemy_slots=(), read_skill_cooldowns=read_skill_cooldowns)
             if not self._use_positional_skills:
@@ -1291,6 +1571,7 @@ class AutoBattleRuntime:
             recovered = self._apply_frontline_matches(state, image, confirmed, read_skill_cooldowns=False)
             if expected.keys() <= {s.slot for s in recovered.servants}:
                 self._observation_image = image
+                self._observation_time = time.time()
                 self._skill_frontline_observation = (recovered, image)
                 self._update_frontline(recovered.servants)
                 self._last_seen_frontline_ids = tuple(expected.get(slot, old)
@@ -1489,6 +1770,7 @@ class AutoBattleRuntime:
         self._skill_frontline_observation = (None, None)
         image = self.controller.post_screencap().wait().get()
         self._observation_image = image
+        self._observation_time = time.time()
         state = perception.observe_enemy_target(self.ctx, image, slot, self.profile.min_scene_confidence)
         if state.scene is Scene.MAIN_BATTLE:
             # 后续特殊技能如需确认施法者，可在同帧只查对应头像。
@@ -1522,7 +1804,7 @@ class AutoBattleRuntime:
             return False
 
         def skip_target(reason: str) -> bool:
-            if self.ctx.tasker.stopping:
+            if self.ctx.tasker.stopping or self.farm_strict:
                 return False
             phase = "恢复攻击目标" if label == "restore_attack_enemy" else "技能选敌"
             mfaalog.warning(
@@ -1561,6 +1843,9 @@ class AutoBattleRuntime:
         return skip_target(f"等待战斗主界面超时，未能选择{_enemy_name(slot)}")
 
     def _active_choices(self) -> SpecialSkillChoices:
+        if getattr(self, "_tactical", None) and (self._tactical.executing_steps or self._tactical.override):
+            # Optional actions have no fixed-plan menu queue, even on the same turn.
+            return SpecialSkillChoices()
         if self._extra and self._extra.current is not None:
             return self._extra.current.special_choices
         plan = getattr(self.decider, "plan", None)
@@ -1590,6 +1875,8 @@ class AutoBattleRuntime:
             *((action.order_change,) if action.order_change is not None else ()),
         )
         if sequence:
+            # 技能可能锁卡、改色、重新发牌或换人，无法证明牌堆不变时清空历史。
+            self._command_deck = CommandDeck()
             parts = []
             for step in sequence:
                 if isinstance(step, ServantSkillAction):
@@ -1692,8 +1979,15 @@ class AutoBattleRuntime:
             if incoming_instance in self._retired_instances:
                 mfaalog.error("[AutoBattle] 已退场从者不能再次换入；未点击换人")
                 return False
+            incoming = canonical_servant_id(self._initial_servant_ids[incoming_instance])
+            same_id = incoming and incoming == canonical_servant_id(self.roster_servant_ids[front])
+            if same_id and not self._verified_support_replacement(front, back):
+                mfaalog.error("[AutoBattle] 同名换人需要已核验的自有从者换入助战，未点击换人")
+                return False
             planned_incoming = None
-            if deferred_plan_reserves or self._tracks_planned_frontline():
+            if same_id:
+                planned_incoming = incoming
+            elif deferred_plan_reserves or self._tracks_planned_frontline():
                 # 未采集的其他候补不影响本次换人。预期身份取自计划跟踪的实例，
                 # 仍须在战斗画面看到该从者入场后才更新当前阵容。
                 incoming_id = (self._initial_servant_ids[incoming_instance]
@@ -1717,6 +2011,10 @@ class AutoBattleRuntime:
             if not self._wait_order_change_settled(accelerate=True):
                 return False
             if planned_incoming is not None and not self._confirm_planned_swap(oc.starting_member_idx, planned_incoming):
+                return False
+            if same_id and support_badges(self._skill_frontline_observation[1], card_region(self.ctx),
+                                          Scene.MAIN_BATTLE) != (front + 1,):
+                mfaalog.error("[AutoBattle] 同名换人后未确认助战角标，停止后续动作")
                 return False
             self._member_order[front], self._member_order[back] = self._member_order[back], self._member_order[front]
             roster = list(self.roster_servant_ids)
@@ -1752,6 +2050,8 @@ class AutoBattleRuntime:
                      for i in self._member_order)
 
     def _actor_matches(self, actor, slot, *, check_visible=True):
+        if getattr(getattr(self, "_identities", None), "conflict", None):
+            return False
         if actor is None:
             return True  # Legacy imports describe current UI positions.
         if not isinstance(actor, ActorBinding):
@@ -1779,9 +2079,7 @@ class AutoBattleRuntime:
             return False
         self._ensure_member_tracking()
         front = step.servant_slot - 1
-        back = next((i for i in range(3, 6)
-                     if self._member_order[i] not in self._retired_instances
-                     and self._initial_servant_ids[self._member_order[i]] is not None), None)
+        back = self._first_reserve()
         if back is None:
             mfaalog.error("[AutoBattle] 从者退场没有已确认身份的存活候补；停止")
             return False
@@ -1790,7 +2088,8 @@ class AutoBattleRuntime:
         order[front] = order.pop(back)
         order.append(outgoing)
         expected = canonical_servant_id(self._initial_servant_ids[order[front]])
-        if expected == canonical_servant_id(step.actor.servant_id):
+        same_id = expected == canonical_servant_id(step.actor.servant_id)
+        if same_id and not self._verified_support_replacement(front, back):
             mfaalog.error("[AutoBattle] 同名从者递补缺少可区分的视觉身份，不能确认退场；停止")
             return False
         self.servant_recognizer = None
@@ -1809,8 +2108,13 @@ class AutoBattleRuntime:
             if (state.scene is Scene.MAIN_BATTLE and servant is not None
                     and servant.confidence.passes(self.profile.min_skill_confidence)
                     and canonical_servant_id(servant.servant_id) == expected):
+                if (same_id and support_badges(self._observation_image, card_region(self.ctx),
+                                               state.scene) != (step.servant_slot,)):
+                    continue
                 self._member_order = order
                 self._retired_instances.add(outgoing)
+                if same_id:
+                    self._identities.pending = None
                 # Use initial instances, not _observe's already-updated reserve;
                 # this also handles a death observed during the preceding skill.
                 observed = {s.slot: s for s in state.servants}

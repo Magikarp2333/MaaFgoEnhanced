@@ -25,6 +25,7 @@ from ..core.models import Confidence
 from ..data.servant_identity import servant_template_ids
 from .card_owner import _read_rgba
 from .config import card_region
+from . import np_fusion
 
 
 _COLORS = {'arts': CardColor.ARTS, 'buster': CardColor.BUSTER, 'quick': CardColor.QUICK}
@@ -62,6 +63,10 @@ class ComposedCardDetection:
     visual_present: bool = False
     authoritative: bool = False
     glare_fraction: float = 0.0
+    np_cross: bool = False
+    np_method: str = ''
+    owner_is_support: bool | None = None
+    badge_score: float | None = None
 
     @property
     def best_score(self) -> float:
@@ -82,10 +87,11 @@ class _Template:
     name: str
     pixels: np.ndarray
     mask: np.ndarray
+    badge_art: np.ndarray | None = None
 
     @property
     def nbytes(self):
-        return self.pixels.nbytes + self.mask.nbytes
+        return self.pixels.nbytes + self.mask.nbytes + (self.badge_art.nbytes if self.badge_art is not None else 0)
 
 
 @dataclass(frozen=True)
@@ -126,7 +132,75 @@ def _command_badge_templates(roots, region):
     return ()
 
 
-def _card_support_evidence(frame, slot, badges, portrait, left, top):
+_BADGE_ART_X = 48
+
+
+def _exposed_art(frame, x, left, top, art, *, wide):
+    """核对助战标签本应遮住的原画。纹章在右侧，技能图标在左上方。"""
+    if art is None:
+        return False
+    # 白色背景干扰时要求整段有饱和色的纹理吻合，不凭一小块皮肤或发色消歧。
+    y, end = (212, 98) if wide else (214, 90)
+    actual = frame[y:219, x + 77:x + end]
+    y0, x0 = y - top, x + 77 - left - _BADGE_ART_X
+    if min(x0, y0) < 0:
+        return False
+    expected = art[y0:y0 + actual.shape[0], x0:x0 + actual.shape[1]]
+    if expected.shape[:2] != actual.shape[:2] or expected[:, :, 3].min() < 245:
+        return False
+    bgr = expected[:, :, :3]
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    if gray.std() < (18 if wide else 30):
+        return False
+    delta = cv2.absdiff(actual, bgr)
+    if (delta.mean() > (12 if wide else 20)
+            or np.mean(delta.max(axis=2) < 40) < (.90 if wide else .75)
+            or np.mean(np.ptp(actual, axis=2) > 40) < (.90 if wide else .75)):
+        return False
+    color_score = cv2.matchTemplate(actual, bgr, cv2.TM_CCOEFF_NORMED)[0, 0]
+    return bool(color_score >= (.92 if wide else .85))
+
+
+def _partial_support_label(roi, badges):
+    """增益图标压住左字时，右字仍须同时具备字形、白底和红色笔画。"""
+    for badge in badges:
+        right = badge[:, -11:]
+        score, (bx, by) = cv2.minMaxLoc(
+            cv2.matchTemplate(roi[:, 10:], right, cv2.TM_CCOEFF_NORMED)
+        )[1::2]
+        if not np.isfinite(score) or score < .84:
+            continue
+        pixels = roi[by:by + right.shape[0], 10 + bx:10 + bx + right.shape[1]]
+        # 克制红字和白色特效也能产生高相关性，必须同时接近原角标的绝对颜色。
+        if cv2.absdiff(pixels, right).mean() > 18:
+            continue
+        patch = pixels.astype(np.int16)
+        b, g, r = cv2.split(patch)
+        if (np.count_nonzero(patch.min(axis=2) > 185) >= 35
+                and np.count_nonzero((r > 115) & (r - g > 25) & (r - b > 25)) >= 12):
+            return True
+    return False
+
+
+def _lower_badge_art(frame, x, left, top, art):
+    """Multiple buffs can hide the upper artwork. Verify the lower inside of the label."""
+    if art is None:
+        return False
+    y0, x0 = 217 - top, x + 77 - left - _BADGE_ART_X
+    if min(x0, y0) < 0:
+        return False
+    expected = art[y0:y0+3, x0:x0+16]
+    actual = frame[217:220, x+77:x+93]
+    if (expected.shape != (3, 16, 4) or expected[:, :, 3].min() < 245
+            or cv2.cvtColor(expected, cv2.COLOR_BGRA2GRAY).std() < 38):
+        return False
+    bgr = expected[:, :, :3]
+    delta = cv2.absdiff(actual, bgr)
+    return bool(delta.mean() < 16 and np.mean(delta.max(axis=2) < 42) >= .87
+                and cv2.matchTemplate(actual, bgr, cv2.TM_CCOEFF_NORMED)[0, 0] >= .93)
+
+
+def _card_support_evidence(frame, slot, badges, portrait, left, top, badge_art=None):
     """同一帧内确认助战文字或露出的原卡面，不能仅凭标记未命中推断自有。"""
     # 1280x720 下每张卡的标记右半裁剪后在 (184,419)-(228,439)，留出轻微偏移。
     x = (slot - 1) * 128
@@ -140,16 +214,20 @@ def _card_support_evidence(frame, slot, badges, portrait, left, top):
         b, g, r = cv2.split(patch)
         if (np.count_nonzero(patch.min(axis=2) > 185) >= 60
                 and np.count_nonzero((r > 115) & (r - g > 25) & (r - b > 25)) >= 25):
-            return True
-        return None
-    # 自有红卡边缘也可能与红字弱匹配。仅在搜索区没有白底残片且
-    # 标记下方完整头像细节高度吻合时确认自有，不能只凭局部相似。
+            return True, score
+        return None, score
+    if score >= .45 and _partial_support_label(roi, badges):
+        return True, score
+    # 自有红卡边缘也可能与红字弱匹配。搜索区有白底残片时禁止走窄窗兜底，
+    # 仅允许标签范围内大面积、不透明的彩色纹理直接证实原画。
     weak_match = score > .45
     if weak_match:
         # 奥尔加头像有零散亮点，白底残片需至少覆盖连续 2×2 个像素。
         white = roi.min(axis=2) > 185
         if np.any(white[:-1, :-1] & white[:-1, 1:] & white[1:, :-1] & white[1:, 1:]):
-            return None
+            if score < .60 and _exposed_art(frame, x, left, top, badge_art, wide=True):
+                return False, score
+            return None, score
 
     # 未匹配标记不足以确认自有。独立核对标记本应遮住的头像细节，
     # 该区域不参与正常合成卡评分，要求有足够纹理且亮度也吻合。
@@ -164,8 +242,12 @@ def _card_support_evidence(frame, slot, badges, portrait, left, top):
         if (expected.shape == patch.shape and expected.std() >= 22
                 and cv2.absdiff(patch, expected).mean() < 22
                 and cv2.matchTemplate(patch, expected, cv2.TM_CCOEFF_NORMED)[0, 0] >= (.90 if weak_match else .80)):
-            return False
-    return None
+            return False, score
+    if score < .60 and _exposed_art(frame, x, left, top, badge_art, wide=False):
+        return False, score
+    if score < .45 and _lower_badge_art(frame, x, left, top, badge_art):
+        return False, score
+    return None, score
 
 
 class ComposedCardRecognizer:
@@ -186,6 +268,7 @@ class ComposedCardRecognizer:
         if not self.regions or any(r not in ('JP', 'CN') for r in self.regions):
             raise ValueError('regions must contain JP and/or CN')
         self.regions = tuple(dict.fromkeys(self.regions))
+        self.fast_np = self.regions == ('CN',) and np_fusion.enabled(self.root)
         self.min_face_score = float(min_face_score)
         self.min_np_score = float(min_np_score)
         self.min_margin = float(min_margin)
@@ -392,7 +475,13 @@ class ComposedCardRecognizer:
                         # art is shared across colour changes, so keep RGB there
                         # to distinguish similarly shaped NP-colour backgrounds.
                         pixels = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if kind == 'face' else bgr
-                        templates.append(_Template(_COLORS[color], name, pixels, mask))
+                        badge_art = None
+                        if kind == 'face':
+                            # 仅缓存标签附近的原色与透明度，绝不缓存战斗帧。
+                            alpha = cv2.resize(card.bgra[:, :, 3], (bgr.shape[1], bgr.shape[0]),
+                                               interpolation=cv2.INTER_AREA)
+                            badge_art = np.dstack((bgr[:40, _BADGE_ART_X:], alpha[:40, _BADGE_ART_X:]))
+                        templates.append(_Template(_COLORS[color], name, pixels, mask, badge_art))
         return _Prepared(tuple(templates), complete and bool(templates),
                          'ready' if complete and templates else 'candidate_assets_incomplete')
 
@@ -409,18 +498,25 @@ class ComposedCardRecognizer:
                              (round(1280 * _WORK_SCALE), round(720 * _WORK_SCALE)), interpolation=cv2.INTER_AREA)
         return reduced
 
+    def _np_frames(self, image):
+        # Keep the original pixels for the full-size seal check even when
+        # Maa supplies an image wrapper. Convert that wrapper only once.
+        source = image.to_numpy() if hasattr(image, 'to_numpy') else image
+        return self._image(source), source
+
     def detect_all(self, image, frontline_servant_ids, *, candidate_servant_ids=(), support_slot=None):
-        frame = self._image(image)
+        frame, source = self._np_frames(image)
         return (self._detect(frame, frontline_servant_ids, 'face', support_slot=support_slot),
-                self._detect(frame, frontline_servant_ids, 'np', candidate_servant_ids))
+                self._detect(frame, frontline_servant_ids, 'np', candidate_servant_ids, source=source))
 
     def detect(self, image, frontline_servant_ids, *, support_slot=None):
         return self._detect(self._image(image), frontline_servant_ids, 'face', support_slot=support_slot)
 
     def detect_np(self, image, frontline_servant_ids, *, candidate_servant_ids=()):
-        return self._detect(self._image(image), frontline_servant_ids, 'np', candidate_servant_ids)
+        frame, source = self._np_frames(image)
+        return self._detect(frame, frontline_servant_ids, 'np', candidate_servant_ids, source=source)
 
-    def _detect(self, frame, identities, kind, formation_candidates=(), *, support_slot=None):
+    def _detect(self, frame, identities, kind, formation_candidates=(), *, support_slot=None, source=None):
         count = 5 if kind == 'face' else 3
         if frame is None:
             return tuple(ComposedCardDetection(i, reason='image_unreadable') for i in range(1, count + 1))
@@ -439,8 +535,14 @@ class ComposedCardRecognizer:
         candidates = {sid: self._prepare(sid, kind) for sid in (fallback_ids or known_ids)}
         if not candidates:
             return tuple(ComposedCardDetection(i, reason='frontline_identity_unknown') for i in range(1, count + 1))
+        resolved = {}
+        if kind == 'np' and self.fast_np:
+            resolved = np_fusion.detect(source, frame, roster, candidates, self, ComposedCardDetection)
         outputs = []
         for slot in range(1, count + 1):
+            if slot in resolved:
+                outputs.append(resolved[slot])
+                continue
             center = 128 + 256 * (slot - 1) if kind == 'face' else 410 + 230 * (slot - 1)
             radius = 138 if kind == 'face' else 145
             x = max(0, round((center - radius) * _WORK_SCALE))
@@ -480,6 +582,8 @@ class ComposedCardRecognizer:
             present = score >= threshold and margin >= self.min_margin
             owner_slots = [i for i, value in enumerate(roster, 1) if value == sid]
             owner_slot = owner_slots[0] if len(owner_slots) == 1 else None
+            marked = None
+            badge_score = None
             reason = 'identified'
             glare_fraction = 0.0
             if not present:
@@ -507,13 +611,16 @@ class ComposedCardRecognizer:
                         and support_slot in owner_slots):
                     badge = _command_badge_templates(self.composer.roots, name.split('/', 1)[0])
                     if badge:
-                        marked = _card_support_evidence(color_frame, slot, badge, template.pixels,
-                                                        x + location[0], round(y * _WORK_SCALE) + location[1])
+                        marked, badge_score = _card_support_evidence(
+                            color_frame, slot, badge, template.pixels,
+                            x + location[0], round(y * _WORK_SCALE) + location[1], template.badge_art,
+                        )
                         if marked is not None:
                             owner_slot = support_slot if marked else next(s for s in owner_slots if s != support_slot)
                             reason = 'identified'
                         else:
                             reason = 'duplicate_owner_badge_unconfirmed'
             outputs.append(ComposedCardDetection(slot, owner_slot, sid, color, score, margin, name,
-                                                 reason, present, bool(authoritative), glare_fraction))
+                                                 reason, present, bool(authoritative), glare_fraction,
+                                                 owner_is_support=marked, badge_score=badge_score))
         return tuple(outputs)

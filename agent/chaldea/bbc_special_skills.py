@@ -35,13 +35,14 @@ _NAMED = {
 
 
 def _group_facts():
-    # File loading avoids importing battle_editor.__init__/server. Android may
-    # omit the whole editor; ordinary BBC imports still do not activate a queue.
-    path = Path(__file__).resolve().parents[1] / "battle_editor/special_choices.py"
-    if not path.is_file():
+    # The standalone importer has no sys.path setup. Keep the editor facts
+    # optional on Android, and reuse the same native registry as the converter.
+    agent = Path(__file__).resolve().parents[1]
+    path = agent / "modules/workshop/skill_catalog.py"
+    if not (agent / "battle_editor/special_choices.py").is_file() or not path.is_file():
         return {}
     module = _module("_bbc_import_special_facts", path)
-    return {row["id"]: row for row in module.special_skill_catalog()["groups"]}
+    return {row["id"]: row for row in module.build_catalog(SPECIAL_SKILL_GROUPS)["groups"]}
 
 
 def _read_servants(root):

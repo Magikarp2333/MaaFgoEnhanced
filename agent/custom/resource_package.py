@@ -1,5 +1,8 @@
 """Python识图与框架实际加载层一致；兼容没有实际层标记的旧资源包。"""
-import mfaalog
+if __package__:
+    from . import mfaalog
+else:
+    import mfaalog
 
 
 def resolve_resource_package(context, *, caller):

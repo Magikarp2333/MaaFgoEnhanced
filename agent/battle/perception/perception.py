@@ -23,7 +23,7 @@ from ..core.models import (OLGA_TARGETS, REGULAR_ENEMY_SLOTS, BattleState, Comma
                            Confidence, EnemyState, FaceCardFallback, NpCard, ServantState, SkillState)
 from ..core.policy import SkillPolicy
 from ..data.servant_identity import canonical_servant_id, servant_has_attack_np
-from . import config
+from . import card_fusion, config
 from .card_owner import CommandCardOwnerRecognizer
 from .composed_card import ComposedCardRecognizer
 from .frontline import FrontlineIdentity, FrontlineServantRecognizer
@@ -54,6 +54,7 @@ def build(
     unknown: List[str] = []
     if scene is Scene.COMMAND_SELECTION:
         composed_faces = {}
+        fusion = None
         np_owners = {}
         # The composer supplies the actual portrait, colour label and NP title
         # together. Keep the injected legacy recognizer usable for callers that
@@ -61,7 +62,15 @@ def build(
         if owner_recognizer is None:
             recognizer = composed_recognizer or ComposedCardRecognizer.for_context(context)
             roster = frontline_servant_ids if frontline_servant_ids is not None else (None, None, None)
-            if callable(getattr(recognizer, "detect_all", None)):
+            if composed_recognizer is None:
+                fusion = card_fusion.try_read(recognizer, img, roster, support_slot)
+            if fusion is not None:
+                # Keep the original NP identity, glare and absence checks. Never infer
+                # that an NP is available just because a support badge was visible.
+                faces, nps = (), recognizer.detect_np(img, roster)
+                if fusion.action in ("resync", "retry"):
+                    unknown.append(f"card_fusion:{fusion.reason}")
+            elif callable(getattr(recognizer, "detect_all", None)):
                 options = {}
                 if any(candidate_servant_ids or ()) and not all(roster):
                     options["candidate_servant_ids"] = candidate_servant_ids
@@ -78,7 +87,17 @@ def build(
             is_blocked = bool(blocked and blocked.hit)
             composed = composed_faces.get(i)
             fallback = None
-            if composed and composed.visual_present and composed.color is not None:
+            if fusion is not None:
+                face = fusion.cards[i - 1]
+                card = card_fusion.command_card(i, face)
+                is_blocked = is_blocked or face.blocked
+            elif composed and composed.visual_present and composed.color is not None:
+                if getattr(composed, "badge_score", None) is not None:
+                    mfaalog.diagnostic(
+                        f"[同名指令卡] 卡{i} 从者={composed.servant_id} 卡面={composed.score:.3f} "
+                        f"完整助战字样={composed.badge_score:.3f} 助战={composed.owner_is_support} "
+                        f"归属={composed.owner_slot} 原因={composed.reason}"
+                    )
                 card = CommandCard(
                     i, composed.color, composed.owner_slot, composed.confidence,
                     owner_confidence=composed.confidence,
@@ -86,6 +105,7 @@ def build(
                     owner_margin=composed.margin,
                     owner_template=composed.matched_template,
                     owner_reason=composed.reason,
+                    owner_is_support=getattr(composed, "owner_is_support", None),
                 )
             elif composed is None:
                 card = _detect_card(context, img, i)
@@ -279,7 +299,8 @@ def command_hand_signature(state: BattleState, colors, expected_np, profile):
     # 合成识别已检查分数及领先幅度。再独立核对文字和连续帧，不修改决策使用的原始置信度。
     if not state.scene_confidence.passes(profile.min_scene_confidence):
         return None
-    if any(c.confidence.source != "composed_card" or c.owner_reason != "identified" for c in state.cards):
+    if any(c.confidence.source not in ("composed_card", "card_fusion")
+           or c.owner_reason != "identified" for c in state.cards):
         return None
     if not _confirmed_command_cards(state, profile.min_card_confidence):
         return None
@@ -410,6 +431,10 @@ def _read_crit_percents(context, img, cards: Tuple[CommandCard, ...]) -> Tuple[C
 
 
 def _detect_crit_percent(context, img, ui_slot: int) -> int | None:
+    if hasattr(img, "to_numpy"):
+        img = img.to_numpy()
+    if getattr(img, "shape", ()) != (720, 1280, 3) or ui_slot not in range(1, 6):
+        return None
     star = config.FACE_CRIT_STAR_NODE
     slot_x = config.FACE_CRIT_STAR_X[ui_slot - 1]
     badge = context.run_recognition(star, img, {
@@ -418,8 +443,13 @@ def _detect_crit_percent(context, img, ui_slot: int) -> int | None:
     if badge is None:
         return None
     if not badge.hit:
-        return 0  # 0% 不显示星形徽标
-    if badge.best_result.score < .80:
+        # Zero hides the star. A blank transition or a near-match isn't evidence of zero.
+        area = img[395:535, (ui_slot-1)*256+50:(ui_slot-1)*256+205]
+        if not area.size or area.std() < 15 or any(
+                h.score >= .50 for h in (getattr(badge, "all_results", None) or ())):
+            return None
+        return 0
+    if not badge.best_result or not .60 <= badge.best_result.score <= 1:
         return None
     x, y, w, h = badge.box
     x += w // 2 + 16
@@ -432,14 +462,55 @@ def _detect_crit_percent(context, img, ui_slot: int) -> int | None:
         return None
 
     node = config.FACE_CRIT_PERCENT_NODE
-    result = context.run_recognition(node, img, {
-        node: {"recognition": {"param": {"roi": [x, y, width, height]}}},
-    })
-    if not result or not result.hit or not result.best_result:
+    values = []
+    for dx, dy, w, h in ((0, 0, width, height), (-10, 0, 116, 42), (-7, 1, 115, 41)):
+        result = context.run_recognition(node, img, {
+            node: {"recognition": {"param": {"roi": [x+dx, y+dy, w, h]}}},
+        })
+        if not result or not result.hit or not result.best_result:
+            continue
+        text = result.best_result.text
+        match = re.fullmatch(r"([1-9]0|100)%", text)
+        if not match:
+            continue
+        value = int(match[1])
+        if values and value != values[0]:
+            return None
+        if dx == 0 and badge.best_result.score >= .80:
+            return value
+        if getattr(result.best_result, "score", 0) >= .93:
+            values.append(value)
+    if len(values) >= 2:
+        return values[0]
+    # A small star glint can split "10%" into "1.0%". Never strip punctuation
+    # to guess the number. Re-read two contrast renderings of this exact crop.
+    if low.std() < 30:
         return None
-    if not (match := re.fullmatch(r"([1-9]0|100)%", result.best_result.text)):
-        return None
-    return int(match[1])
+    import cv2
+    import numpy as np
+    for floor in (90, 110):
+        plane = np.clip((low.astype(np.int16) - floor) * 2, 0, 255).astype(np.uint8)
+        crop = cv2.cvtColor(cv2.resize(plane, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC),
+                            cv2.COLOR_GRAY2BGR)
+        retry = context.run_recognition(node, crop, {
+            node: {"recognition": {"param": {"roi": [0, 0, width*2, height*2]}}},
+        })
+        if not retry or not retry.hit or not retry.best_result or retry.best_result.score < .95:
+            return None
+        match = re.fullmatch(r"([1-9]0|100)%", retry.best_result.text)
+        if not match or (values and int(match[1]) != values[0]):
+            return None
+        values.append(int(match[1]))
+    return values[0]
+
+
+def recheck_np_owners(context, img, roster, candidates, slots):
+    """只对未确认的列重新比较本场所有候选，使用原帧的卡面及封印标志。"""
+    front = tuple(None if i in slots else sid for i, sid in enumerate(roster[:3], 1))
+    reader = ComposedCardRecognizer.for_context(context)
+    matches = reader.detect_np(img, front, candidate_servant_ids=candidates)
+    return tuple(card for match in matches if match.ui_slot in slots
+                 if (card := _detect_np(context, img, match.ui_slot, match)) is not None)
 
 
 def _detect_np(context, img, servant_slot: int, owner=None) -> Optional[NpCard]:
@@ -451,7 +522,7 @@ def _detect_np(context, img, servant_slot: int, owner=None) -> Optional[NpCard]:
         if not owner.visual_present:
             return None
         blocked = _reco(context, config.NP_BLOCKED_NODE.format(servant_slot=servant_slot), img)
-        is_blocked = bool(blocked and blocked.hit)
+        is_blocked = bool(blocked and blocked.hit) or getattr(owner, "np_cross", False) is True
         return NpCard(
             servant_slot, owner.confidence, available=not is_blocked,
             blocked_reason="sealed_or_cannot_act" if is_blocked else "",

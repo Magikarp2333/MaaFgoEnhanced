@@ -8,9 +8,7 @@
   {"chaldea_import_source":"<链接/ID/压缩数据>", "max_turns":20}
 """
 import copy
-import json
 import os
-import re
 import sys
 from dataclasses import replace
 
@@ -27,6 +25,13 @@ from maa.event_sink import NotificationType
 from maa.tasker import TaskerEventSink
 
 import mfaalog
+import battle_share
+from modules.battle import settings
+from modules.battle.settings import (
+    _deep_merge, manual_strategy as _manual_advanced_strategy_param,
+    without_formation_strategy as _without_formation_strategy,
+)
+from battle_share import TeamFetchError, warn_ignored_rotation as _warn_ignored_rotation
 from battle.core.decider import RuleDecider
 from battle.core.advanced_strategy import (ADVANCED_STRATEGY_FIELD,
                                           advanced_strategy_to_param,
@@ -39,7 +44,7 @@ from battle.core.plan_parser import (_load_action_param, _parse_battle_policy,
                                     _parse_strategy_profile)
 from battle.core.policy import StrategyProfile
 from battle.data.chaldea_converter import convert_chaldea_actions_to_battle_plan
-from battle.data.chaldea_roster import (PlannedBondFormation, formation_members, is_empty_member,
+from battle.data.chaldea_roster import (PlannedBondFormation, is_empty_member,
                                          laplace_replay_slots, rotation_enabled)
 from battle.data.servant_identity import canonical_servant_id
 from battle.runtime.runtime import (AutoBattleRuntime, BattleResult, STARTUP_FRONTLINE_PLAN_MISMATCH,
@@ -155,19 +160,8 @@ class MarkNativeFormationRestricted(CustomAction):
         return CustomAction.RunResult(success=True)
 
 
-def _warn_ignored_rotation(root, share, *, skipped=False):
-    if (isinstance(share, dict) and rotation_enabled(share.get("maaBondRotation"))
-            and bond_stops.claim_rotation_notice(root)):
-        message = "当前任务不使用同一关卡的连续出击流程，已忽略方案中的「满羁绊自动换人」。"
-        mfaalog.warning(message if skipped else message + "战斗和羁绊停止设置照常执行。")
-
-
 def warn_skipped_rotation(root, raw_param):
-    """仅检查被跳过方案的本地数据，不联网、不转换战斗方案，不影响兜底开战。"""
-    if not bond_stops.needs_rotation_notice(root):
-        return
-    share = _share_data_from_param(_load_action_param(raw_param), cached_only=True)
-    _warn_ignored_rotation(root, share, skipped=True)
+    battle_share.warn_skipped_rotation(root, raw_param, read_cached=try_read_cached_share)
 
 
 def _remember_skipped_bond_formation(context, root, token, share):
@@ -194,6 +188,7 @@ def _remember_skipped_bond_formation(context, root, token, share):
 class AutoBattleAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         root, token = context_session(context)
+        victory_signal = bond_stops.victory_signal(root)
         initial_formation, formation_battle, restricted = None, 1, False
         if token:
             try:
@@ -205,6 +200,7 @@ class AutoBattleAction(CustomAction):
                 mfaalog.error(f"[auto_battle] 初始编队会话无效: {exc}")
                 return CustomAction.RunResult(success=False)
         param = _load_action_param(argv.custom_action_param)
+        strict = param.get("farm_strict") is True
         rotation = bond_stops.rotation(root)
         if rotation is not None:
             if rotation.pending:
@@ -222,6 +218,9 @@ class AutoBattleAction(CustomAction):
         if restricted:
             skip_bond_check_for_restricted_formation(context)
         formation_reset = restricted or param.get("native_battle_formation_reset") is True
+        if strict and (support_fallback or formation_reset or initial_formation is None):
+            mfaalog.error("[自动配队] 未能核验原阵容或检测到助战替代，停止本场。")
+            return CustomAction.RunResult(success=False)
         continued_formation_reset = (formation_reset and initial_formation is not None
                                      and getattr(initial_formation, "source", "") == CONTINUOUS_FORMATION_SOURCE)
         if support_fallback or formation_reset:
@@ -250,6 +249,8 @@ class AutoBattleAction(CustomAction):
                     plan, chaldea_roster = _build_plan_and_roster_from_share(share)
                 else:
                     chaldea_roster = _roster_from_share(share)
+            if trial_config is not None and plan and plan.tactics:
+                raise ValueError("试炼阶段策略与 maaTactics 不能同时启用")
             if trial_config is not None and plan and any(turn.extra_turns for turn in plan.turns):
                 raise ValueError("地狱的试炼专用策略按敌人阶段执行，无法同时按战斗轮次执行额外回合。"
                                  "请在编队编辑器的「回合逻辑」中删除额外回合，另存为试炼方案后重新导入。")
@@ -262,6 +263,10 @@ class AutoBattleAction(CustomAction):
             if support_fallback or formation_reset:
                 param = _without_formation_strategy(param)
             param = _canonical_native_strategy_param(param)
+            if strict:
+                # Planned skills are independent of the generic skill policy.
+                # Even an editor preset must never add an unplanned charge.
+                param = {**param, "skill_policy": {"auto_servant_skills": False}}
             profile = _parse_strategy_profile(param)
             battle_policy = _parse_battle_policy(param)
             if (battle_policy.card.native_strategy.opening_hand.enabled
@@ -285,6 +290,17 @@ class AutoBattleAction(CustomAction):
             except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
                 # 只在结算确实需要号位时提示，不能中断已经开始的战斗。
                 mfaalog.diagnostic(f"[羁绊结算] 无法建立备用编队：{exc}")
+        if strict:
+            if not (share or {}).get("_maaFarm") or not plan or not chaldea_roster:
+                mfaalog.error("[自动配队] 未能读取完整的已验证作业，停止本场。")
+                return CustomAction.RunResult(success=False)
+            members = share["team"]["onFieldSvts"] + share["team"]["backupSvts"]
+            if len(initial_formation.slots) != 6 or len(members) != 6 or any(
+                    slot.status != "identified" or canonical_servant_id(slot.servant_id) != expected
+                    or slot.is_support != (member.get("supportType") == "friend")
+                    for slot, expected, member in zip(initial_formation.slots, chaldea_roster, members)):
+                mfaalog.error("[自动配队] 实际从者与核验过的作业不一致或无法确认，停止本场。")
+                return CustomAction.RunResult(success=False)
         preferred = strategy_attach.get("native_battle_preferred_attacker")
         frontline_preferred_servant_id = (
             canonical_servant_id(preferred)
@@ -323,12 +339,14 @@ class AutoBattleAction(CustomAction):
                 roster_servant_ids=roster_servant_ids,
             )
             runtime.bond_result_observer = save_visible_bond_max
+            if strict:
+                runtime.farm_strict = True
             result = runtime.run()
             preset_active = (trial_config is not None or (
                 isinstance(plan, BattlePlan) and bool(plan.turns) and runtime._has_active_plan()))
             result = _continue_without_preset(
                 context, controller, runtime, result, profile,
-                enabled=battle_attach.get("native_battle_preset_fallback") is True,
+                enabled=not strict and battle_attach.get("native_battle_preset_fallback") is True,
                 preset_active=preset_active,
                 trial_mode=trial_config is not None,
             )
@@ -360,6 +378,8 @@ class AutoBattleAction(CustomAction):
 
         # 已确认胜利后立即交接结算，避免Pipeline默认延迟错过短暂羁绊页。
         if result.ok and result.reason == "victory":
+            if victory_signal is not None and not context.tasker.stopping:
+                victory_signal.set()
             inspect_victory_settlement(context, result, controller)
 
         # TODO(save_evidence)：失败时保存截图/状态证据
@@ -458,223 +478,16 @@ def _continue_without_preset(context, controller, runtime, result, profile, *,
 
 
 def _canonical_native_strategy_param(param: dict) -> dict:
-    """让可编辑策略 ID 与运行时识别的规范身份一致，不修改原始参数。
-
-    先复用纯 core 解析器筛掉非法 ID/颜色，保留其现有类型和边界回退。
-    数据层的别名转换仅发生在入口；目录外正数 ID 仍由 canonical 保留。
-    若别名与规范 ID 同时配置了不同颜色，明确的规范 ID 配置优先。
-    """
-    card = param.get("card_policy")
-    native = card.get("native_strategy") if isinstance(card, dict) else None
-    if not isinstance(native, dict):
-        return param
-    has_ids = isinstance(native.get("preferred_servant_ids"), list)
-    has_colors = isinstance(native.get("np_colors_by_servant_id"), dict)
-    if not has_ids and not has_colors:
-        return param
-    parsed = _parse_native_card_strategy(native)
-    result = copy.deepcopy(param)
-    normalized = result["card_policy"]["native_strategy"]
-    if has_ids:
-        normalized["preferred_servant_ids"] = list(dict.fromkeys(
-            canonical_servant_id(sid) or sid for sid in parsed.preferred_servant_ids
-        ))
-    if has_colors:
-        colors = {}
-        for sid, color in parsed.np_colors_by_servant_id:
-            canonical = canonical_servant_id(sid) or sid
-            if canonical == sid or canonical not in colors:
-                colors[canonical] = color.value
-        normalized["np_colors_by_servant_id"] = colors
-    return result
+    return settings.canonical_strategy(param, parse_strategy=_parse_native_card_strategy, canonical=canonical_servant_id)
 
 
 def _attached_strategy_settings(context, node_name: str) -> dict:
-    if not node_name:
-        return {}
-    node = context.get_node_data(node_name) or {}
-    pointer = (node.get("attach") or {}).get("native_battle_config_node")
-    if not isinstance(pointer, str) or not pointer.strip():
-        return {}
-    return (context.get_node_data(pointer) or {}).get("attach") or {}
-
-
-def _manual_advanced_strategy_param(attach: dict) -> dict:
-    """Read independent MXU fields; hidden values are only read in manual mode."""
-    config = {}
-    if "native_battle_fill_priority" in attach:
-        config["fillPriority"] = attach["native_battle_fill_priority"]
-    if "native_battle_max_turns" in attach:
-        config["maxTurns"] = attach["native_battle_max_turns"]
-    if "native_battle_auto_servant_skills" in attach:
-        config["autoServantSkills"] = attach["native_battle_auto_servant_skills"]
-    overrides = attach.get("native_strategy_overrides", {})
-    if isinstance(overrides, str):
-        try:
-            overrides = json.loads(overrides.strip() or "{}")
-        except json.JSONDecodeError as exc:
-            raise ValueError("补牌策略微调必须为 JSON 对象") from exc
-    config["nativeStrategyOverrides"] = overrides
-    opening = {}
-    for external, internal in (("native_battle_opening_hand_enabled", "enabled"),
-                               ("native_battle_opening_hand_max_wait_turns", "maxWaitTurns")):
-        if external in attach:
-            opening[internal] = attach[external]
-    # Only picture selections provide an explicit identity. Retired inherit
-    # selections are empty too; the removed hand-entered ID is never read.
-    raw_id = attach.get("native_battle_opening_hand_selected_servant", "")
-    if raw_id == "inherit":
-        raw_id = ""
-    if not isinstance(raw_id, str) or (raw_id != "" and not re.fullmatch(r"[1-9][0-9]{0,11}", raw_id)):
-        raise ValueError("开局等牌的目标从者无法识别，无法确认要等待谁的牌。请在「高级策略 → 手动 → 开局等待关键牌」下重新选择「目标从者职阶」和「目标从者」。")
-    if raw_id is not None and str(raw_id).strip():
-        opening["servantId"] = str(raw_id).strip()
-    raw_slot = attach.get("native_battle_opening_hand_servant_slot")
-    if raw_slot is not None and not (type(raw_slot) is int and raw_slot == 0):
-        opening["servantSlot"] = raw_slot
-    colors = attach.get("native_battle_opening_hand_required_colors")
-    if isinstance(colors, str):
-        colors = list(colors.replace(",", "").replace(" ", "").strip())
-    if colors is not None:
-        opening["requiredColors"] = colors
-    if opening:
-        config["openingHand"] = opening
-    result = advanced_strategy_to_param(config)
-    preset_card = attach.get("native_battle_card_policy", {})
-    if not isinstance(preset_card, dict):
-        raise ValueError("补牌预设必须为 JSON 对象")
-    if "native_strategy" in preset_card:
-        errors = validate_advanced_strategy({"nativeStrategyOverrides": preset_card["native_strategy"]})
-        if errors:
-            raise ValueError(errors[0]["path"] + ": " + errors[0]["message"])
-    # The preset supplies weights; the editable JSON and independent opening
-    # controls must have precedence over them.
-    for key, value in preset_card.items():
-        if key != "native_strategy":
-            result["card_policy"][key] = copy.deepcopy(value)
-    preset_native = preset_card.get("native_strategy", {})
-    result["card_policy"]["native_strategy"] = _deep_merge(
-        _deep_merge(advanced_strategy_to_param()["card_policy"]["native_strategy"], preset_native),
-        {**copy.deepcopy(overrides), "opening_hand": result["card_policy"]["native_strategy"]["opening_hand"]},
-    )
-    if "fillPriority" in config:
-        result["card_policy"]["native_strategy"]["fill_priority"] = config["fillPriority"]
-    # The select cases write one scalar: an integer position or a string ID.
-    # An empty selection preserves preferences from existing strategy JSON.
-    preferred = attach.get("native_battle_preferred_attacker", "")
-    if preferred != "":
-        native = result["card_policy"]["native_strategy"]
-        if type(preferred) is int and 1 <= preferred <= 3:
-            native.update(preferred_slots=[preferred], preferred_servant_ids=[])
-        elif isinstance(preferred, str) and re.fullmatch(r"[1-9][0-9]{0,11}", preferred):
-            native.update(preferred_slots=[], preferred_servant_ids=[preferred])
-        else:
-            raise ValueError("主输出偏好无法识别。请在「高级策略 → 手动 → 主输出偏好」重新选择前排位置或从者。")
-    return result
-
-
-def _deep_merge(base, override):
-    result = copy.deepcopy(base)
-    for key, value in override.items():
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _deep_merge(result[key], value)
-        else:
-            result[key] = copy.deepcopy(value)
-    return result
-
-
-def _without_formation_strategy(param: dict) -> dict:
-    result = copy.deepcopy(param)
-    native = result.get("card_policy", {}).get("native_strategy", {})
-    for key in ("preferred_servant_ids", "preferred_slots"):
-        native[key] = []
-    for key in ("np_colors_by_servant_id", "np_colors_by_slot"):
-        native[key] = {}
-    native["opening_hand"] = {"enabled": False}
-    return result
+    return settings.attached_settings(context.get_node_data, node_name) if node_name else {}
 
 
 def _battle_param_with_attached_config(context, node_name: str, param: dict,
-                                     share_data: dict | None = None) -> dict:
-    """读取所有原生入口共用的策略节点，保留固定来源与逐回合动作。
-
-    新节点按 default/editor/manual 选用独立来源，替换运行上限、技能与补牌
-    设置。旧外部集成没有来源字段时继续走原白名单合并分支；没有指针时本
-    helper 不改参数，实际 action 入口另外提供统一默认策略。
-    """
-    if not node_name:
-        return param
-    node = context.get_node_data(node_name) or {}
-    config_node = (node.get("attach") or {}).get("native_battle_config_node")
-    if not isinstance(config_node, str) or not config_node.strip():
-        return param
-    config_data = context.get_node_data(config_node) or {}
-    attach = config_data.get("attach") or {}
-    if "native_battle_strategy_source" in attach:
-        mode = attach["native_battle_strategy_source"]
-        if type(mode) is not str or mode not in {"default", "editor", "manual"}:
-            raise ValueError("未知的高级策略来源")
-        if mode == "manual":
-            strategy = _manual_advanced_strategy_param(attach)
-        elif mode == "editor" and isinstance(share_data, dict) and ADVANCED_STRATEGY_FIELD in share_data:
-            value = share_data[ADVANCED_STRATEGY_FIELD]
-            errors = validate_advanced_strategy(value)
-            if errors:
-                raise ValueError(errors[0]["path"] + ": " + errors[0]["message"])
-            strategy = advanced_strategy_to_param(value)
-        else:
-            strategy = advanced_strategy_to_param()
-        # Replacing these three whitelisted fields prevents old hidden values,
-        # trial-specific identities, or another source from leaking in.
-        return {**copy.deepcopy(param), **strategy}
-    config = attach.get("native_battle_config")
-    if not isinstance(config, dict):
-        raise ValueError(f"{config_node} 缺少 native_battle_config 对象")
-
-    def merge(base, override):
-        result = copy.deepcopy(base)
-        for key, value in override.items():
-            if isinstance(value, dict) and isinstance(result.get(key), dict):
-                result[key] = merge(result[key], value)
-            else:
-                result[key] = copy.deepcopy(value)
-        return result
-
-    allowed = {key: value for key, value in config.items()
-               if key in {"strategy_profile", "max_turns", "card_policy", "skill_policy"}}
-    result = merge(param, allowed)
-    # 选项各写入平级 attach 键，避免多个选项覆盖同一个嵌套配置对象。
-    if "native_battle_max_turns" in attach:
-        result["max_turns"] = attach["native_battle_max_turns"]
-    if "native_battle_card_policy" in attach:
-        if not isinstance(attach["native_battle_card_policy"], dict):
-            raise ValueError("补牌预设必须为 JSON 对象")
-        result = merge(result, {"card_policy": attach["native_battle_card_policy"]})
-    if "native_battle_auto_servant_skills" in attach:
-        result = merge(result, {"skill_policy": {
-            "auto_servant_skills": attach["native_battle_auto_servant_skills"],
-        }})
-    overrides = attach.get("native_strategy_overrides", {})
-    if isinstance(overrides, str):
-        try:
-            overrides = json.loads(overrides.strip() or "{}")
-        except json.JSONDecodeError as exc:
-            raise ValueError("补牌策略微调必须为 JSON 对象") from exc
-    if not isinstance(overrides, dict):
-        raise ValueError("补牌策略微调必须为 JSON 对象")
-    if overrides:
-        result = merge(result, {"card_policy": {"native_strategy": overrides}})
-    # 独立UI开关/预算最后应用；微调仍可编辑目标从者与所需卡色。
-    opening_override = {}
-    if "native_battle_opening_hand_enabled" in attach:
-        opening_override["enabled"] = attach["native_battle_opening_hand_enabled"]
-    if "native_battle_opening_hand_max_wait_turns" in attach:
-        opening_override["max_wait_turns"] = attach["native_battle_opening_hand_max_wait_turns"]
-    if opening_override:
-        result = merge(result, {"card_policy": {"native_strategy": {
-            "opening_hand": opening_override,
-        }}})
-    return result
+                                       share_data: dict | None = None) -> dict:
+    return settings.battle_params(context.get_node_data, node_name, param, share_data) if node_name else param
 
 
 @AgentServer.custom_recognition("support_fallback_active")
@@ -709,28 +522,8 @@ def _battle_setup_from_chaldea_share(
 
 
 def _share_data_from_param(param: dict, *, cached_only: bool = False) -> dict | None:
-    """Obtain one document for its actions, identities, and global strategy."""
-    share = param.get("chaldea_share")
-    if isinstance(share, dict):
-        mfaalog.info(f"[auto_battle] 使用离线注入的 chaldea_share")
-        return share
-
-    source = param.get("chaldea_import_source") or param.get("chaldea_import_source_file")
-    if isinstance(source, str) and source.strip():
-        if cached_only:
-            return try_read_cached_share(source.strip())
-        mfaalog.info(f"[auto_battle] chaldea_import_source 开始下载/解码: {source[:100]}...")
-        share_data, quest_id, team_id = fetch_share_data(source.strip())
-        mfaalog.info(f"[auto_battle] fetch_share_data 结果: ok={share_data is not None} quest_id={quest_id} team_id={team_id}")
-        if not share_data:
-            mfaalog.error(f"[auto_battle] 队伍下载/解码失败, 终止任务: source={source[:100]}")
-            raise TeamFetchError(
-                f"[Chaldea] 队伍接口无匹配数据: team_id={team_id}, "
-                f"请检查链接/ID是否正确, 或稍后重试"
-            )
-        return share_data
-
-    return None
+    return battle_share.resolve_share(param, read_cached=try_read_cached_share,
+                                      fetch=None if cached_only else fetch_share_data)
 
 
 def can_defer_unconfigured_reserves(context, snapshot) -> bool:
@@ -807,11 +600,6 @@ def can_defer_unconfigured_reserves(context, snapshot) -> bool:
     return True
 
 
-class TeamFetchError(RuntimeError):
-    """Chaldea 队伍下载/解码失败, 任务应终止并提示用户。"""
-    pass
-
-
 def _build_plan_from_share(share: dict) -> BattlePlan | None:
     return _build_plan_and_roster_from_share(share)[0]
 
@@ -840,47 +628,9 @@ def _build_plan_and_roster_from_share(
 
 
 def _roster_from_share(share: dict) -> tuple[str | None, ...] | None:
-    """Extract six semantic formation slots from Chaldea BattleShareData."""
-    members = formation_members(share)
-    if members is None:
-        return None
-    return tuple(
-        canonical_servant_id(member.get("svtId")) if isinstance(member, dict) else None
-        for member in members
-    )
+    return settings.roster_from_share(share, canonical=canonical_servant_id)
 
 
-def _merge_rosters(
-    initial_formation,
-    chaldea_roster: tuple[str | None, ...] | None,
-) -> tuple[str | None, ...]:
-    """Merge visual and Chaldea evidence without hiding identity conflicts."""
-    visual = None
-    if initial_formation is not None:
-        visual = tuple(
-            canonical_servant_id(slot.servant_id) if slot.status == "identified" else None
-            for slot in initial_formation.slots
-        )
-    if chaldea_roster is not None:
-        chaldea_roster = tuple(canonical_servant_id(sid) for sid in chaldea_roster)
-    if visual is None:
-        return chaldea_roster or (None,) * 6
-    if chaldea_roster is None:
-        return visual
-
-    merged: list[str | None] = []
-    for index, (seen, planned) in enumerate(zip(visual, chaldea_roster), start=1):
-        if (getattr(initial_formation, "source", "") == CONTINUOUS_FORMATION_SOURCE
-                and initial_formation.slots[index - 1].is_support and seen is None):
-            # 本场未识别的助战不能从旧攻略回填；其余自有成员照常合并。
-            merged.append(None)
-            continue
-        if seen is not None and planned is not None and seen != planned:
-            mfaalog.warning(
-                f"[auto_battle] roster conflict at slot {index}: "
-                f"formation={seen} chaldea={planned}; owner mapping disabled for this slot"
-            )
-            merged.append(None)
-        else:
-            merged.append(seen or planned)
-    return tuple(merged)
+def _merge_rosters(initial_formation, chaldea_roster):
+    return settings.merge_rosters(initial_formation, chaldea_roster,
+                                  canonical=canonical_servant_id, warn=mfaalog.warning)

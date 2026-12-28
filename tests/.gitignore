@@ -3,6 +3,7 @@
 !test_*.py
 !run_maa_battle_editor_integration.py
 !formation_test_support.py
+!story_fixtures.py
 !requirements.txt
 !unit/
 !component/
@@ -77,6 +78,7 @@
 # Anonymous forced-dialogue options and the real enabled SKIP button.
 !fixtures/main_story/
 !fixtures/main_story/cn_mictlan_*.png
+!fixtures/main_story/cn_dubai_rois.npz
 !fixtures/main_story/cn_forced_choices_generic.png
 !fixtures/main_story/cn_story_skip_enabled.png
 !fixtures/main_story/cn_forced_choice_wait.png

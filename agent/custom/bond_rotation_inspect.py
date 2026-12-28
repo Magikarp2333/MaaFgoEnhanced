@@ -5,9 +5,11 @@ import re
 import unicodedata
 
 import numpy as np
+from maa.define import MaaAdbInputMethodEnum
 from maa.pipeline import JOCR
 
 import mfaalog
+from fresh_frame import EmptyFrame, capture
 
 
 _EDIT = "羁绊换人-等待编队编辑"
@@ -95,14 +97,28 @@ def _flame_entry(context, image, anchor):
     return left + 33, top + 8, 32, 10
 
 
-def _open(context, slot, *, confirm):
+def detail_press(controller, target, duration=None):
+    """AdbShell 会把 LongPress 降级成单击。用同点滑动保持按压，避免误选从者。"""
+    info = getattr(controller, "info", None)
+    if (isinstance(info, dict) and info.get("type") == "adb"
+            and info.get("input_methods") == MaaAdbInputMethodEnum.AdbShell):
+        # 起终点必须固定，不能让框架分别在矩形内随机取点。
+        point = [*target[:2], 1, 1]
+        return {"type": "Swipe", "param": {"begin": point, "end": point, "duration": duration or 3000}}
+    params = {"target": target}
+    if duration is not None:
+        params["duration"] = duration
+    return {"type": "LongPress", "param": params}
+
+
+def _open(context, slot, *, confirm, controller):
     from formation_action import SLOT_ROIS
 
     x, y, w, h = SLOT_ROIS[slot - 1]
     target = [round(x + w / 2), round(y + h / 2), 1, 1]
     error = f"未能打开{slot}号位的从者详情，无法检查羁绊。请确认该位置是自有从者，且长按头像能打开详情后重试。"
     _step(context, _OPEN_CONFIRM if confirm else _OPEN, error,
-          {"action": {"type": "LongPress", "param": {"target": target}}})
+          {"action": detail_press(controller, target)})
 
 
 def _close(context, slot, *, confirm):
@@ -120,13 +136,24 @@ def _observe(context, controller, slot, *, confirm, opening=False, allow_missing
         read_error = f"未能确认{slot}号位的羁绊等级和上限。请检查从者详情中的羁绊数字是否完整显示后重试。"
     previous = None
     missing_frames = 0
+    empty_frames = 0
     for attempt in range(20 if confirm else 8):
         if attempt:
             _step(context, _WAIT, read_error)
         if context.tasker.stopping:
             raise RuntimeError("任务已停止，已取消羁绊检查。")
         try:
-            image = controller.post_screencap().wait().get()
+            image = capture(controller)
+        except EmptyFrame as exc:
+            previous = None
+            empty_frames += 1
+            if empty_frames >= 3 or attempt + 1 == (20 if confirm else 8):
+                raise RuntimeError(f"bond_capture_failed: {slot}号位详情截图为空，已停止。") from exc
+            continue
+        except Exception as exc:
+            raise RuntimeError(f"bond_capture_failed: {slot}号位详情取帧失败，已停止。{exc}") from exc
+        empty_frames = 0
+        try:
             if opening:
                 # 详情页的标签只用于定位普通 / 冠位入口。
                 anchor = _detail_anchor(context, image)
@@ -135,7 +162,7 @@ def _observe(context, controller, slot, *, confirm, opening=False, allow_missing
             else:
                 in_detail, value = _read_progress(context, image)
         except Exception as exc:
-            raise RuntimeError(read_error) from exc
+            raise RuntimeError(f"bond_recognition_failed: {read_error} {exc}") from exc
         if context.tasker.stopping:
             raise RuntimeError("任务已停止，已取消羁绊检查。")
         if value is not None and value == previous:
@@ -149,10 +176,11 @@ def _observe(context, controller, slot, *, confirm, opening=False, allow_missing
 
     # 未识别到详情页时不能盲按返回，这可能会取消正在编辑的队伍。
     if not in_detail:
-        raise RuntimeError(f"未能确认{slot}号位的从者详情，无法检查羁绊。请核对当前画面和从者后重试。")
+        raise RuntimeError(f"bond_detail_not_ready: 未能确认{slot}号位的从者详情，无法检查羁绊。请核对当前画面和从者后重试。")
     if not confirm:
         _close(context, slot, confirm=False)
-    raise RuntimeError(read_error)
+    reason = "bond_entry_unconfirmed" if opening else "bond_ocr_unconfirmed"
+    raise RuntimeError(f"{reason}: {read_error}")
 
 
 def _validate_slots(slots):
@@ -175,7 +203,7 @@ def inspect_bonds(context, slots: list[int], *, controller=None, confirm=False) 
         _step(context, _EDIT, "未能确认编队编辑页，无法长按从者检查羁绊。请确认点击“变更配置”能进入显示“决定”的编辑页后重试。")
     result = {}
     for slot in dict.fromkeys(slots):
-        _open(context, slot, confirm=confirm)
+        _open(context, slot, confirm=confirm, controller=controller)
         level, limit = _observe(context, controller, slot, confirm=confirm)
         _close(context, slot, confirm=confirm)
         mfaalog.info(f"[羁绊检查] {slot}号位羁绊 {level}/{limit}")
@@ -183,13 +211,28 @@ def inspect_bonds(context, slots: list[int], *, controller=None, confirm=False) 
     return result
 
 
-def open_flame_detail(context, controller, slot, level: int | None) -> tuple[int, int, int, int] | None:
+def inspect_confirmed_pair(context, controller, slot):
+    """Read both numbers twice and come back to the party without opening the unlock page."""
+    _validate_slots([slot])
+    _step(context, _CONFIRM, "无法确认队伍确认页")
+    _open(context, slot, confirm=True, controller=controller)
+    pair = _observe(context, controller, slot, confirm=True)
+    _close(context, slot, confirm=True)
+    return pair
+
+
+def open_flame_detail(context, controller, slot, level: int | None, *, expected_pair=None) -> tuple[int, int, int, int] | None:
     """由队伍确认页进入详情，只核对上限开放入口，不点击或消耗道具。"""
     _validate_slots([slot])
     if level is not None and (type(level) is not int or not 10 <= level < 15):
         raise ValueError(f"无法为{slot}号位使用梦火。请检查该从者是否已满羁绊且上限在 10 至 14 级。")
     _step(context, _CONFIRM, "未能确认队伍确认页，无法安全使用梦火。请返回显示开始任务按钮的编队后重试。")
-    _open(context, slot, confirm=True)
+    _open(context, slot, confirm=True, controller=controller)
+    if expected_pair is not None:
+        pair = _observe(context, controller, slot, confirm=True)
+        if pair != expected_pair:
+            _close(context, slot, confirm=True)
+            raise ValueError(f"{slot}号位羁绊读数为 {pair[0]}/{pair[1]}，不符合指定上限，未使用梦火。")
     return _observe(context, controller, slot, confirm=True, opening=True, allow_missing=level is None)
 
 

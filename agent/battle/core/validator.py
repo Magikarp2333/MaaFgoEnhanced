@@ -263,6 +263,8 @@ def validate_card_action(
     """校验 COMMAND_SELECTION 阶段的三张卡及目标。"""
     if not state.command_ready(profile.min_scene_confidence):
         return Verdict(False, "scene_not_command_selection", fatal=False)
+    if not action.picks:
+        return Verdict(False, "need_exactly_3_picks")
     if not state.cards_ready(profile.min_card_confidence):
         return Verdict(False, "cards_not_confident", fatal=False)
     if action.servant_skills or action.master_skills or action.order_change is not None:

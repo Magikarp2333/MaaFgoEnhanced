@@ -1,0 +1,55 @@
+{
+  "原生活动-爬塔": {
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "native_event"
+      }
+    },
+    "attach": {
+      "limit": 1
+    },
+    "next": [],
+    "on_error": []
+  },
+  "原生活动-大奥": {
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "native_event"
+      }
+    },
+    "attach": {
+      "limit": 1
+    },
+    "next": [],
+    "on_error": []
+  },
+  "原生活动-巧克力": {
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "native_event"
+      }
+    },
+    "attach": {
+      "limit": 1
+    },
+    "next": [],
+    "on_error": []
+  },
+  "原生活动-挖矿": {
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "native_event"
+      }
+    },
+    "attach": {
+      "limit": 1,
+      "oneClick": true
+    },
+    "next": [],
+    "on_error": []
+  }
+}

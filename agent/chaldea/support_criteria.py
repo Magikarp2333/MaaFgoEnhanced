@@ -100,8 +100,8 @@ def _equip_group(item, source_slot, resolve_name, target_slot=None):
     extra = stored.get("candidates") if isinstance(stored, dict) else None
     if extra is None:
         extra = []
-    if not isinstance(extra, list) or len(extra) > 2:
-        raise ValueError(f"助战第{source_slot}格礼装最多支持首选及两个额外候选")
+    if not isinstance(extra, list) or len(extra) > 31:
+        raise ValueError(f"助战第{source_slot}格礼装最多支持 32 项")
     if extra and primary is None:
         raise ValueError(f"助战第{source_slot}格礼装有候选但缺少有效首选")
     if extra:
@@ -162,8 +162,8 @@ def build_support_criteria(share_data, servant_map, resolve_name=get_equip_name)
             extra = stored.get("candidates") if isinstance(stored, dict) else None
             if extra is None:
                 continue
-            if not isinstance(extra, list) or len(extra) > 2:
-                raise ValueError(f"第{slot}格礼装 candidates 必须是最多两项的数组")
+            if not isinstance(extra, list) or len(extra) > 31:
+                raise ValueError(f"第{slot}格礼装 candidates 必须是最多 31 项的数组")
             if not extra:
                 continue
             if str(member.get("supportType") or "").lower() not in SUPPORT_TYPES:
@@ -234,6 +234,9 @@ def build_support_criteria(share_data, servant_map, resolve_name=get_equip_name)
         # consumes ce_groups so alternatives never become cross-cell ANDs.
         "ce_specs": [group["candidates"][0] for group in groups],
         "ce_groups": groups,
+        "swap_ce": grand and support.get("maaSwapCE") is True,
+        "friend_only": support.get("maaFriendOnly") is True,
+        "tags": support.get("maaTags", []),
         "active": [0] * 3 if any_servant else _levels(support.get("skillLvs"), 3, "主动技能"),
         "passive": [0] * 5 if any_servant else _levels(support.get("appendLvs"), 5, "追加技能"),
         "np_level": 0 if any_servant else _level(support.get("tdLv"), "宝具等级", 5),

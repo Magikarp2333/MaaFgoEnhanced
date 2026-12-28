@@ -9,14 +9,18 @@ import sys
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 from maa.context import Context
-import mfaalog
 
 # 确保 custom 目录在 sys.path 中
 _custom_dir = os.path.dirname(os.path.abspath(__file__))
 if _custom_dir not in sys.path:
     sys.path.insert(0, _custom_dir)
 
+_agent_dir = os.path.dirname(_custom_dir)
+if _agent_dir not in sys.path:
+    sys.path.insert(0, _agent_dir)
+
 import mfaalog
+from modules.bbc.conversion import battle_override, chaldea_source
 
 
 @AgentServer.custom_action("import_chaldea_team")
@@ -40,14 +44,8 @@ class ImportChaldeaTeam(CustomAction):
                 return CustomAction.RunResult(success=False)
             
             attach_data = node_data.get('attach', {})
-            # 单一输入框: 链接/ID/本地文件路径合用 chaldea_import_source,
-            # 兼容旧版分离字段的 chaldea_import_source_file
-            chaldea_import_source = str(
-                attach_data.get('chaldea_import_source')
-                or attach_data.get('chaldea_import_source_file')
-                or ''
-            ).strip()
-            
+            chaldea_import_source = chaldea_source(attach_data)
+
             # 验证必需参数
             if not chaldea_import_source:
                 mfaalog.error("[ImportChaldeaTeam] 未提供 Chaldea 来源参数")
@@ -65,14 +63,8 @@ class ImportChaldeaTeam(CustomAction):
             mfaalog.info(f"[ImportChaldeaTeam] 转换成功，生成配置文件: {converted_filename}")
             
             # 通过 pipeline_override 更新后续节点的 bbc_team_config
-            context.override_pipeline({
-                "执行BBC任务": {
-                    "attach": {
-                        "bbc_team_config": converted_filename
-                    }
-                }
-            })
-            
+            context.override_pipeline(battle_override(converted_filename))
+
             mfaalog.info(f"[ImportChaldeaTeam] 已更新 pipeline，使用配置: {converted_filename}")
             
             return CustomAction.RunResult(success=True)

@@ -1,0 +1,166 @@
+{
+  "option": {
+    "Box采集页面": {
+      "type": "select",
+      "label": "扫描模式",
+      "description": "自动扫描从终端核验自己的好友 ID。单独核验也可从好友搜索页启动。首次接续前请确认本机原库存确实属于当前账号。",
+      "default": "一键全量扫描（终端首页）",
+      "cases": [
+        {
+          "name": "一键全量扫描（终端首页）",
+          "label": "一键全量扫描（终端首页）",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "full"
+              }
+            }
+          }
+        },
+        {
+          "name": "核验好友 ID 并切换 Box",
+          "label": "核验好友 ID 并切换 Box",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "bind"
+              }
+            }
+          }
+        },
+        {
+          "name": "首次绑定并接续本机旧库",
+          "label": "首次绑定并接续本机旧库",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "bind_legacy"
+              }
+            }
+          }
+        },
+        {
+          "name": "缺项补扫（终端首页）",
+          "label": "缺项补扫（终端首页）",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "repair"
+              }
+            }
+          }
+        },
+        {
+          "name": "继续中断的扫描（终端首页）",
+          "label": "继续中断的扫描（终端首页）",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "resume"
+              }
+            }
+          }
+        },
+        {
+          "name": "宝具等级（宝具强化选择页）",
+          "label": "宝具等级（宝具强化选择页）",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "np"
+              }
+            }
+          }
+        },
+        {
+          "name": "从者等级、再临（灵基一览）",
+          "label": "从者等级、再临（灵基一览）",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "levels"
+              }
+            }
+          }
+        },
+        {
+          "name": "三个主动技能（技能强化选择页）",
+          "label": "三个主动技能（技能强化选择页）",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "skills"
+              }
+            }
+          }
+        },
+        {
+          "name": "五个追加技能（追加技能选择页）",
+          "label": "五个追加技能（追加技能选择页）",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "append"
+              }
+            }
+          }
+        },
+        {
+          "name": "御主礼装等级（御主装备选择页）",
+          "label": "御主礼装等级（御主装备选择页）",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "mystic"
+              }
+            }
+          }
+        },
+        {
+          "name": "概念礼装等级、满破（灵基一览）",
+          "label": "概念礼装等级、满破（灵基一览）",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "equips"
+              }
+            }
+          }
+        },
+        {
+          "name": "逐个读取宝具、芙芙、羁绊（灵基一览）",
+          "label": "逐个读取宝具、芙芙、羁绊（灵基一览）",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "details"
+              }
+            }
+          }
+        },
+        {
+          "name": "强化任务总列表",
+          "label": "强化任务总列表",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "rank"
+              }
+            }
+          }
+        },
+        {
+          "name": "幕间物语总列表",
+          "label": "幕间物语总列表",
+          "pipeline_override": {
+            "国服Box练度扫描": {
+              "attach": {
+                "stage": "interlude"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

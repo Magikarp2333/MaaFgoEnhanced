@@ -1,8 +1,21 @@
 from enum import Enum, auto
 from time import monotonic, sleep
 
-import mfaalog
-from platform_waits import platform_timeout
+if __package__ and __package__.endswith(".custom"):
+    from . import mfaalog
+    from .platform_waits import platform_timeout
+    from ..modules.events import lottery
+else:
+    # 旧的独立回放入口只添加 agent/custom，平台等待和活动模块位于 agent/。
+    import sys
+    from pathlib import Path
+
+    _agent = str(Path(__file__).resolve().parents[1])
+    if _agent not in sys.path:
+        sys.path.insert(0, _agent)
+    import mfaalog
+    from platform_waits import platform_timeout
+    from modules.events import lottery
 
 
 class LotteryResult(Enum):
@@ -11,26 +24,14 @@ class LotteryResult(Enum):
     FAILED = auto()
 
 
-_BOX_FULL = "无限池-礼物盒已满"
-_INSUFFICIENT_TICKETS = "无限池-抽奖券不足"
-_INSUFFICIENT_DIALOG_DONE = "无限池-结束抽奖"
-_RESULT = "无限池-处理抽取结果"
-_RESULT_VISIBLE = "无限池-抽取结果返回文字"
-_CURRENT_RESULT = "无限池-当前抽取结果"
-_DRAW_NOTICE = "无限池-抽取中提示"
-_POOL_RESTORED = "无限池-结算后奖池已恢复"
 _RETRY_RESULT_BACK = "无限池-重试返回抽取结果"
-_RESET = "无限池-重置后恢复抽奖"
 _REWARD_PICKER = "无限池-等待确认活动"
 _PICK_REWARD_BANNER = "无限池-点击奖池候选横幅"
-_DRAW_NODES = (
-    "无限池-长按百抽", "无限池-长按连续生成", "无限池-抽取百个", "无限池-抽取十个",
-    "无限池-抽取剩余批量", "无限池-抽取一个",
-)
-_STEP_NODES = (
-    _BOX_FULL, _INSUFFICIENT_TICKETS, _INSUFFICIENT_DIALOG_DONE,
-    _RESULT, _RESET, _DRAW_NOTICE, *_DRAW_NODES,
-)
+
+
+def _hit(context, image, node):
+    detail = context.run_recognition(node, image)
+    return detail is not None and detail.hit
 
 
 def _run(context, entry, pipeline_override=None):
@@ -71,9 +72,7 @@ def _ticket_count(context, image):
     recognized = context.run_recognition("无限池-抽奖券读数", image)
     if not recognized or not recognized.hit:
         return None
-    text = getattr(recognized.best_result, "text", "") or ""
-    digits = text.replace(",", "").replace("，", "").strip()
-    return int(digits) if digits.isdecimal() else None
+    return lottery.parse_tickets(getattr(recognized.best_result, "text", ""))
 
 
 def _draw_confirmed(context, controller, before):
@@ -81,52 +80,40 @@ def _draw_confirmed(context, controller, before):
     deadline = monotonic() + platform_timeout(14.0, 24.0)
     while monotonic() < deadline and not context.tasker.stopping:
         image = _frame(controller)
-        if image is not None:
-            for node in (_BOX_FULL, _CURRENT_RESULT, _RESULT_VISIBLE, _DRAW_NOTICE):
-                detail = context.run_recognition(node, image)
-                if detail is not None and detail.hit:
-                    return True
-            remaining = _ticket_count(context, image)
-            # 结算页右上也可能出现奖励数字，只有在已确认的奖池主页才比较余额。
-            if before is not None and remaining is not None and remaining < before:
-                pool = context.run_recognition(_POOL_RESTORED, image)
-                if pool is not None and pool.hit:
-                    return True
+        if image is not None and lottery.draw_confirmed(
+                before, lambda node: _hit(context, image, node), lambda: _ticket_count(context, image)):
+            return True
         sleep(0.25)
     return False
 
 
 def _wait_after_result(context, controller):
     """等待结算返回。演出中持续显示「返回」时，先等转场再确认是否重试。"""
-    terminal_nodes = (_POOL_RESTORED, _BOX_FULL, _DRAW_NOTICE)
     retry_wait = platform_timeout(4.0, 7.0)
     wait_after_last_try = platform_timeout(12.0, 18.0)
-    for attempt, wait in enumerate((retry_wait, retry_wait, wait_after_last_try)):
+    waits = (retry_wait,) * lottery.RETURN_RETRIES + (wait_after_last_try,)
+    for attempt, wait in enumerate(waits):
         deadline = monotonic() + wait
         last_frame = None
         while monotonic() < deadline and not context.tasker.stopping:
             last_frame = _frame(controller)
-            if last_frame is not None:
-                for node in terminal_nodes:
-                    detail = context.run_recognition(node, last_frame)
-                    if detail is not None and detail.hit:
-                        return True
+            if last_frame is not None and lottery.result_closed(lambda node: _hit(context, last_frame, node)):
+                return True
             sleep(0.25)
 
-        if attempt == 2 or context.tasker.stopping:
+        if attempt == lottery.RETURN_RETRIES or context.tasker.stopping:
             break
         if last_frame is None:
             continue
         # Pipeline 会在最新画面重新识别「返回」。若已在过渡中，不能补点旧坐标。
-        detail = context.run_recognition(_RESULT, last_frame)
-        if detail is not None and detail.hit:
+        if _hit(context, last_frame, lottery.RESULT):
             _run(context, _RETRY_RESULT_BACK)
     return False
 
 
 def run_lottery(context, controller):
     """运行一段连续抽奖，在礼物盒满或抽奖券不足时停留于已确认的页面。"""
-    for node in (_BOX_FULL, _REWARD_PICKER):
+    for node in (lottery.BOX_FULL, _REWARD_PICKER):
         context.clear_hit_count(node)
     entered = _run(context, "无限池-进入")
     if not entered and _recover_notices(context):
@@ -140,31 +127,28 @@ def run_lottery(context, controller):
                 "请核对「无限池」下的「活动名」，或手动打开有抽取按钮的奖池页面后重试。"
             )
         return LotteryResult.FAILED
-    if context.get_hit_count(_BOX_FULL):
+    if context.get_hit_count(lottery.BOX_FULL):
         return LotteryResult.BOX_FULL
 
     while not context.tasker.stopping:
         image = _frame(controller)
         before = _ticket_count(context, image)
-        # 单位券的窄字形在组合批量 OCR 中可能漏读。独立读数后，用同一帧确认
-        # 已回到奖池主页，避免把抽取结果或其它界面上的数值当作可用余额。
-        if before is not None and before < 2:
-            pool = context.run_recognition(_POOL_RESTORED, image)
-            if pool is not None and pool.hit:
-                mfaalog.info(f"[无限池] 剩余抽奖道具 {before} 个，不足单次抽取所需的 2 个")
-                return LotteryResult.EXHAUSTED
-        for node in _STEP_NODES:
+        if lottery.insufficient_tickets(before, lambda node: _hit(context, image, node)):
+            mfaalog.info(f"[无限池] 剩余抽奖道具 {before} 个，不足单次抽取所需的 {lottery.TICKETS_PER_DRAW} 个")
+            return LotteryResult.EXHAUSTED
+        for node in lottery.STEP_NODES:
             context.clear_hit_count(node)
         if not _run(context, "无限池-连续抽取"):
             if _recover_notices(context):
                 continue
             break
-        hits = {node for node in _STEP_NODES if context.get_hit_count(node)}
-        if _BOX_FULL in hits:
+        hits = {node for node in lottery.STEP_NODES if context.get_hit_count(node)}
+        step = lottery.next_step(hits)
+        if step is lottery.LotteryStep.BOX_FULL:
             return LotteryResult.BOX_FULL
-        if hits & {_INSUFFICIENT_TICKETS, _INSUFFICIENT_DIALOG_DONE}:
+        if step is lottery.LotteryStep.EXHAUSTED:
             return LotteryResult.EXHAUSTED
-        if _RESULT in hits:
+        if step is lottery.LotteryStep.WAIT_RETURN:
             if _wait_after_result(context, controller) or _recover_notices(context):
                 continue
             if not context.tasker.stopping:
@@ -173,9 +157,9 @@ def run_lottery(context, controller):
                     "请等演出结束，点击左上角的「返回」后重试。"
                 )
             return LotteryResult.FAILED
-        if _RESET in hits or _DRAW_NOTICE in hits:
+        if step is lottery.LotteryStep.CONTINUE:
             continue
-        if hits.intersection(_DRAW_NODES):
+        if step is lottery.LotteryStep.VERIFY_DRAW:
             if _draw_confirmed(context, controller, before) or _recover_notices(context):
                 continue
             if not context.tasker.stopping:

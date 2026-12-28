@@ -17,6 +17,9 @@ import mfaalog
 
 def close_bbc_processes(*, scan_cmdline: bool) -> bool:
     try:
+        if "MAAFGO_PROJECT_DEVICE" in os.environ:
+            from battle_editor.project_bbc import managed_project
+            return managed_project().stop()
         mfaalog.info("[StopBbc] 正在终止 BBC 进程...")
         killed_count = 0
         attributes = ["name", "cmdline"] if scan_cmdline else ["name"]

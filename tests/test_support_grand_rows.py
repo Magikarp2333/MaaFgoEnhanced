@@ -96,6 +96,42 @@ class GrandSupportRowsTests(unittest.TestCase):
         self.assertEqual(ctx.entries, ["助战刷新", "助战刷新"])
         action._swipe.assert_not_called()
 
+    def test_cn_friend_rounds_keep_filters_and_report_rejections_and_refresh(self):
+        missed, normal, selected = frame("grand"), frame("normal"), frame("grand")
+        icon = np.random.default_rng(16).integers(0, 256, (20, 20, 3), dtype=np.uint8)
+        selected[0][310:330, 1120:1140] = icon
+        with patch("battle.perception.formation_filters.template", return_value=icon):
+            action, ctx = self.search([missed, missed], [normal, normal], [selected, selected],
+                                      cn_grand_friend_only=True)
+        self.assertEqual(ctx.entries, ["助战刷新"])
+        self.assertEqual([c.kwargs["after_friend_swipe"] for c in action._shot_frames.call_args_list],
+                         [False, True, False])
+        reports = [c.args[0] for c in support.mfaalog.diagnostic.call_args_list if "查找统计" in c.args[0]]
+        self.assertEqual(len(reports), 2)
+        self.assertIn("'好友或标签未通过': 2", reports[0])
+        self.assertIn("'刷新':", reports[0])
+        self.assertNotIn("好友或标签未通过", reports[1])
+        self.assertIn("轮次=2 结果=选中", reports[1])
+        self.assertIn("'技能前候选': 2", reports[1])
+        action._tap.assert_called_once()
+
+    def test_friend_marker_is_checked_once_at_the_correct_row_position(self):
+        from battle.perception.formation_filters import eligible, support_filters
+        icon = np.random.default_rng(17).integers(0, 256, (20, 20, 3), dtype=np.uint8)
+        grand, normal = frame("grand")[0], frame("normal")[0]
+        grand[310:330, 1120:1140] = icon
+        normal[212:232, 988:1008] = icon
+        for criteria, cn, yes, no in (
+                ({"support_type": "grand"}, True, grand, normal),
+                ({"support_type": "grand", "friend_only": True}, True, grand, normal),
+                ({"support_type": "normal", "friend_only": True}, False, normal, grand)):
+            with patch("battle.perception.formation_filters.template", return_value=icon):
+                filters = support_filters(criteria, cn_grand_friend=cn)
+            self.assertEqual(len(filters), 1)
+            self.assertTrue(eligible(yes, 39, 188, filters))
+            self.assertFalse(eligible(no, 39, 188, filters))
+            self.assertFalse(eligible(frame("grand")[0], 39, 188, filters))
+
     def test_unconfirmed_frames_do_not_trigger_early_refresh(self):
         normal, hit = frame("normal"), frame("grand")
         mixed, boxes = frame("normal", "grand")

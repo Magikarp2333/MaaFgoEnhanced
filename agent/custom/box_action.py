@@ -24,9 +24,7 @@ attach 参数（pipeline 节点「执行整理礼物盒」定义默认值，opti
     "base" -> resource/base/image/整理礼物盒/ (日服)
 """
 import os
-import re
 import time
-from enum import Enum, auto
 
 import numpy as np
 import cv2
@@ -36,15 +34,24 @@ from maa.custom_action import CustomAction
 from maa.context import Context
 from maa.pipeline import JOCR
 
-import mfaalog
-from lottery_action import (
-    LotteryResult,
-    enter_giftbox_from_lottery,
-    leave_lottery_for_main,
-    run_lottery,
-)
-from platform_waits import platform_timeout
-from resource_package import resolve_resource_package
+if __package__ and __package__.endswith(".custom"):
+    from ..modules.rewards import giftbox
+    from . import mfaalog
+    from .lottery_action import LotteryResult, enter_giftbox_from_lottery, leave_lottery_for_main, run_lottery
+    from .platform_waits import platform_timeout
+    from .resource_package import resolve_resource_package
+else:
+    import sys
+    from pathlib import Path
+
+    _agent = str(Path(__file__).resolve().parents[1])
+    if _agent not in sys.path:
+        sys.path.insert(0, _agent)
+    from modules.rewards import giftbox
+    import mfaalog
+    from lottery_action import LotteryResult, enter_giftbox_from_lottery, leave_lottery_for_main, run_lottery
+    from platform_waits import platform_timeout
+    from resource_package import resolve_resource_package
 
 BASE_W, BASE_H = 1280, 720
 
@@ -104,9 +111,9 @@ RGB_UNSELECTED = (61, 112, 196)   # 蓝
 RGB_SELECTED = (215, 215, 215)    # 灰
 
 TH_TEMPLATE = 0.65     # 模板匹配阈值
-FILTER_GET_SCROLLS_PER_BATCH = 10  # 从本批首次勾选后开始计数
-MAX_FILTER_GET_BATCH = 60
-MAX_FILTER_GET_SCROLLS = 600       # 整次整理的下滑上限，包含寻找第一堆的下滑
+FILTER_GET_SCROLLS_PER_BATCH = giftbox.FILTER_GET_SCROLLS_PER_BATCH
+MAX_FILTER_GET_BATCH = giftbox.MAX_FILTER_GET_BATCH
+MAX_FILTER_GET_SCROLLS = giftbox.MAX_FILTER_GET_SCROLLS
 
 # ==================== 贩卖狗粮（灵基变还）坐标（基准 720p，待实测校准）====================
 # 滑动全选轨迹：长按第一张卡片 → 右滑到最右 → 下滑到最下（框选整屏宫格）
@@ -115,7 +122,7 @@ SWIPE_SELECT_RIGHT = 964           # 右滑终点 x（宫格最右）
 SWIPE_SELECT_BOTTOM = 700          # 下滑终点 y（贴近屏幕底，触发列表滚动）
 SWIPE_SCROLL_TIMES = 3             # 停在底部触发滚动后，再补滑的次数
 TAP_SELL_JD = (1153, 671)          # 「决定」按钮（多选后点它，判断是否选中）
-MAX_SELL_ROUND = 300               # 贩卖最大循环轮数
+MAX_SELL_ROUND = giftbox.MAX_SELL_ROUND
 LJBH_NAV_TIMEOUT = platform_timeout(10.0, 20.0)            # 导航到灵基变还后的最大等待时间（秒）
 LJBH_NAV_POLL_INTERVAL = 0.5       # 灵基变还界面检测轮询间隔（秒）
 
@@ -176,34 +183,15 @@ def _ocr_number(context, roi, image):
         return None
     for r in detail.all_results:
         text = (getattr(r, "text", "") or "").strip()
-        m = re.search(r"\d[\d,]*", text)
-        if m:
-            digits = m.group().replace(",", "")
-            if digits.isdigit():
-                return int(digits)
+        value = giftbox.parse_stack(text)
+        if value is not None:
+            return value
     return None
 
 
-# ==================== 核心 Action ====================
-
-class GiftboxFilterResult(Enum):
-    READY = auto()
-    EMPTY = auto()
-    FAILED = auto()
-
-
-class SellResult(Enum):
-    NO_TARGET = auto()
-    SOLD = auto()
-    QP_FULL = auto()
-    FAILED = auto()
-
-
-def _gift_count_change(before, after):
-    """只比较同一容量下的两次有效读数，未知时不推断领取成功。"""
-    if before is None or after is None or before[1] != after[1]:
-        return None
-    return after[0] - before[0]
+GiftboxFilterResult = giftbox.GiftboxFilterResult
+SellResult = giftbox.SellResult
+_gift_count_change = giftbox.gift_count_change
 
 
 @AgentServer.custom_action("execute_boxtask")
@@ -218,22 +206,11 @@ class ExecuteBoxTask(CustomAction):
             attach = node.get("attach") or {}
 
             do_lottery = bool(attach.get("lottery", False))
-            one_key3 = bool(attach.get("one_key3", True))
-            one_key4 = bool(attach.get("one_key4", True))
-            one_key5 = bool(attach.get("one_key5", True))
-            keep3 = bool(attach.get("keep3", False))
-            keep4 = bool(attach.get("keep4", False))
-            keep5 = bool(attach.get("keep5", False))
-            keep3_num = int(attach.get("keep3_num", 5))
-            keep4_num = int(attach.get("keep4_num", 5))
-            keep5_num = int(attach.get("keep5_num", 5))
-            sell3 = bool(attach.get("sell3", False))
-            sell4 = bool(attach.get("sell4", False))
-            sell5 = bool(attach.get("sell5", False))
+            tidy = giftbox.GiftSettings.from_attach(attach)
+            stars = giftbox.sale_stars(attach)
             aqf = bool(attach.get("aqf", True))
-
-            do_tidy = one_key3 or one_key4 or one_key5 or keep3 or keep4 or keep5
-            do_sell = sell3 or sell4 or sell5
+            do_tidy = tidy.enabled
+            do_sell = any(stars)
             if not (do_lottery or do_tidy or do_sell):
                 mfaalog.error(
                     "[无限池/整理礼物盒] 没有可执行的操作。请开启「无限池」，"
@@ -298,11 +275,7 @@ class ExecuteBoxTask(CustomAction):
                 if do_tidy:
                     # 「全部领取」的命中计数会跨循环保留。
                     self._context.clear_hit_count(_ALL_RECEIVE_NODE)
-                    tidy_ok, giftbox_exhausted = self._tidy_giftbox(
-                        one_key3, one_key4, one_key5,
-                        keep3, keep4, keep5,
-                        keep3_num, keep4_num, keep5_num,
-                    )
+                    tidy_ok, giftbox_exhausted = self._tidy_giftbox(*tidy.arguments())
                     if not tidy_ok:
                         return CustomAction.RunResult(success=False)
                     received_any = self._received_any_this_entry()
@@ -312,10 +285,7 @@ class ExecuteBoxTask(CustomAction):
                         # 「全部领取」也可能只触发持有上限。优先比较整理前后的实际件数。
                         before = gift_count
                         gift_count = self._giftbox_count()
-                        change = _gift_count_change(before, gift_count)
-                        if change is not None:
-                            confirmed_space = change < 0
-                            received_any = confirmed_space
+                        received_any, confirmed_space = giftbox.claim_progress(before, gift_count, received_any)
                     if not do_lottery and not received_any:
                         mfaalog.info("[整理礼物盒] 本次进入礼物盒未领取任何内容，任务完成")
                         break
@@ -323,7 +293,7 @@ class ExecuteBoxTask(CustomAction):
                 sell_result = None
                 # 刚完成变还，补领时若没有领到东西且背包未满，无需再去变还。
                 if do_sell and (not resume_tidy or received_any or self._giftbox_full):
-                    sell_result = self._sell_dogfood(sell3, sell4, sell5, aqf, attach.get("single_batch") is True)
+                    sell_result = self._sell_dogfood(*stars, aqf, attach.get("single_batch") is True)
                     if context.tasker.stopping or sell_result is SellResult.FAILED:
                         return CustomAction.RunResult(success=False)
                     if sell_result is SellResult.QP_FULL:
@@ -332,16 +302,15 @@ class ExecuteBoxTask(CustomAction):
                 if do_lottery:
                     if lottery_result is LotteryResult.EXHAUSTED:
                         break
-                    # 奖池在礼物盒 391/400 时就可能预警。领取时的上限则是背包容量。
-                    # 变还只清背包，未确认礼物数减少时先补领；已腾出位置则按正常顺序抽奖。
-                    sold = sell_result is SellResult.SOLD
-                    resume_tidy = self._giftbox_full and sold and not confirmed_space
-                    if not resume_tidy and gift_count and gift_count[0] == gift_count[1]:
+                    step = giftbox.after_cleanup(
+                        bag_full=self._giftbox_full, sold=sell_result is SellResult.SOLD,
+                        confirmed_space=confirmed_space, received_any=received_any, gift_count=gift_count,
+                    )
+                    resume_tidy = step is giftbox.CycleStep.RESUME_TIDY
+                    if step is giftbox.CycleStep.BLOCKED:
                         self._report_blocked_cleanup(gift_count, no_eligible_gifts, sell_result)
                         break
-                    recheck_capacity = not resume_tidy and (
-                        not received_any or (self._giftbox_full and not sold)
-                    )
+                    recheck_capacity = step is giftbox.CycleStep.CHECK_CAPACITY
                     if recheck_capacity:
                         # 回池后正常连续抽取，不关闭容量预警强行抽奖。再次预警时检查有无新礼物。
                         mfaalog.info("[无限池] 回到奖池继续抽取，若再次出现容量提示将复核礼物数")
@@ -374,12 +343,10 @@ class ExecuteBoxTask(CustomAction):
             mfaalog.warning(f"[整理礼物盒] 读取礼物数时发生异常：{error}")
             return None
         if detail and detail.hit:
-            match = re.fullmatch(r"\s*(\d+)\s*[/／]\s*(\d+)\s*件?\s*", detail.best_result.text or "")
-            if match:
-                count, limit = map(int, match.groups())
-                if 0 <= count <= limit and limit > 0:
-                    mfaalog.info(f"[整理礼物盒] 礼物数 {count}/{limit}")
-                    return count, limit
+            reading = giftbox.parse_capacity(detail.best_result.text)
+            if reading is not None:
+                mfaalog.info(f"[整理礼物盒] 礼物数 {reading[0]}/{reading[1]}")
+                return reading
         mfaalog.warning("[整理礼物盒] 未能读出礼物数和容量上限")
         return None
 
@@ -426,24 +393,11 @@ class ExecuteBoxTask(CustomAction):
         self._init_dirs()
         self._init_scale()
 
-        one_key3 = bool(attach.get("one_key3", True))
-        one_key4 = bool(attach.get("one_key4", True))
-        one_key5 = bool(attach.get("one_key5", True))
-        keep3 = bool(attach.get("keep3", False))
-        keep4 = bool(attach.get("keep4", False))
-        keep5 = bool(attach.get("keep5", False))
-        keep3_num = int(attach.get("keep3_num", 5))
-        keep4_num = int(attach.get("keep4_num", 5))
-        keep5_num = int(attach.get("keep5_num", 5))
-
-        if not (one_key3 or one_key4 or one_key5 or keep3 or keep4 or keep5):
+        tidy = giftbox.GiftSettings.from_attach(attach)
+        if not tidy.enabled:
             mfaalog.error("[整理礼物盒] 未选择任何整理操作")
             return False, False, False
-        tidy_ok, giftbox_exhausted = self._tidy_giftbox(
-            one_key3, one_key4, one_key5,
-            keep3, keep4, keep5,
-            keep3_num, keep4_num, keep5_num,
-        )
+        tidy_ok, giftbox_exhausted = self._tidy_giftbox(*tidy.arguments())
         received_any = self._received_any_this_entry()
         return tidy_ok, giftbox_exhausted, received_any
 
@@ -810,11 +764,7 @@ class ExecuteBoxTask(CustomAction):
             return False
         remaining_scrolls = MAX_FILTER_GET_SCROLLS
         for batch in range(MAX_FILTER_GET_BATCH):
-            batch_picked = 0
-            first_pick_page = None
-            last_edge = None
-            last_rows = None
-            stalled = 0
+            scan = giftbox.GiftBatch()
             for page in range(remaining_scrolls + 1):
                 if self._context.tasker.stopping:
                     return False
@@ -845,49 +795,40 @@ class ExecuteBoxTask(CustomAction):
                             mfaalog.warning(f"[整理礼物盒] {i + 3}星狗粮({cx},{cy}) 数字识别失败")
                             continue
                         rows.append((i, cy, num))
-                        if num >= keep_nums[i] or self._is_chosen(img, cx, cy):
+                        if not giftbox.should_pick(num, keep_nums[i], lambda: self._is_chosen(img, cx, cy)):
                             continue
                         # 点击勾选（cx/cy 是实际坐标，勾选框偏移再 ×scale）
                         self._controller.post_click(cx + self._px(CHOSEN_TAP_DX),
                                                     cy + self._py(CHOSEN_TAP_DY)).wait()
                         time.sleep(0.1)
-                        batch_picked += 1
-                        if first_pick_page is None:
-                            first_pick_page = page
+                        scan.record_pick(page)
+                        if scan.picked == 1:
                             mfaalog.info(f"[整理礼物盒] 第 {batch + 1} 批下滑 {page} 次后首次勾选，开始累计领取")
 
                 # 国服 390 件实测滑块下沿从 205 到 676，第十次下滑仅到 284。
                 # 先处理当前页，再确认滑块已到底。短列表可能没有滑块。
-                rows.sort()
                 if not rows:
                     empty = self._context.run_recognition(_FILTER_EMPTY_NODE, img)
                     if empty and empty.hit:
                         return True
-                if page and edge == last_edge and rows == last_rows:
-                    stalled += 1
-                else:
-                    stalled = 0
-                if rows and ((edge is not None and edge >= 674 and stalled) or (edge is None and stalled >= 2)):
-                    if first_pick_page is None:
-                        mfaalog.info("[整理礼物盒] 已检查到列表底部，未发现更多符合领取条件的狗粮")
-                        return True
+                step = scan.observe(page, edge, rows, remaining=remaining_scrolls,
+                                    batch_limit=FILTER_GET_SCROLLS_PER_BATCH)
+                if step is giftbox.ScanStep.DONE:
+                    mfaalog.info("[整理礼物盒] 已检查到列表底部，未发现更多符合领取条件的狗粮")
+                    return True
+                if step is giftbox.ScanStep.SUBMIT:
                     break
-                if stalled >= 3:
+                if step is giftbox.ScanStep.STALLED:
                     if not rows:
                         mfaalog.error("[整理礼物盒] 未能识别狗粮和数量，也未确认列表为空。请检查礼物盒的筛选结果后重试。")
                     else:
                         mfaalog.error("[整理礼物盒] 多次下滑后列表没有前进，无法确认已到底。请检查礼物盒能否正常滚动后重试。")
                     return None
-                # 游戏领取后会回到顶部。找第一堆时的空滑不占用后续十次，
-                # 新增勾选不重新计数，第十次下滑后的画面也要先扫描。
-                if first_pick_page is not None and page - first_pick_page >= FILTER_GET_SCROLLS_PER_BATCH:
-                    break
-                if page >= remaining_scrolls:
+                if step is giftbox.ScanStep.LIMIT:
                     mfaalog.error(f"[整理礼物盒] 已下滑 {MAX_FILTER_GET_SCROLLS} 次，仍未确认整理完成。请检查礼物列表和领取结果后重试。")
                     return None
-                if first_pick_page is None and page and page % 10 == 0:
+                if scan.first_page is None and page and page % 10 == 0:
                     mfaalog.info(f"[整理礼物盒] 已下滑 {page} 次，尚未到底，继续查找可领取的狗粮")
-                last_edge, last_rows = edge, rows
                 detail = self._context.run_task("整理礼物盒-下滑礼物列表")
                 if self._context.tasker.stopping:
                     return False
@@ -898,7 +839,7 @@ class ExecuteBoxTask(CustomAction):
             remaining_scrolls -= page
             self._tap(*TAP_GET_CHOSEN, delay=1.0)
             mfaalog.info(
-                f"[整理礼物盒] 第 {batch + 1} 批首次勾选后下滑 {page - first_pick_page} 次，统一提交领取 {batch_picked} 堆"
+                f"[整理礼物盒] 第 {batch + 1} 批首次勾选后下滑 {page - scan.first_page} 次，统一提交领取 {scan.picked} 堆"
             )
             for _ in range(3):
                 if self._context.tasker.stopping:
@@ -906,9 +847,9 @@ class ExecuteBoxTask(CustomAction):
                 if self._match(TPL_GIFT_FULL) is not None:
                     self._giftbox_full = True
                     # 记录提交量，不能据此推算实际领完了多少堆。
-                    self._selected_received_count += batch_picked
+                    self._selected_received_count += scan.picked
                     mfaalog.warning(
-                        f"[整理礼物盒] 本批提交了 {batch_picked} 堆狗粮，背包空间不足，未能全部领取。"
+                        f"[整理礼物盒] 本批提交了 {scan.picked} 堆狗粮，背包空间不足，未能全部领取。"
                         "腾出背包空间后可继续整理礼物盒。"
                     )
                     self._dismiss_giftbox_full()
@@ -919,7 +860,7 @@ class ExecuteBoxTask(CustomAction):
                     time.sleep(1.0)
                     break
                 time.sleep(0.5)
-            self._selected_received_count += batch_picked
+            self._selected_received_count += scan.picked
         mfaalog.error(f"[整理礼物盒] 已检查 {MAX_FILTER_GET_BATCH} 批，仍未确认整理完成。请检查礼物列表和领取结果后重试。")
         return None
 
@@ -1023,8 +964,8 @@ class ExecuteBoxTask(CustomAction):
             if not aqf and self._match(TPL_QP_FULL) is not None:
                 mfaalog.warning("[整理礼物盒] QP 已满，按设置停止贩卖")
                 return SellResult.QP_FULL
-            if (detail is None or not detail.status.succeeded
-                    or self._context.get_hit_count(_SALE_REWARD_CLOSED_NODE) <= closed_before):
+            if not giftbox.sale_confirmed(detail is not None and detail.status.succeeded, closed_before,
+                                          lambda: self._context.get_hit_count(_SALE_REWARD_CLOSED_NODE)):
                 mfaalog.error("[整理礼物盒] 未能确认本批狗粮已变还。请查看「灵基变还」当前提示后重试。")
                 return SellResult.FAILED
             result = SellResult.SOLD

@@ -19,7 +19,6 @@ import re
 import time
 import json
 import traceback
-import unicodedata
 
 import numpy as np
 import cv2
@@ -32,6 +31,7 @@ from maa.pipeline import JOCR
 import mfaalog
 from battle.data.support_forms import OLGA_ID
 from expball_policy import read_level
+from modules.enhancement import servant as servant_rules
 from resource_package import resolve_resource_package
 from box_action import ExecuteBoxTask
 
@@ -83,22 +83,7 @@ MAX_LEVEL_READ_MISSES = 8     # 强化结果过渡时等待等级栏重新可读
 
 # ==================== 模块级原语 ====================
 
-# 只允许目录中的符号缺失或变体，保留称号、前缀和组合从者双方的名字。
-_NAME_DOT = r"[·・･•.． 　]?"
-_NAME_SYMBOLS = {
-    "·": _NAME_DOT, "・": _NAME_DOT, ".": _NAME_DOT, "　": r"[ 　]?",
-    "－": r"[－—–−ー-]?", "＆": r"[＆&]?", "／": r"[／/]?", "＝": r"[＝=]?", "：": r"[：:]?",
-    "〔": r"[〔【（(\[]?", "〕": r"[〕】）)\]]?", "“": r'[“"]?', "”": r'[”"]?',
-}
-
-
-def _servant_name_pattern(name):
-    def part(char):
-        if "Ａ" <= char <= "Ｚ":
-            return f"[{char}{unicodedata.normalize('NFKC', char)}]"
-        return _NAME_SYMBOLS.get(char, re.escape(char))
-
-    return "^" + "".join(part(char) for char in name) + "$"
+_servant_name_pattern = servant_rules.servant_name_pattern
 
 
 def _norm_img(img):
@@ -223,35 +208,32 @@ class ExecuteServantUp(CustomAction):
             self._context.clear_hit_count("其他异常")
 
             node = context.get_node_data(argv.node_name) or {}
-            attach = node.get("attach") or {}
-            servant_id = str(attach.get("servant_id") or "").strip()
-            target_level = int(attach.get("target_level", 0))
-            self._refill_from_giftbox = bool(attach.get("tidy_giftbox", False))
-            self._exp_bonus = bool(attach.get("exp_bonus", False))
+            request = servant_rules.ServantRequest.parse(node.get("attach") or {})
+            servant_id = request.servant_id
+            target_level = request.target_level
+            self._refill_from_giftbox = request.tidy_giftbox
+            self._exp_bonus = request.exp_bonus
 
             if target_level <= 0:
                 mfaalog.error("[强化从者] 未设置目标等级")
                 return CustomAction.RunResult(success=False)
 
-            use_current_servant = bool(attach.get("use_current_servant", False))
             # 资源包区分服务器 -> 模板目录
             self._init_dirs()
 
             # 坐标自适应
             self._init_scale()
 
-            if use_current_servant:
+            if request.use_current_servant:
                 # 用户只授权强化当前对象，入口失败时也不能自动进入选人列表。
                 self._skip_handoff = True
-                if self._refill_from_giftbox:
+                if request.needs_unauthorized_reselection:
                     mfaalog.error("[强化从者] 从礼物盒返回后需要重新定位从者。要自动领取经验，请将"
                                  "「从者选择方式」改为「星级/职介/从者名联动选择」或「搜索全从者」。")
                     return CustomAction.RunResult(success=False)
                 result = "failed"
                 result = self._levelup_current_servant(target_level)
-                return CustomAction.RunResult(
-                    success=result in ("target_reached", "dogfood_empty", "no_material")
-                )
+                return CustomAction.RunResult(success=request.successful(result))
 
             # 解析从者（联动选择 / 职介列表选择都传 servant_id，按 id 查表）
             servant = self._resolve_servant(servant_id)
@@ -268,7 +250,7 @@ class ExecuteServantUp(CustomAction):
                 if self._context.tasker.stopping:
                     return CustomAction.RunResult(success=False)
                 result = self._refill_and_resume(servant, target_level)
-            if result not in ("target_reached", "dogfood_empty", "no_material", "giftbox_empty"):
+            if not request.successful(result):
                 return CustomAction.RunResult(success=False)
             if result == "dogfood_empty":
                 mfaalog.warning(f"[强化从者] {self._servant_label} 狗粮已用完，未启用自动补领，结束当前项")
@@ -480,10 +462,7 @@ class ExecuteServantUp(CustomAction):
         """只有强化流程确认狗粮耗尽后才补领，领取成功后重新定位同一位从者。"""
         mfaalog.info(f"[强化从者] {self._servant_label} 狗粮已用完，前往礼物盒补领")
         box_node = self._context.get_node_data("执行整理礼物盒") or {}
-        box_attach = dict(box_node.get("attach") or {})
-        # 强化循环只复用整理阶段；即使礼物盒任务保留了贩卖配置，也绝不在此执行贩卖。
-        for key in ("sell3", "sell4", "sell5"):
-            box_attach[key] = False
+        box_attach = servant_rules.giftbox_options(box_node.get("attach"))
 
         tidy_ok, _, received_any = ExecuteBoxTask().run_tidy_once(
             self._context, box_attach, reset_hit_counts=True, controller=self._controller
@@ -682,13 +661,10 @@ class ExecuteServantUp(CustomAction):
 
     def _resolve_servant(self, servant_id):
         data = self._load_servant_data()
-        servants = data["servants"]
-        if servant_id:
-            for s in servants:
-                if s["id"] == servant_id or servant_id in (s.get("aliases") or []):
-                    return s
+        servant = servant_rules.resolve_servant(data["servants"], servant_id)
+        if servant_id and servant is None:
             mfaalog.warning(f"[强化从者] 未找到 id={servant_id} 的从者")
-        return None
+        return servant
 
     # ---------- 界面判断 ----------
 
@@ -881,12 +857,7 @@ class ExecuteServantUp(CustomAction):
         return None
 
     def _verify_servant_name(self, servant):
-        if servant.get("id") == str(OLGA_ID):
-            # 仅奥尔加玛丽按各阶段共有的完整名字确认，允许 U 前缀或第三阶段姓氏残缺。
-            expected = [r"^.*奥尔加玛丽.*$", r"^.*オルガマリー.*$"]
-        else:
-            expected = [_servant_name_pattern(name)
-                        for name in (servant.get("name"), servant.get("name_jp")) if name]
+        expected = servant_rules.servant_name_patterns(servant, olga_id=OLGA_ID)
         if not expected:
             mfaalog.error("[强化从者] 缺少目标从者的姓名，无法核对。请在任务中重新选择从者后重试。")
             return False
@@ -937,28 +908,10 @@ class ExecuteServantUp(CustomAction):
     def _find_servant(self, servant, *, verify_selection=False):
         """头像多阶段匹配 + 滚动查找，找到点击进入"""
         sid = servant["id"]
-        # 头像文件结构：f_{基础ID}{形象类型2位}{灵基阶段1位}[d].png
-        #   基础ID = servantId 去掉末尾「00」
-        #   形象类型：00=标准、30~90=灵衣、01/02/10/51 等=特殊形态（杰基尔海德、玛修剧情形态等）
-        #   灵基阶段：0-4；d = 特殊立绘标记（如奥德修斯 ascension1 的 f_4038001d.png）
-        # 动态探测形象类型 00~99，覆盖所有可能，os.path.isfile 过滤不存在的
-        faces = [
-            f"{SERVANT_FACE_DIR}/{name}"
-            for name in servant.get("images") or []
-        ]
-        # images 不完整时仍按规范 ID 和形态别名回填探测；普勒拉蒂的 505600
-        # 与 505700 等多形态从者因此都会加载到同一选择目标中。
-        for identity_id in (sid, *(servant.get("aliases") or [])):
-            prefix = identity_id[:-2] if len(identity_id) > 2 else identity_id
-            for ct in range(100):
-                ct_s = f"{ct:02d}"
-                for stage in range(5):
-                    base = f"{SERVANT_FACE_DIR}/f_{prefix}{ct_s}{stage}"
-                    faces.append(f"{base}.png")
-                    faces.append(f"{base}d.png")
-        # 过滤实际存在的头像
+        # 按规范 ID 和形态别名枚举头像，实际存在的模板仅加载一次。
         faces = list(dict.fromkeys(
-            f for f in faces if os.path.isfile(self._tpl(f))
+            path for path in servant_rules.portrait_paths(servant, SERVANT_FACE_DIR)
+            if os.path.isfile(self._tpl(path))
         ))
         if not faces:
             mfaalog.error(f"[强化从者] 无头像资源: {sid}")
@@ -1070,28 +1023,27 @@ class ExecuteServantUp(CustomAction):
     def _levelup_loop(self, target_level):
         # 补领时把页面留给礼物盒入口，首次进入与补领复用相同的退页和主界面确认。
         override = {DOGFOOD_DEPLETED_NODE: {"next": [DOGFOOD_DEPLETED_END_NODE]}} if self._refill_from_giftbox else None
-        level_read_misses = 0
+        levels = servant_rules.LevelWatch(target_level, MAX_LEVEL_READ_MISSES)
         for _round in range(MAX_LEVELUP_ROUND):
             self._check_network_if_configured()
             if self._context.tasker.stopping:
                 return "stopped"
             level = self._read_level()
+            decision = levels.observe(level)
             if level is None:
                 image = self._shot() if hasattr(self, "_servant_label") else None
                 if image is not None and self._material_picker(image):
                     mfaalog.error(f"[强化从者] {self._servant_label} 仍在素材选择页，跳过当前从者")
                     return "failed"
-                level_read_misses += 1
-                if level_read_misses >= MAX_LEVEL_READ_MISSES:
+                if decision == "failed":
                     mfaalog.error("[强化从者] 多次未能读到当前等级和等级上限，无法判断是否需要继续强化。"
                                  "请确认游戏停留在已选从者的强化页、等级栏可见，再重试。")
                     return "failed"
                 mfaalog.warning("[强化从者] 等级识别失败，继续尝试")
                 time.sleep(1.0)
                 continue
-            level_read_misses = 0
             mfaalog.info(f"[强化从者] 当前等级 {level} / 目标 {target_level}")
-            if level >= target_level:
+            if decision == "target_reached":
                 mfaalog.info(f"[强化从者] 已达到目标等级 {target_level}")
                 return "target_reached"
             # 命中计数在任务内共享，每轮独立判断素材和再临材料是否耗尽。

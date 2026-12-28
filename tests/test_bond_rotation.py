@@ -301,6 +301,99 @@ class RotationTests(unittest.TestCase):
             self.assertEqual(rotation.pending, "")
             read_max.assert_not_called()
 
+    def test_desktop_queue_will_not_issue_a_task_without_a_valid_lease(self):
+        self.nodes[repeat_action._NODE_REPEAT] = {"attach": {"lock_local_instance": True}}
+        arg = NS(node_name=repeat_action._NODE_REPEAT, custom_action_param={"battle_count": 1})
+        with patch.dict("os.environ", MAAFGO_PROGRESS_DIR=""), \
+             patch("battle_editor.instances.load_instances", return_value=({}, 1)):
+            self.assertFalse(repeat_action.AutoBattleRepeatAction().run(self.ctx, arg).success)
+        self.ctx.run_task.assert_not_called()
+
+    def test_opt_in_rechecks_every_party_in_one_repeat_session(self):
+        self.nodes[repeat_action._NODE_REPEAT] = {"attach": {"verify_party_each_battle": True}}
+        self.ctx.run_task.return_value = NS(status=NS(succeeded=True, failed=False))
+        arg = NS(node_name=repeat_action._NODE_REPEAT, custom_action_param={
+            "battle_count": 3, "chaldea_share": document(enabled=False)})
+        self.assertTrue(repeat_action.AutoBattleRepeatAction().run(self.ctx, arg).success)
+        calls = self.ctx.run_task.call_args_list
+        self.assertEqual([c.args[0] for c in calls], ["原生自动战斗调度"] * 3)
+        self.assertNotIn("点击关卡", calls[0].kwargs["pipeline_override"])
+        for call in calls[1:]:
+            settings = call.kwargs["pipeline_override"]
+            self.assertEqual(settings["点击关卡"]["next"], ["进本-点击上一次关卡"])
+            self.assertNotIn("连续出击-进本轮询", settings)
+
+    def test_guard_receipt_blocks_next_round_even_when_remote_task_succeeded(self):
+        self.nodes[repeat_action._NODE_REPEAT] = {"attach": {"raid_qp_guard": True}}
+        self.ctx.run_task.return_value = NS(status=NS(succeeded=True, failed=False))
+        arg = NS(node_name=repeat_action._NODE_REPEAT, custom_action_param={
+            "battle_count": 3, "chaldea_share": document(enabled=False)})
+        for reason, qp, count in (("raid_qp_limit", 9_800_000_000, 1), ("raid_qp_unconfirmed", None, 0)):
+            self.ctx.run_task.reset_mock()
+            receipt = {"raidQP": qp, "stopReason": reason}
+            guard = NS(pop_stop=lambda root: receipt, overrides=lambda: {"作战成功_结束战斗": {"repeat": 1}})
+            with patch.dict("sys.modules", {"raid_loot_guard": guard}), \
+                 patch.object(repeat_action.run_policy, "load_policy", return_value=repeat_action.run_policy.RunPolicy()), \
+                 patch.object(repeat_action, "publish") as publish:
+                self.assertFalse(repeat_action.AutoBattleRepeatAction().run(self.ctx, arg).success)
+                self.ctx.run_task.assert_called_once()
+                self.assertEqual(self.ctx.run_task.call_args.kwargs["pipeline_override"]["作战成功_结束战斗"]["repeat"], 1)
+                for node in ("结算-羁绊停止出口", "结算-羁绊停止异常出口"):
+                    route = self.ctx.run_task.call_args.kwargs["pipeline_override"][node]
+                    self.assertEqual(route["action"]["type"], "DoNothing")
+                    self.assertEqual(route["next"], ["原生自动战斗-失败出口"])
+                publish.assert_called_with(completed=count, drops={}, spent={}, **receipt)
+
+    def test_guard_leaves_overflow_dialog_for_review_instead_of_selling(self):
+        self.nodes[repeat_action._NODE_REPEAT] = {"attach": {"raid_qp_guard": True}}
+        quest = "进本-点击上一次关卡"
+        ap = {"name": "全局-战前吃体力", "jump_back": True, "anchor": False}
+        self.nodes[quest] = {"next": [ap, "增强-光谱等待助战"]}
+        self.nodes[repeat_action._NODE_CONTINUOUS_ENTRY] = {"next": [ap, "连续出击-助战界面"]}
+        self.assertNotIn(quest, repeat_action._finale_inventory_routes(self.ctx))
+        self.ctx.run_task.return_value = NS(status=NS(succeeded=True, failed=False))
+        self.ctx.get_hit_count.side_effect = lambda node: int(node == repeat_action._INVENTORY_CLOSE)
+        arg = NS(node_name=repeat_action._NODE_REPEAT, custom_action_param={
+            "battle_count": 3, "chaldea_share": document(enabled=False)})
+        guard = NS(pop_stop=lambda root: None, overrides=lambda: {})
+        with patch.dict("sys.modules", {"raid_loot_guard": guard}), \
+             patch.object(repeat_action.run_policy, "load_policy", return_value=repeat_action.run_policy.RunPolicy()), \
+             patch.object(repeat_action, "publish") as publish:
+            self.assertFalse(repeat_action.AutoBattleRepeatAction().run(self.ctx, arg).success)
+            self.ctx.run_task.assert_called_once()
+            settings = self.ctx.run_task.call_args.kwargs["pipeline_override"]
+            node = settings[repeat_action._INVENTORY_CLOSE]
+            self.assertEqual(settings[quest]["next"], [ap, repeat_action._INVENTORY_CLOSE, "增强-光谱等待助战"])
+            self.assertEqual(settings[repeat_action._NODE_CONTINUOUS_ENTRY]["next"],
+                             [ap, repeat_action._INVENTORY_CLOSE, "连续出击-助战界面"])
+            self.assertEqual(node["action"], {"type": "DoNothing"})
+            self.assertEqual(node["next"], ["原生自动战斗-失败出口"])
+            self.assertEqual(node["on_error"], [])
+            publish.assert_called_with(completed=0, spent={}, stopReason="raid_inventory_full")
+
+            # A previous hit is shared by the context. Count only an actual new Continue in this round.
+            for new_hits, expected in ((2, 0), (3, 1)):
+                counts = iter((2, new_hits))
+                self.ctx.run_task.reset_mock()
+                self.ctx.get_hit_count.side_effect = lambda node: (
+                    next(counts) if node == "连续出击_继续" else int(node == repeat_action._INVENTORY_CLOSE))
+                self.assertFalse(repeat_action.AutoBattleRepeatAction().run(self.ctx, arg).success)
+                self.ctx.run_task.assert_called_once()
+                publish.assert_called_with(completed=expected, spent={}, stopReason="raid_inventory_full")
+
+    def test_bond_stop_counts_the_settled_victory_only_for_known_goals(self):
+        for reason, expected in (("bond_max", 1), ("bond_nine", 1), ("bond_upgrade_unconfirmed", 1),
+                                 ("bond_cap_review", 1), ("unknown", 0)):
+            self.ctx.run_task.return_value = NS(status=NS(succeeded=True, failed=False))
+            arg = NS(node_name=repeat_action._NODE_REPEAT, custom_action_param={
+                "battle_count": 3, "chaldea_share": document(enabled=False)})
+            stopped = NS(reason=reason, battle=1, display=lambda: "stopped")
+            with patch.object(bond_stops, "get", return_value=stopped), \
+                 patch.object(repeat_action, "save_bond_stop", return_value=stopped), \
+                 patch.object(repeat_action, "publish") as publish:
+                repeat_action.AutoBattleRepeatAction().run(self.ctx, arg)
+                publish.assert_called_with(completed=expected, stopReason=reason)
+
     def test_single_battle_and_disabled_keep_first_entry_and_never_reenter(self):
         for enabled in (True, False):
             self.ctx.run_task.reset_mock()

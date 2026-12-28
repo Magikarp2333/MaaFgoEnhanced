@@ -3,6 +3,9 @@ import os
 
 # ================= 1. 环境初始化 =================
 AGENT_ROOT = os.path.dirname(os.path.abspath(__file__))
+# 通过 runpy 启动时，脚本目录不一定在搜索路径中。
+if AGENT_ROOT not in sys.path:
+    sys.path.insert(0, AGENT_ROOT)
 
 # 添加自定义业务逻辑路径 (custom 目录)
 CUSTOM_PATH = os.path.join(AGENT_ROOT, 'custom')
@@ -12,50 +15,16 @@ if os.path.exists(CUSTOM_PATH) and CUSTOM_PATH not in sys.path:
 # ================= 2. 导入核心模块 =================
 from maa.agent.agent_server import AgentServer
 from maa.tasker import Tasker
+from core.device import is_android
+from core.registry import register_agent_modules
 
 # 导入自定义 Action (从 custom 目录)
 import mfaalog
 mfaalog.debug(f"[Agent Init] Root: {AGENT_ROOT}")
 mfaalog.debug(f"[Agent Init] Custom loaded: {os.path.exists(CUSTOM_PATH)}")
-# MaaFwApp 的 Python 运行时不安装 Windows BBC / psutil 依赖。
-IS_ANDROID = sys.platform == "android" or os.environ.get("MAAFGO_PLATFORM") == "android"
-if not IS_ANDROID:
-    import bbc_action
-    import bbc_start
-    import bbc_stop
-    import chaldea_import_action
-    import bbc_to_chaldea_action
-    import battle_editor_action
-import box_action
-import material_exchange_action
-import expball_action
-import ticket_summon_action
-import formation_action
-import teapot_action
-import bond_completion_action
-import bond_rotation_action
-import current_bond_completion_action
-import inventory_scan_action
-import servant_up_action
-import general_navigation_action
-import ocr_logger
-import support_action
-import auto_battle_action
-import auto_battle_repeat_action
-import apple_refill_action
-import event_entry_action
-import finale_recognition
-import bond_stop_action
-import main_story_recognition
-import main_story_action
-import main_interlude_action
-import interlude_recognition
-import interlude_action
-import strengthening_recognition
-import strengthening_action
-import free_quest_recognition
-import free_quest_action
-import ordeal_call_action
+# 注册探针只加载此文件，不调用 main()。保持模块加载时执行注册。
+IS_ANDROID = is_android()
+register_agent_modules(android=IS_ANDROID)
 
 
 def main():

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "agent/custom")]
 from main_story_action import StoryRunner, StoryStopped, map_swipes, _SUPPORT_CHECK, _SUPPORT_MISS
 from main_story_recognition import load_templates, match_next
+from story_fixtures import next_scene
 from strengthening_action import StrengtheningRunner
 from battle.runtime.formation_session import sessions
 
@@ -869,23 +870,11 @@ class NextImageTests(unittest.TestCase):
         image[95:172, 633:754] = 0
         self.assertIsNone(match_next(image, *templates, panel=True))
 
-    def scene(self, server, scale=1.0, panel=False):
-        templ, mask = load_templates(server)
-        factor = 2 / 3 * scale
-        size = tuple(round(v * factor) for v in templ.shape[1::-1])
-        t = cv2.resize(templ, size, interpolation=cv2.INTER_AREA)
-        m = cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST)
-        image = np.full((720, 1280, 3), [40, 70, 110], np.uint8)
-        x, y = (800 if panel else 350), 150
-        view = image[y:y+size[1], x:x+size[0]]
-        view[m > 0] = t[m > 0]
-        return image, templ, mask, (x, y, *size)
-
     def test_both_servers_match_changed_background_and_scaled_map(self):
         for server in ("cn", "jp"):
             for scale in (0.6, 1.0, 1.5):
                 with self.subTest(server=server, scale=scale):
-                    image, templ, mask, box = self.scene(server, scale)
+                    image, templ, mask, box = next_scene(server, scale)
                     result = match_next(image, templ, mask)
                     self.assertIsNotNone(result)
                     self.assertEqual(result[1]["marker_box"], list(box))
@@ -895,24 +884,24 @@ class NextImageTests(unittest.TestCase):
     def test_native_scale_fast_path_keeps_scaled_fallback(self):
         for scale in (1.0, 0.6):
             with self.subTest(scale=scale):
-                image, templ, mask, box = self.scene("cn", scale)
+                image, templ, mask, box = next_scene("cn", scale)
                 with patch.object(cv2, "matchTemplate", wraps=cv2.matchTemplate) as match:
                     result = match_next(image, templ, mask, prefer_native_scale=True)
                 self.assertEqual(result[1]["marker_box"], list(box))
                 self.assertEqual(match.call_count, 1 if scale == 1.0 else 39)
 
     def test_panel_uses_own_roi_and_click_offset(self):
-        image, templ, mask, box = self.scene("cn", panel=True)
+        image, templ, mask, box = next_scene("cn", panel=True)
         result = match_next(image, templ, mask, panel=True)
         self.assertEqual(result[1]["marker_box"], list(box))
         self.assertEqual(result[0][1], round(box[1]+box[3]/2+100*2/3))
-        image, templ, mask, _ = self.scene("cn", panel=False)
+        image, templ, mask, _ = next_scene("cn", panel=False)
         self.assertIsNone(match_next(image, templ, mask, panel=True))
 
     def test_black_screen_and_cancel_do_not_produce_a_target(self):
         templ, mask = load_templates("cn")
         self.assertIsNone(match_next(np.zeros((720,1280,3),np.uint8),templ,mask))
-        image, _, _, _ = self.scene("cn")
+        image, _, _, _ = next_scene("cn")
         self.assertIsNone(match_next(image,templ,mask,stopped=lambda: True))
 
 

@@ -428,6 +428,8 @@ def chaldea_to_bbc(share_data: dict) -> dict:
     if actions is None:
         actions = []
     delegate = share_data.get("delegate") or {}
+    if delegate.get("maaTactics"):
+        raise ValueError("动态策略无法安全反向导出 BBC，请保留原始作业")
     _reject_special_skill_choices(delegate)
 
     if not isinstance(team_data, dict):

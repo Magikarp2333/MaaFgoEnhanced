@@ -1,5 +1,17 @@
 {
   "option": {
+    "关前满绊处理": {
+      "type": "select",
+      "label": "关前满绊处理（国服当前队伍）",
+      "description": "每次出击前检查全体自有成员。选换人时会按当前账号 Box 练度调整并保存游戏队伍，保留原礼装，不使用梦火。不能与固定作业、限制编队共用。候选不足或核验失败时停止。",
+      "default_case": "off",
+      "cases": [
+        {"name": "off", "label": "沿用原有结算设置", "pipeline_override": {"主线-配置": {"attach": {"bond_preflight": "off"}}, "强化-配置": {"attach": {"bond_preflight": "off"}}}},
+        {"name": "check", "label": "出击前检查，已满则停止", "pipeline_override": {"主线-配置": {"attach": {"bond_preflight": "check"}}, "强化-配置": {"attach": {"bond_preflight": "check"}}}},
+        {"name": "reserve", "label": "只换后排，前排满绊则停止", "pipeline_override": {"主线-配置": {"attach": {"bond_preflight": "reserve"}}, "强化-配置": {"attach": {"bond_preflight": "reserve"}}}},
+        {"name": "box", "label": "全队按 Box 自动换人", "pipeline_override": {"主线-配置": {"attach": {"bond_preflight": "box"}}, "强化-配置": {"attach": {"bond_preflight": "box"}}}}
+      ]
+    },
     "主线-是否自动使用灵脉石": {
       "type": "switch",
       "label": "是否自动使用灵脉石",
@@ -72,6 +84,7 @@
             "主线-是否自动使用灵脉石",
             "主线-灵脉石不足时退出重进",
             "主线-自动处理编队限制",
+            "关前满绊处理",
             "原生自动战斗使用Chaldea队伍",
             "原生自动战斗羁绊满停止",
             "原生自动战斗羁绊9停止",

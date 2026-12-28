@@ -128,6 +128,9 @@ def _equip_ids(value: object, equips: dict, *, grand: bool = False) -> tuple[lis
     for key, name in equips.items():
         if str(key).isascii() and str(key).isdigit() and int(key) > 0 and isinstance(name, str):
             by_name.setdefault(name, []).append(int(key))
+    # Locally compared BBC 3.96 CE thumbnails. Real catalog names always take precedence.
+    aliases = {"秩序善20羁绊": "检查报告", "灵衣20": "至诚的一针", "秩序女20": "献给幸福的新娘",
+               "星20": "异星之神", "友情": "迦勒底午餐时光", "芙尔摩斯": "名侦探芙尔摩斯"}
     if isinstance(value, str):
         names: list[object] = [value]
     elif isinstance(value, list):
@@ -141,8 +144,8 @@ def _equip_ids(value: object, equips: dict, *, grand: bool = False) -> tuple[lis
         if isinstance(raw, list):
             if not raw:
                 continue
-            if grand and len(raw) > 3:
-                raise BbcImportError(f"助战礼装第 {index + 1} 格超过 3 个候选，无法完整导入；请先减少候选")
+            if grand and len(raw) > (1 if index == 1 else 32):
+                raise BbcImportError(f"助战礼装第 {index + 1} 格候选超限，羁绊格只支持 1 项，其他格最多 32 项")
             if not grand and len(raw) > 1:
                 warnings.append(f"BBC 普通助战第 {index + 1} 组在实战仅检测首个礼装，已按其实际逻辑导入；该组后续 {len(raw) - 1} 个候选不会在 BBC 中执行")
             choices = raw if grand else raw[:1]
@@ -153,13 +156,18 @@ def _equip_ids(value: object, equips: dict, *, grand: bool = False) -> tuple[lis
             if not isinstance(name, str) or not name.strip():
                 continue
             ids = by_name.get(name.strip(), [])
+            if not ids and name.strip() in aliases:
+                official = aliases[name.strip()]
+                ids = by_name.get(official, [])
+                if len(ids) == 1:
+                    warnings.append(f"按本地 BBC 模板将“{name}”映射为“{official}”，请核对")
             if len(ids) == 1:
                 if ids[0] not in result[target]:
                     result[target].append(ids[0])
             else:
                 warnings.append(f"助战礼装“{name}”无法唯一匹配 Chaldea 礼装 ID，未导入")
-        if len(result[target]) > 3:
-            raise BbcImportError(f"助战礼装第 {target + 1} 格超过 3 个可执行候选，无法完整导入；请先减少候选")
+        if len(result[target]) > 32:
+            raise BbcImportError(f"助战礼装第 {target + 1} 格超过 32 个可执行候选，无法完整导入；请先减少候选")
     return result, warnings
 
 
@@ -301,10 +309,9 @@ def _strategy_attacks(strategy: object, nps: list[dict], roster: list[dict | Non
     if not isinstance(strategy, list) or not strategy or not all(isinstance(row, dict) for row in strategy):
         raise BbcImportError(f"{location}: 选卡策略必须是对象数组或 null")
     if len(strategy) > 1:
-        warnings.append(f"{location}: BBC 多套选卡优先策略无法完整表示，已按首套保留固定卡位，其余候选未导入")
+        warnings.append(f"{location}: 多套选卡与候选优先级由 maaTactics 执行，固定预览仅展示首套")
     row = strategy[0]
-    if any(row.get("breakpoint") or []):
-        raise BbcImportError(f"{location}: 选卡中断点无法映射到固定出卡顺序")
+
     result = []
     used_cards: dict[int, set[int]] = {}
     used_nps = set()
@@ -316,11 +323,11 @@ def _strategy_attacks(strategy: object, nps: list[dict], roster: list[dict | Non
         if type(kind) is not int or kind not in (0, 1, 2) or not isinstance(choices, list):
             raise BbcImportError(f"{location}.card{index}: 不支持的选卡类型或候选列表")
         if card.get("criticalStar", 0) != 0 or card.get("more_or_less", True) is not True:
-            warnings.append(f"{location}.card{index}: 暴击星阈值无法表示，已保留卡位并取消该筛选")
+            warnings.append(f"{location}.card{index}: 暴击门槛由 maaTactics 执行")
         if kind == 2:
             if choices:
                 raise BbcImportError(f"{location}.card{index}: 默认普通卡槽不应带具体候选")
-            warnings.append(f"{location}.card{index}: 默认普通卡位置已保留，实际补卡使用当前 MaaFGO 策略（BBC 默认红蓝绿排序未导入）")
+            warnings.append(f"{location}.card{index}: 默认红蓝绿排序由 maaTactics 执行")
             result.append({"isAuto": True})
         elif kind == 0:
             if (not choices or any(type(value) is not int or not 1 <= value <= 3 for value in choices)):
@@ -333,8 +340,8 @@ def _strategy_attacks(strategy: object, nps: list[dict], roster: list[dict | Non
             result.append({"isTD": True, "svt": svt, "card": -1})
         elif not choices:
             raise BbcImportError(f"{location}.card{index}: 空普通卡候选会使 BBC 整套策略失败，无法当作默认卡导入")
-        elif len(choices) != 1:
-            warnings.append(f"{location}.card{index}: 普通卡候选优先级无法表示，已改为默认普通卡补齐")
+        elif len(choices) != 1 or re.fullmatch(r"[1-3][ABQ].+", str(choices[0])):
+            warnings.append(f"{location}.card{index}: 候选优先级保存在 maaTactics 中")
             result.append({"isAuto": True})
         else:
             match = re.fullmatch(r"([1-3])([ABQ])", str(choices[0]))
@@ -366,8 +373,9 @@ def convert_bbc_config(config: dict, catalog: dict, equips: dict, *, root: Path 
         raise BbcImportError("BBC 配置字段名必须是字符串")
     from .bbc_special_skills import BbcSpecialSkillChoices
 
+    from . import bbc_tactics
     special_choices = BbcSpecialSkillChoices(root=root)
-    warnings: list[str] = ["BBC 按波次执行；已按每波有效回合数展开为原生固定回合。实战提前或延后清场时，后续动作不会自动等待对应波次，请检查回合安排。"]
+    warnings: list[str] = ["原生按实测波次执行，固定回合预览不含补刀或条件动作。请保留 delegate.maaTactics。"]
     reverse_codes = {sn: code for code, sn in MYSTIC_CODE_ID_TO_BBC_SN.items()}
     sn = config.get("master_equip")
     if sn is not None and (type(sn) is not int or sn not in reverse_codes):
@@ -410,7 +418,7 @@ def convert_bbc_config(config: dict, catalog: dict, equips: dict, *, root: Path 
                                                    grand=grand_support)
             warnings.extend(equip_warnings)
             if grand_support and (equip_ids[0] or equip_ids[2]):
-                warnings.append("BBC 冠位助战允许普通与报酬礼装互换；已按原配置保留固定槽位，当前原生助战不会自动交换，请核对礼装位置")
+                slots[assist]["maaSwapCE"] = True
             for index, ids in enumerate(equip_ids, 1):
                 if ids:
                     choices = [{"id": equip_id, **({"limitBreak": True} if config.get("fullEquip", 1) else {})}
@@ -430,8 +438,15 @@ def convert_bbc_config(config: dict, catalog: dict, equips: dict, *, root: Path 
         warnings.append(f"助战索引 {assist!r} 没有对应从者，未标记助战")
     if not any(slots[:3]):
         raise BbcImportError("BBC 配置缺少前排从者或仅礼装助战")
-    if config.get("onlyFriendAssist") == 1:
-        warnings.append("BBC 的仅好友助战限制当前无法保存在编队方案中，请在运行任务的助战选项中设置")
+    if assist is not None and slots[assist] is not None:
+        if config.get("onlyFriendAssist") == 1:
+            slots[assist]["maaFriendOnly"] = True
+        tags = config.get("assistTags")
+        if tags:
+            if not isinstance(tags, list) or len(tags) > 12 or not all(isinstance(tag, str) for tag in tags):
+                raise BbcImportError("自定义助战标签无效")
+            slots[assist]["maaTags"] = [Path(tag.replace("\\", "/")).name for tag in tags]
+            warnings.append("自定义助战标签仅保留文件名，需在本机配置对应模板")
 
     round_numbers = [match.group(1) for key in config
                      if (match := _ROUND_KEY.fullmatch(key))]
@@ -464,6 +479,7 @@ def convert_bbc_config(config: dict, catalog: dict, equips: dict, *, root: Path 
              and isinstance(item.get("_cards"), list)}
     total_turns = 0
     wave_turns = []
+    tactics = {"waves": wave_turns, "turns": [], "extra": [], "borrowLast": True}
     for round_no in rounds:
         turns = config[f"round{round_no}_turns"]
         if type(turns) is not int or not 0 <= turns <= _MAX_TURNS_PER_WAVE:
@@ -474,30 +490,40 @@ def convert_bbc_config(config: dict, catalog: dict, equips: dict, *, root: Path 
         # BBC getRealTurns removes one final blank editor row exactly once.
         last = f"round{round_no}_turn{turns - 1}"
         last_empty = not any(config.get(f"{last}_{key}") for key in ("skill", "np", "strategy", "condition"))
-        if turns == 1 and last_empty and not (config.get(f"round{round_no}_extraSkill") or config.get(f"round{round_no}_extraStrategy")):
+        has_extra = config.get(f"round{round_no}_extraSkill") or config.get(f"round{round_no}_extraStrategy")
+        if turns == 0 and has_extra:
+            raise BbcImportError(f"第 {round_no} 波仅有补刀，请至少添加一个攻击回合")
+        if turns == 1 and last_empty and not has_extra:
             turns = 0
         elif turns > 1 and last_empty:
             turns -= 1
         wave_turns.append(turns)
         enemy_target = None
         extra_skills = config.get(f"round{round_no}_extraSkill")
-        if extra_skills:
-            raise BbcImportError(f"第 {round_no} 波配置了额外技能，无法映射到固定回合")
         extra_strategy = config.get(f"round{round_no}_extraStrategy")
-        if extra_strategy:
-            warnings.append(f"第 {round_no} 波额外选卡策略未导入")
+        extra = f"第 {round_no} 波补刀"
+        tactics["extra"].append({
+            "blocks": bbc_tactics.blocks(extra_skills or [], [], mystic_code_id, extra),
+            "cards": bbc_tactics.rows(extra_strategy, extra), "relaxCrit": True,
+        })
         for turn_no in range(turns):
             prefix = f"round{round_no}_turn{turn_no}"
             condition = config.get(f"{prefix}_condition")
             if condition is not None and not isinstance(condition, list):
                 raise BbcImportError(f"{prefix}: 条件必须是策略数组或 null")
-            if condition:
-                raise BbcImportError(f"{prefix}: 条件分支无法映射到固定回合")
             strategy = config.get(f"{prefix}_strategy")
             skills = config.get(f"{prefix}_skill", [])
             nps = config.get(f"{prefix}_np") or []
             if not isinstance(skills, list):
                 raise BbcImportError(f"{prefix}: 技能必须是数组")
+            directive = {"cards": bbc_tactics.rows(strategy, prefix), "relaxCrit": True}
+            tactics["turns"].append(directive)
+            if condition or any(isinstance(s, list) and s and s[0] in
+                                ("Start", "End", "令咒·宝具解放", "令咒·灵基修复") for s in skills):
+                directive["blocks"] = bbc_tactics.blocks(skills, condition, mystic_code_id, prefix)
+                if bbc_tactics.uses_spell(directive["blocks"]):
+                    warnings.append(f"{prefix}: 令咒需本机另行开启并设置上限，否则停止")
+                skills, enemy_target = [], None
             for raw in skills:
                 if isinstance(raw, list) and len(raw) == 2 and type(raw[0]) is int and raw[0] == 13:
                     if type(raw[1]) is not int or not 1 <= raw[1] <= 3:
@@ -570,8 +596,8 @@ def convert_bbc_config(config: dict, catalog: dict, equips: dict, *, root: Path 
         "delegate": {"replaceMemberIndexes": swaps, **special_delegate},
         "_bbcWaveTurns": wave_turns,
     }
-    if any(count == 0 and any(wave_turns[i + 1:]) for i, count in enumerate(wave_turns)):
-        raise BbcImportError("BBC 中间波次没有固定回合、后面仍有动作；当前固定回合计划无法等待该波清场，不能直接导入")
+    if any(wave_turns):
+        share["delegate"]["maaTactics"] = tactics
     if actions and actions[-1].get("type") == "retire":
         raise BbcImportError("BBC 最后一次攻击后的退场映射没有后续回合，无法安全安排原生退场确认；请移除末尾无后续动作的 replace")
     return share, warnings

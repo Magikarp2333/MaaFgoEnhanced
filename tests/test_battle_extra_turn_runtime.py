@@ -1,7 +1,10 @@
 """Replay complete main/command/settlement loops with real native decisions."""
 from dataclasses import replace
+import json
+import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
@@ -243,6 +246,25 @@ class ExtraTurnRuntimeTests(unittest.TestCase):
                     result = run.run()
                 self.assertEqual((result.ok, result.reason, result.turns), (True, terminal.value, 4))
                 self.assertEqual(len(cards(events)), 4)
+
+    def test_raid_stop_at_turn_limit_uses_terminal_scene_without_reusing_the_hand(self):
+        from battle.runtime.progress import publish
+        for scene, count in ((Scene.VICTORY, 1), (Scene.DEFEAT, 0)):
+            with self.subTest(scene=scene), TemporaryDirectory() as root, \
+                    patch.dict(os.environ, MAAFGO_PROGRESS_DIR=root):
+                run, _ = replay(None, 2, [], max_turns=2)
+                publish(battle=1, requested=1, completed=0)
+                run._wait_turn_settled = lambda: AutoBattleRuntime._wait_until(
+                    run, (Scene.MAIN_BATTLE, Scene.VICTORY, Scene.DEFEAT), 2, handle_story=True)
+                with patch("battle.runtime.runtime.perception.detect_scene", side_effect=[Scene.MAIN_BATTLE, scene]):
+                    self.assertEqual(run.run().reason, scene.value)
+                for _ in range(2):
+                    publish(stopReason="raid_qp_unconfirmed", completed=0)
+                data = json.loads((Path(root) / "progress.json").read_text("utf-8"))
+                self.assertEqual((data["completed"], data["settledTurns"]), (count, 2))
+                self.assertEqual(data["_frames"]["other"]["state"], {"scene": scene.value})
+                self.assertIsNone(data["hud"])
+                self.assertEqual(data["_frames"]["command_selection"]["settledTurns"], 1)
 
     def test_failed_face_only_overflow_must_not_activate_automatic_skills_or_np(self):
         run, _ = replay(sample_plan(), 4, [(1, 3)] * 4)

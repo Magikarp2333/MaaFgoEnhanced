@@ -1,11 +1,7 @@
-"""安卓慢速采集/OCR 的等待预算；桌面沿用原值，不增加固定休眠。"""
-import os
-import sys
+"""Platform wait budgets shared by battle, inventory and formation actions."""
+if __package__ and __package__.endswith(".custom"):
+    from ..core.device import is_android, platform_timeout
+else:
+    from core.device import is_android, platform_timeout
 
-
-def is_android() -> bool:
-    return sys.platform == "android" or os.environ.get("MAAFGO_PLATFORM") == "android"
-
-
-def platform_timeout(desktop: float, android: float) -> float:
-    return android if is_android() else desktop
+__all__ = ("is_android", "platform_timeout")

@@ -2,7 +2,6 @@ import os
 import sys
 import time
 import threading
-from enum import IntEnum
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 from maa.context import Context
@@ -13,20 +12,13 @@ if _custom_dir not in sys.path:
     sys.path.insert(0, _custom_dir)
 
 from bbc_connection_manager import get_manager
+from modules.bbc import battle as bbc_rules, connection
 from bbc_stop import close_bbc_processes
 from ordeal_call_action import BATTLE_SCREEN, map_battle_attempt
 import mfaalog
 
 
-class BattleType(IntEnum):
-    """战斗类型枚举 - 对应 BBC BATTLE_TYPE 索引"""
-    CONTINUOUS = 0  # 连续出击(或强化本)
-    TOWER_AUTO_SEQUENCE = 1  # 自动编队爬塔(应用操作序列设置)
-    TOWER_AUTO_AI = 2  # 自动编队爬塔(程序自主技能宝具)
-    INTERLUDE = 3  # 幕间物语(部分需手动)
-    FREE_QUEST = 4  # 清自由本(不包括2.7)
-    MAIN_LIKE = 5  # 类主线(部分情况手动)
-    MAIN_STORY = 6  # 主线物语·大奥(部分情况手动)
+BattleType = bbc_rules.BattleType
 
 
 # ==================== Action: 执行BBC任务（仅战斗部分）====================
@@ -53,7 +45,7 @@ class ExecuteBbcTask(CustomAction):
         """
         map_attempt = map_battle_attempt(context)
         # 混合进本由外层处理失败，避免 BBC 重启后丢失首次失败的界面。
-        max_retries = 1 if map_attempt is not None else 2
+        max_retries = bbc_rules.attempts(mixed_map=map_attempt is not None).battles
         last_error = None
         
         for attempt in range(max_retries):
@@ -130,31 +122,15 @@ class ExecuteBbcTask(CustomAction):
             
             attach_data = node_data.get('attach', {})
             
-            # 提取必需参数
-            team_config = attach_data.get('bbc_team_config', '')  # BBC配置文件名
-            run_count = attach_data.get('run_count')  # 运行次数
-            apple_type = attach_data.get('apple_type')  # 苹果类型
-            battle_type_value = attach_data.get('battle_type', 0)  # 战斗类型索引值 (0-6)
-            
-            # 将整数转换为 BattleType 枚举，便于后续使用 .name 和 .value
             try:
-                battle_type = BattleType(battle_type_value)
-            except ValueError:
-                error_msg = f"无效的战斗类型: {battle_type_value} (有效范围: 0-6)"
-                mfaalog.error(f"[ExecuteBbcTask] {error_msg}")
-                return {'success': False, 'error': error_msg}
-            
-            # 直接使用配置文件中的布尔值（BBC Server 需要 True/False）
-            support_order_mismatch = attach_data.get('support_order_mismatch', False)  # 助战排序不符合时的响应
-            team_config_error = attach_data.get('team_config_error', False)  # 队伍配置错误时的响应
-            
-            # 验证必需参数完整性
-            if not team_config or run_count is None or apple_type is None:
-                error_msg = f"参数不完整: team={team_config}, count={run_count}, apple={apple_type}"
-                mfaalog.error(f"[ExecuteBbcTask] {error_msg}")
-                return {'success': False, 'error': error_msg}
-            
-            run_count = int(run_count)
+                options = bbc_rules.BattleOptions.parse(attach_data)
+            except bbc_rules.InvalidBattleOptions as exc:
+                mfaalog.error(f"[ExecuteBbcTask] {exc}")
+                return {"success": False, "error": str(exc)}
+            team_config, run_count = options.team_config, options.run_count
+            apple_type, battle_type = options.apple_type, options.battle_type
+            support_order_mismatch = options.support_order_mismatch
+            team_config_error = options.team_config_error
             mfaalog.info(f"[ExecuteBbcTask] 参数: team={team_config}, count={run_count}, apple={apple_type}, type={battle_type.name}({battle_type.value})")
             
             # 提前创建共享状态并启动监听线程
@@ -232,7 +208,7 @@ class ExecuteBbcTask(CustomAction):
             # 步骤4: 等待战斗结束（心跳检查+弹窗处理分离）
             popup_title, popup_message = self._wait_for_battle_end(context, state)
             if state.get('battle_failure'):
-                return {'success': False, 'error': state['battle_failure']}
+                return bbc_rules.outcome(state, popup_title, popup_message)
             
             # 步骤5: 输出结果到GUI
             if popup_title or popup_message:
@@ -248,22 +224,8 @@ class ExecuteBbcTask(CustomAction):
             else:
                 mfaalog.info("[ExecuteBbcTask] 战斗正常结束")
             
-            # 返回结果和是否需要重启的标志
-            # 如果是错误状态，标记为失败且需要重启
-            if state.get('need_restart') or popup_title == '错误' or '错误' in (popup_message or ''):
-                return {
-                    'success': False,
-                    'error': f"{popup_title}: {popup_message}".replace('\r', '').replace('\n', '；'),
-                    'need_restart': True  # 错误状态需要重启
-                }
-            if state['ordeal_route'] and (popup_title or popup_message):
-                return {'success': False, 'error': display_text}
-            
-            return {
-                'success': True,
-                'need_restart': state.get('need_restart', False)
-            }
-            
+            return bbc_rules.outcome(state, popup_title, popup_message)
+
         except Exception as e:
             error_msg = f"异常: {str(e)}"
             mfaalog.error(f"[ExecuteBbcTask] {error_msg}")
@@ -305,7 +267,7 @@ class ExecuteBbcTask(CustomAction):
                 return False
             
             mfaalog.info("[Restart] 停止BBC进程...")
-            stop_result = context.run_task("停止bbc")
+            stop_result = context.run_task("关闭bbc" if getattr(manager, "project", None) else "停止bbc")
             if not stop_result:
                 mfaalog.error("[Restart] 停止BBC失败")
                 return False
@@ -371,36 +333,16 @@ class ExecuteBbcTask(CustomAction):
         """
         manager = get_manager()
         conn_status = manager.send_command('get_connection', {}, timeout=5)
+        if getattr(manager, "project", None):
+            # Do not use the desktop's auto-detection or switch emulators.
+            return manager.project.matches(conn_status)
         
         # 检查是否有模拟器参数
         device_info = conn_status.get('device_info', {})
         emulator_params = device_info.get('emulator_params', {})
         
         if emulator_params:
-            # 提取用户配置的参数（直接使用标准命令名）
-            connect_cmd = attach_data.get('connect', 'auto')  # connect_mumu / connect_ld / connect_adb / auto
-            
-            expected_args = {}
-            if connect_cmd == 'connect_mumu':
-                # MuMu模拟器：需要 path、index、pkg、app_index
-                expected_args = {
-                    'path': attach_data.get('mumu_path', ''),
-                    'index': int(attach_data.get('mumu_index', 0)),
-                    'pkg': attach_data.get('mumu_pkg', 'com.bilibili.fatego'),
-                    'app_index': int(attach_data.get('mumu_app_index', 0))
-                }
-            elif connect_cmd == 'connect_ld':
-                # 雷电模拟器：需要 path、index
-                expected_args = {
-                    'path': attach_data.get('ld_path', ''),
-                    'index': int(attach_data.get('ld_index', 0))
-                }
-            elif connect_cmd == 'connect_adb':
-                # ADB直连：需要 IP 地址
-                expected_args = {
-                    'ip': attach_data.get('manual_port', '')
-                }
-            
+            connect_cmd, expected_args = connection.connection_options(attach_data, verifying=True)
             # 检查参数是否匹配
             params_match = manager.check_emulator_params_match(connect_cmd, expected_args, emulator_params)
             if params_match:
@@ -411,31 +353,8 @@ class ExecuteBbcTask(CustomAction):
         
         mfaalog.warning("[ExecuteBbcTask] 模拟器未连接或参数不匹配，调用Manager重启BBC...")
         
-        # 提取连接参数（直接使用标准命令名）
-        connect_cmd = attach_data.get('connect', 'auto')  # connect_mumu / connect_ld / connect_adb / auto
-        
-        connect_args = {}
-        if connect_cmd == 'connect_mumu':
-            connect_args = {
-                'path': attach_data.get('mumu_path', ''),
-                'index': int(attach_data.get('mumu_index', 0)),
-                'pkg': attach_data.get('mumu_pkg', 'com.bilibili.fatego'),
-                'app_index': int(attach_data.get('mumu_app_index', 0))
-            }
-        elif connect_cmd == 'connect_ld':
-            connect_args = {
-                'path': attach_data.get('ld_path', ''),
-                'index': int(attach_data.get('ld_index', 0))
-            }
-        elif connect_cmd == 'connect_adb':
-            connect_args = {
-                'ip': attach_data.get('manual_port', '')
-            }
-        elif connect_cmd == 'auto':
-            connect_args = {
-                'mode': 'auto'
-            }
-        
+        connect_cmd, connect_args = connection.connection_options(attach_data)
+
         # 调用Manager的完整重启流程（杀进程->启动->等待就绪->连接模拟器）
         success = manager.restart_bbc_and_connect(
             connect_cmd, connect_args, max_retries=3,
@@ -510,7 +429,7 @@ class ExecuteBbcTask(CustomAction):
         
         mfaalog.info("[ExecuteBbcTask] 启动BBC战斗，等待实际运行状态确认...")
         map_attempt = state.get('ordeal_map_attempt')
-        max_retries = 1 if map_attempt is not None else 3
+        max_retries = bbc_rules.attempts(mixed_map=map_attempt is not None).starts
         last_error = 'BBC未进入战斗运行状态'
 
         for retry in range(max_retries):
@@ -527,7 +446,7 @@ class ExecuteBbcTask(CustomAction):
                 # 即使请求超时，BBC 也可能已收到命令，必须在 finally 确认停止。
                 map_attempt.bbc_idle = False
             result = manager.send_command('start_battle', {}, timeout=10)
-            if map_attempt is not None and (result.get('device_running') or result.get('start_method') == 'already_running'):
+            if bbc_rules.start_conflict(result, mixed_map=map_attempt is not None):
                 state['bbc_task_in_use'] = True
                 return {'success': False, 'error': 'BBC 已在执行任务，无法接管。请先在 BBC 停止现有任务后重试。'}
             if not result.get('success'):
@@ -570,14 +489,13 @@ class ExecuteBbcTask(CustomAction):
                     if ui_status.get('start_dialogs'):
                         dialogs = '、'.join(ui_status['start_dialogs'])
                         mfaalog.warning(f"[ExecuteBbcTask] BBC等待确认窗口: {dialogs}，请在BBC中完成确认")
-                if ui_status.get('battle_running'):
+                startup = bbc_rules.startup(ui_status)
+                if startup.confirmed:
                     state['battle_confirmed'] = True
                     mfaalog.info("[ExecuteBbcTask] 已确认BBC战斗实际运行，开始等待战斗结束")
                     return state
-                if ui_status.get('device_running'):
-                    return {'success': False, 'error': f"BBC设备正在执行其他任务: {ui_status.get('task_name', '')}"}
-                if ui_status.get('start_error'):
-                    return {'success': False, 'error': f"BBC启动回调失败: {ui_status['start_error']}"}
+                if startup.error:
+                    return {"success": False, "error": startup.error}
                 popup_msgs = manager.get_messages_by_title('', timeout=0.1)
                 if self._handle_popups(popup_msgs, support_order_mismatch, team_config_error, state, manager):
                     return state
@@ -594,137 +512,44 @@ class ExecuteBbcTask(CustomAction):
     
     def _handle_popups(self, messages: list, support_order_mismatch: bool, 
                       team_config_error: bool, state: dict, manager) -> bool:
-        """处理弹窗消息
-        
-        支持的弹窗类型：
-        1. 助战排序不符合 (askyesno): 根据配置选择继续或停止
-        2. 队伍配置错误 (askokcancel): 根据配置选择继续或停止
-        3. 脚本停止 (showwarning): 检查是否为游戏异常，标记 need_restart
-        4. 其他单按钮弹窗 (showwarning/showerror/showinfo): BBC Server自动关闭
-        
-        返回值：
-        - True: 战斗结束，需要退出
-        - False: 继续执行
-        """
+        """先认领本轮弹窗，向 BBC 回应后再发布战斗结果。"""
+        kinds = bbc_rules.PopupKind
         for msg in messages:
-            # 消息队列也包含服务就绪和弹窗关闭通知；它们不是新的战斗弹窗。
-            if msg.get('event') not in (None, 'popup_show'):
+            popup = bbc_rules.claim_popup(msg, state, support_order_mismatch, team_config_error)
+            if popup is None:
                 continue
-            popup_title = msg.get('popup_title', '')
-            popup_message = msg.get('popup_message', '')
-            popup_id = msg.get('popup_id', '')
-            if not popup_title and not popup_message:
+            title, message = popup.title, popup.message
+            mfaalog.info(f"[Callback] 收到弹窗: {title}")
+            if popup.kind is kinds.DISCLAIMER:
+                mfaalog.info(f"[Callback] 免责声明弹窗(非战斗结束, BBC自动关闭), 忽略继续: {title}:{message}")
+            elif popup.kind in (kinds.SUPPORT, kinds.TEAM):
+                label, dialog = ("助战", "askyesno") if popup.kind is kinds.SUPPORT else ("队伍配置", "askokcancel")
+                mfaalog.info(f"[Callback] {label}弹窗({dialog})，响应: {popup.reply}")
+                if popup.popup_id:
+                    manager.send_command("popup_response", {
+                        "popup_id": popup.popup_id, "action": popup.reply,
+                    }, timeout=5)
+                if popup.apply(state):
+                    mfaalog.warning(f"[Callback] 用户拒绝{label}，战斗结束")
+                    return True
+                mfaalog.info(f"[Callback] 用户选择继续{label}")
                 continue
-            if popup_id:
-                handled = state.setdefault('handled_popup_ids', set())
-                if popup_id in handled:
-                    continue
-                handled.add(popup_id)
-            
-            mfaalog.info(f"[Callback] 收到弹窗: {popup_title}")
-
-            # 免责声明弹窗: 最高优先级, 无论何时出现都不视为战斗结束/bbc结束。
-            # BBC Server自动关闭, 只记录日志忽略, 不进入下方任何结束性分支。
-            if '免责声明' in popup_title or '免责声明' in popup_message:
-                mfaalog.info(f"[Callback] 免责声明弹窗(非战斗结束, BBC自动关闭), 忽略继续: {popup_title}:{popup_message}")
-                # 不设置 state['finished'], 战斗继续
-            # 处理助战排序不符合 (askyesno 类型，使用布尔值 True/False)
-            elif '助战排序不符合' in popup_title:
-                action = support_order_mismatch  # True=继续, False=停止
-                mfaalog.info(f"[Callback] 助战弹窗(askyesno)，响应: {action}")
-                
-                if popup_id:
-                    # 发送弹窗响应命令给 BBC Server
-                    manager.send_command('popup_response', {
-                        'popup_id': popup_id,
-                        'action': action
-                    }, timeout=5)
-                
-                if not action:  # False = 停止
-                    state['finished'] = True
-                    state['popup_title'] = popup_title
-                    state['popup_message'] = popup_message
-                    mfaalog.warning("[Callback] 用户拒绝助战，战斗结束")
-                    return True
-                else:  # True = 继续
-                    state['popup_title'] = ''
-                    state['popup_message'] = ''
-                    mfaalog.info("[Callback] 用户选择继续助战")
-            
-            # 处理队伍配置错误 (askokcancel 类型，使用布尔值 True/False)
-            elif '队伍配置错误' in popup_title:
-                action = team_config_error  # True=继续, False=停止
-                mfaalog.info(f"[Callback] 队伍配置弹窗(askokcancel)，响应: {action}")
-                
-                if popup_id:
-                    manager.send_command('popup_response', {
-                        'popup_id': popup_id,
-                        'action': action
-                    }, timeout=5)
-                
-                if not action:  # False = 停止
-                    state['finished'] = True
-                    state['popup_title'] = popup_title
-                    state['popup_message'] = popup_message
-                    mfaalog.warning("[Callback] 用户拒绝队伍配置，战斗结束")
-                    return True
-                else:  # True = 继续
-                    state['popup_title'] = ''
-                    state['popup_message'] = ''
-                    mfaalog.info("[Callback] 用户选择继续队伍配置")
-            
-            # 处理脚本停止 (showwarning 类型，BBC Server自动关闭)
-            elif '脚本停止' in popup_title:
-                mfaalog.warning(f"[Callback] 检测到脚本停止: {popup_message}")
-                
-                # BBC 即使没进入副本也会以“页面0任务结束”开头。原地重启无法恢复入口。
-                if '未检测到刷本阶段' in popup_message:
-                    state['battle_failure'] = (
-                        'BBC 未识别到助战选择、队伍编辑、战斗加载或战斗界面，无法开始战斗。'
-                        '请确认游戏已进入目标副本，在助战选择页运行【直接战斗】。'
-                    )
-                    state['finished'] = True
-                    return True
-
-                # 检查是否是游戏异常导致的脚本停止
-                if any(keyword in popup_message for keyword in [
-                    '疑似游戏已闪退',
-                    '疑似模拟器崩溃',
-                    '高速接口获取截图失败'
-                ]):
-                    mfaalog.error(f"[Callback] 游戏异常导致的脚本停止: {popup_message}")
-                    state['finished'] = True
-                    state['popup_title'] = '游戏异常'
-                    state['popup_message'] = popup_message
-                    state['need_restart'] = True  # 标记需要重启
-                    return True
-                else:
+            elif popup.kind in (kinds.NO_BATTLE, kinds.CRASH, kinds.COMPLETE):
+                mfaalog.warning(f"[Callback] 检测到脚本停止: {message}")
+                if popup.kind is kinds.CRASH:
+                    mfaalog.error(f"[Callback] 游戏异常导致的脚本停止: {message}")
+                elif popup.kind is kinds.COMPLETE:
                     mfaalog.info("[Callback] 任务正常结束")
-                    # 正常结束不设置弹窗信息，避免被误判为异常
-                    state['finished'] = True
-                    return True
-            
-            # 处理其他单按钮弹窗 (showwarning/showerror/showinfo 类型，BBC Server自动关闭)
-            elif any(keyword in popup_title for keyword in ['正在结束任务', '其他任务运行中']):
-                mfaalog.info(f"[Callback] 检测到提示弹窗: {popup_title}:{popup_message}")
-                
-                state['finished'] = True
-                state['popup_title'] = popup_title
-                state['popup_message'] = popup_message
-                mfaalog.info("[Callback] 提示弹窗已处理，战斗结束")
-                return True
-            
-            # 处理未知弹窗（兜底）
+            elif popup.kind is kinds.NOTICE:
+                mfaalog.info(f"[Callback] 检测到提示弹窗: {title}:{message}")
             else:
-                mfaalog.warning(f"[Callback] 未知弹窗: {popup_title}:{popup_message}")
-                # BBC Server 会自动关闭，标记为结束
-                state['finished'] = True
-                state['popup_title'] = popup_title
-                state['popup_message'] = popup_message
+                mfaalog.warning(f"[Callback] 未知弹窗: {title}:{message}")
+            if popup.apply(state):
+                if popup.kind is kinds.NOTICE:
+                    mfaalog.info("[Callback] 提示弹窗已处理，战斗结束")
                 return True
-        
         return False
-    
+
     def _wait_for_battle_end(self, context: Context, state: dict):
         """等待战斗结束 - 心跳检查和弹窗处理分离
 
@@ -797,18 +622,7 @@ class ExecuteBbcTask(CustomAction):
                 # 专门识别两个准确结果节点：有助战错误 / 无助战错误
                 mfaalog.info("[ExecuteBbcTask] 开始识别助战错误...")
                 task_detail = context.run_task("助战错误识别")
-                has_error = False
-                if task_detail is not None:
-                    for node in task_detail.nodes:
-                        if not node.completed:
-                            continue
-                        if node.name == "有助战错误":
-                            has_error = True
-                            break
-                        if node.name == "无助战错误":
-                            has_error = False
-                            break
-
+                has_error = task_detail is not None and bbc_rules.support_error(task_detail.nodes)
                 if has_error:
                     miss_count += 1
                     mfaalog.warning(

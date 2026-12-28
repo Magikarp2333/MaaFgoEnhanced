@@ -1,7 +1,6 @@
 """活动报酬列表中的限次兑换。提交后只等待结果，不重试付款。"""
 
 from dataclasses import dataclass
-import re
 import time
 
 import cv2
@@ -9,19 +8,28 @@ import numpy as np
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 
-import mfaalog
-from platform_waits import platform_timeout
+if __package__ and __package__.endswith(".custom"):
+    from ..modules.rewards import exchange
+    from . import mfaalog
+    from .platform_waits import platform_timeout
+else:
+    import sys
+    from pathlib import Path
+
+    _agent = str(Path(__file__).resolve().parents[1])
+    if _agent not in sys.path:
+        sys.path.insert(0, _agent)
+    from modules.rewards import exchange
+    import mfaalog
+    from platform_waits import platform_timeout
 
 
 PREFIX = "素材兑换-"
-DIRECT = "直接交换"
-QUANTITY = "数量交换"
-TOP = 263
-BOTTOM = 574
-
-
-class ExchangeError(Exception):
-    pass
+DIRECT = exchange.DIRECT
+QUANTITY = exchange.QUANTITY
+TOP = exchange.TOP
+BOTTOM = exchange.BOTTOM
+ExchangeError = exchange.ExchangeError
 
 
 def _scroll_position(image):
@@ -70,12 +78,7 @@ def _button_enabled(image, y):
     # 置灰时交换文字的模板分数仍可超过 0.96。以同帧左侧取消按钮排除整体淡入。
     left = np.median(image[y - 15:y + 15, 373:563])
     right = np.median(image[y - 15:y + 15, 716:906])
-    if left >= 185:
-        if right >= 185:
-            return True
-        if 75 <= right <= 145:
-            return False
-    return None
+    return exchange.button_enabled(left, right)
 
 
 class Exchange:
@@ -130,11 +133,7 @@ class Exchange:
         if self.recognize("不限次数", image, [963, top, 70, 32]):
             return 0
         result = self.recognize("剩余次数", image, [939, top, 90, 32])
-        if result:
-            match = re.fullmatch(r"([0-9０-９]+) *[回次]", result.best_result.text.strip())
-            if match:
-                return int(match[1])
-        return None
+        return exchange.parse_remaining(result.best_result.text) if result else None
 
     def start(self):
         def entry(image):
@@ -154,41 +153,28 @@ class Exchange:
         return self.page(top=True)
 
     def page(self, *, top=False, after_scroll=None, purchased=None):
-        last_layout = None
-        unreadable = False
+        state = exchange.PageScan(top=top, after_scroll=after_scroll)
 
         def scan(image):
-            nonlocal last_layout, unreadable
             position = _scroll_position(image)
-            if (position is None or (top and position > TOP + 1)
-                    or (after_scroll is not None and position <= after_scroll)
-                    or not self.recognize("活动道具列表", image)):
-                last_layout = None
+            if not state.valid_position(position) or not self.recognize("活动道具列表", image):
+                state.last_layout = None
                 return None
             icons = self.recognize("道具信息", image)
             if not icons:
-                last_layout = None
+                state.last_layout = None
                 return None
             rows = tuple(hit.box[1] + hit.box[3] // 2 for hit in icons.filtered_results)
-            # 等滚轮与行位置稳定，才在同一张新画面上读数并选择点击目标。
-            layout = position, rows
-            if (top or after_scroll is not None) and last_layout != layout:
-                last_layout = layout
+            if not state.stable(position, rows):
                 return None
-            for y in rows:
-                count = self.remaining(image, y)
-                if count is None:
-                    unreadable = True
-                    return None
-                if not count:
-                    continue
-                item = Offer.from_row(image, y, count)
-                if purchased and count == purchased.count and item.same_item(purchased):
-                    return None  # 关闭弹窗后，列表可能还没更新，不能按原次数再次提交。
-                if not any(item.same_item(old) for old in self.skipped):
-                    # 每次只打开第一项，兑换返回后列表可能重排，后续项留到新画面再读。
-                    return Page(position, item)
-            return Page(position)
+            item = state.first_offer(rows, lambda y: self.remaining(image, y),
+                                     lambda y, count: Offer.from_row(image, y, count),
+                                     purchased=purchased, skipped=self.skipped)
+            if item is exchange.OfferStatus.EMPTY:
+                return Page(position)
+            if isinstance(item, exchange.OfferStatus):
+                return None
+            return Page(position, item)
 
         if top:
             message = "未能确认兑换列表已回到顶部。请将活动道具兑换列表滑到最上方后重试。"
@@ -201,7 +187,7 @@ class Exchange:
         try:
             return self.wait(scan, message)
         except ExchangeError:
-            if unreadable:
+            if state.unreadable:
                 raise ExchangeError("未能读清道具的剩余兑换次数，无法判断是否限量。请确认列表未被遮挡后重试。") from None
             raise
 
@@ -209,19 +195,18 @@ class Exchange:
         # 两种弹窗在同一帧分辨，不能先为其中一种等完整个超时。
         direct = self.recognize(DIRECT, image)
         quantity = self.recognize(QUANTITY, image)
-        if bool(direct) == bool(quantity):
+        kind = exchange.dialog_kind(direct, quantity)
+        if kind is None:
             return None
-        kind = DIRECT if direct else QUANTITY
         enabled = _button_enabled(image, 488 if direct else 597)
         if enabled is None:
             return None
         if enabled:
             # 即使列表在点击时发生重排，也不能给另一件道具付款。
             name = image[164:211, 464:801] if direct else image[101:148, 464:801]
-            if not _matches(name, item.name, 0.83):
-                return None
-            # 只排除同名不限次项目，不要求可兑换上限等于列表剩余次数。
-            if quantity and self.recognize("不限次数", image, [690, 220, 74, 36]):
+            if not exchange.verified_offer(
+                    kind, matches_name=lambda: _matches(name, item.name, 0.83),
+                    unlimited=lambda: self.recognize("不限次数", image, [690, 220, 74, 36])):
                 return None
         return kind, enabled, (direct or quantity).box
 
@@ -235,11 +220,7 @@ class Exchange:
 
             def maximum(image):
                 state = _button_enabled(image, 597)
-                if state is False and self.recognize(QUANTITY, image):
-                    return False
-                if state and self.recognize("已选最大", image):
-                    return True
-                return None
+                return exchange.maximum_confirmed(state, lambda label: self.recognize(label, image))
 
             enabled = self.wait(maximum, "未能确认兑换数量已拉到最大，尚未提交。请取消兑换，回到列表后重试。")
         if not enabled:
@@ -262,13 +243,12 @@ class Exchange:
         scrolls = 0
         while True:
             self.check_stop()
-            if page.offer:
+            step = exchange.next_step(bool(page.offer), page.position, scrolls, max_scrolls)
+            if step is exchange.ExchangeStep.EXCHANGE:
                 page = self.exchange(page.offer)
-            elif page.position >= BOTTOM - 1:
+            elif step is exchange.ExchangeStep.DONE:
                 mfaalog.progress(f"[活动商店兑换] 已到列表底部，完成 {self.completed} 次兑换，跳过 {len(self.skipped)} 项置灰道具。")
                 return True
-            elif scrolls >= max_scrolls:
-                raise ExchangeError("多次下滑后仍未确认列表到底。请检查游戏是否停留在活动道具兑换列表，然后重试。")
             else:
                 self.act("列表下滑")
                 scrolls += 1

@@ -39,7 +39,7 @@ import re
 import stat
 import sys
 import time
-import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from enum import Enum, auto
 from functools import lru_cache
@@ -64,7 +64,13 @@ from chaldea.support_criteria import build_support_criteria
 from battle.runtime.formation_session import context_session, restriction_settings, sessions
 from battle.core.models import Confidence
 from battle.data.servant_identity import canonical_servant_id
-from battle.data.support_forms import OLGA_FORMS, OLGA_ID
+from battle.data.support_forms import OLGA_FORMS
+from modules.support import (
+    EMPTY_CE, CandidateChecks, SearchPolicy, SearchStep, SupportCriteria,
+    custom_ce_candidates as _custom_ce_candidates, matches_fen, normalized_support_name as _normalized_support_name,
+    parse_fen_level, parse_fen_text, support_tab, swipe_limit,
+)
+from modules.support.policy import FALLBACK_REFRESH_LIMIT, MAX_SWIPE_BEFORE_REFRESH, MAX_SWIPE_BUDGET
 from support_ce import extension_entries, resolve_external_templates
 
 # ---------------- 路径常量 ----------------
@@ -80,6 +86,8 @@ LOW_CONF = 0.25
 BASE_W, BASE_H = 1280, 720
 # 识别完成后等待再截一帧复核: 动画/滚动未结束时同一段列表会给出漂移的框, 复核帧更稳定
 DETECT_RECHECK_DELAY = 0.5
+# 国服冠位好友滑动后已等列表稳定。两次请求至少间隔 0.5 秒，首帧返回后仍留出动效间隔。
+MIN_RECHECK_GAP = 0.2
 
 # ---------------- 框内锚点(坐标系.txt, YOLO 框左上角=0,0) ----------------
 LEVEL_ROI = (62, 15, 118, 27)      # 英灵等级: x62-180 y15-42 -> (x,y,w,h)
@@ -153,14 +161,6 @@ OCR_REC_ONNX = os.path.join(OCR_EN_DIR, "rec.onnx")
 OCR_REC_KEYS = os.path.join(OCR_EN_DIR, "keys.txt")
 
 
-def _normalized_support_name(text):
-    # 日服的全角连字符常读成片假名长音，末尾长音也可能被读成横杠。
-    value = unicodedata.normalize("NFKC", text or "").upper().replace("奧", "奥")
-    # 国服全角 U 和横杠间的空白有时解码为 ?。仍须完整匹配 U 或姓氏。
-    value = re.sub(r"[\s·・.\-‐‑–—−ー一]", "", value)
-    return re.sub(r"^U\?{1,2}(?=奥)", "U", value)
-
-
 def _image_dir(package, *parts):
     """Return an image directory from either a packaged or development layout."""
     relative = os.path.join(package, "image", *parts)
@@ -203,15 +203,10 @@ SWIPE_START = (559, 669)        # 滑动起点(全屏): 点击后单指移动到
 SWIPE_END = (559, 469)          # 滑动终点(全屏): 垂直向上滑动 200px
 SWIPE_DURATION = 500            # 滑动持续时间(ms)
 SWIPE_SETTLE = 1              # 滑动结束后等待列表稳定再识别(秒), 避免惯性滚动导致识别不准
-MAX_SWIPE_BEFORE_REFRESH = 15    # 未设置查找范围时，连续滑动15次未匹配后刷新
-MAX_SWIPE_BUDGET = 80           # 单轮列表查找范围上限，避免错误配置导致长时间无法刷新
 REFRESH_TASK = "助战刷新"        # 刷新流水线(由外部提供, 直接 run_task 调用)
-FALLBACK_REFRESH_LIMIT = 5
 NPC_BOTTOM_CONFIRMATIONS = 2    # 两次有效下滑均停在同一组助战，才确认已到底
 SUPPORT_LIST_Y = (165, 710)
 NPC_MARKERS = (("助战选择-NPC侧标", 0), ("助战选择-NPC旗标", -57))
-# 空礼装标记(选此项则不进行礼装匹配；保留旧名称兼容已有配置)
-EMPTY_CE = ("0_空.png", "空.png")
 
 
 class _PageResult(Enum):
@@ -220,29 +215,29 @@ class _PageResult(Enum):
     NORMAL_ONLY = auto()
 
 
+class _SearchRound:
+    """每次刷新分开计时。双帧和相邻页可重复出现同一好友，统计单位为帧内条目。"""
+
+    def __init__(self):
+        self.started = time.perf_counter()
+        self.counts = Counter()
+        self.seconds = Counter()
+
+    def log(self, index, outcome):
+        elapsed = time.perf_counter() - self.started
+        times = {key: round(value * 1000) for key, value in self.seconds.items()}
+        mfaalog.diagnostic(f"[SupportAction] 查找统计 轮次={index} 结果={outcome} "
+                           f"总耗时ms={round(elapsed*1000)} 分项ms={times} 计数={dict(self.counts)}")
+
+
 # ---------------- 通用工具 ----------------
 def _support_class_tab(attach, class_name, class_all):
-    """指定从者可显式跨栏搜索；未启用时保留原职介/ALL 筛选。"""
-    if class_name == "any":
-        return None
-    if attach.get("search_all_support_slots") is True:
-        return CLASS_TABS["MIX"]
-    if class_name:
-        if "all" in class_all:
-            return CLASS_TABS["ALL"]
-        return CLASS_TABS.get(class_name, CLASS_TABS["OTHER"])
-    return None
+    tab = support_tab(attach, class_name, class_all)
+    return CLASS_TABS.get(tab, CLASS_TABS["OTHER"]) if tab is not None else None
 
 
 def _max_swipes_before_refresh(attach):
-    """允许特定任务查找更长的助战列表，其余任务保留原来的刷新频率。"""
-    value = attach.get("max_swipes_before_refresh", MAX_SWIPE_BEFORE_REFRESH)
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_SWIPE_BUDGET:
-        raise ValueError(
-            f"助战列表的查找范围必须是 1～{MAX_SWIPE_BUDGET} 次滑动，当前设置无法开始筛选。"
-            "请更新资源包后重试；也可先手动选好符合队伍要求的助战，再从编队界面启动。"
-        )
-    return value
+    return swipe_limit(attach, MAX_SWIPE_BEFORE_REFRESH, MAX_SWIPE_BUDGET)
 
 
 def _active_support_tab(image):
@@ -457,20 +452,6 @@ def _missing_ce_help():
     )
 
 
-def _custom_ce_candidates(attach, key):
-    """多选使用独立 attach 键，避免多个 case 的列表覆盖；兼容旧单选。"""
-    if attach.get(f"{key}-多选") is True:
-        prefix = f"{key}-扩展候选:" if attach.get(f"{key}-扩展包") is True else f"{key}-候选:"
-        return [name[len(prefix):] for name, selected in attach.items()
-                if name.startswith(prefix) and selected is True] or [EMPTY_CE[0]]
-    value = attach[key]
-    # 也接受直接传入的文件名列表，便于复用 action 的外部调用。
-    values = value if isinstance(value, list) else [value]
-    if not all(isinstance(name, str) for name in values):
-        raise ValueError(f"礼装候选必须是文件名或文件名列表: {key}")
-    return list(dict.fromkeys(name.strip() for name in values if name.strip())) or [EMPTY_CE[0]]
-
-
 def _norm_img(img):
     """兼容 Maa screencap 返回的 ndarray/RGBA/PIL, 统一为 BGR uint8 ndarray"""
     import cv2
@@ -590,23 +571,42 @@ class SupportAction(CustomAction):
             *self._point_to_screen(x2, y2), duration,
         ).wait().succeeded
 
-    def _shot_frames(self, controller, detector):
-        """截图并检测助战条目; 检测完成后等 0.5 秒再截一帧重新检测一轮。
+    def _shot_frames(self, controller, detector, *, stats=None, after_friend_swipe=False):
+        """截图并检测助战条目，保留两次独立的取帧和检测。
 
         这一阶段除了两次截图没有别的动作, 两帧是同一屏, 所以两帧的坐标都可以直接
         使用。两次识别各自判定后取并集, 任一帧命中即算匹配; 即使两帧画面完全相同
         也分别判定, 让两轮识别互为补充, 避免单轮漏检导致整轮漏匹配。
         """
-        img = self._shot_base(controller)
+        def sample():
+            start = time.perf_counter()
+            image = self._shot_base(controller)
+            captured = time.perf_counter()
+            boxes = detector.detect(image) if image is not None else []
+            if stats is not None:
+                stats.seconds["截图"] += captured - start
+                stats.seconds["检测"] += time.perf_counter() - captured
+                stats.counts["取帧"] += 1
+                stats.counts["检测行"] += len(boxes)
+                if image is None:
+                    stats.counts["空帧"] += 1
+            return image, boxes
+
+        start = time.perf_counter()
+        img, boxes = sample()
         if img is None:
             return []
-        boxes = detector.detect(img)
-        time.sleep(DETECT_RECHECK_DELAY)
-        latest = self._shot_base(controller)
+        delay = DETECT_RECHECK_DELAY
+        if after_friend_swipe:
+            delay = max(MIN_RECHECK_GAP, delay - (time.perf_counter() - start))
+        waiting = time.perf_counter()
+        time.sleep(delay)
+        if stats is not None:
+            stats.seconds["复核等待"] += time.perf_counter() - waiting
+        latest, latest_boxes = sample()
         if latest is None:
             mfaalog.warning("[SupportAction] 复核截图失败, 只使用上一次识别结果")
             return [(img, boxes)]
-        latest_boxes = detector.detect(latest)
         mfaalog.diagnostic(f"[SupportAction] 两帧判定取并集: {len(boxes)} -> {len(latest_boxes)} 个条目")
         return [(latest, latest_boxes), (img, boxes)]
 
@@ -1110,32 +1110,8 @@ class SupportAction(CustomAction):
         g = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         return SupportAction._ocr_run(g, 3)
 
-    @staticmethod
-    def _parse_fen_text(text):
-        """从 OCR 原文解析 (当前值, 上限|None)。
-
-        ROI 左侧可能混入技能数字残尾(如 "10+58/+16"), 用末尾锚定只取最后一组;
-        斜杠偶被识别成 7 时按 "58/7+16" -> (58, 16) 兜底。
-        """
-        if not text:
-            return None
-        t = str(text).strip()
-        m = None
-        if "/" in t:
-            # OCR 偶尔会在完整的双项分值末尾多读一个横杠（如 "+62/+16-"）。
-            if re.fullmatch(r"\+?\d{1,4}/\s*\+?\d{1,4}-", t):
-                t = t[:-1]
-            m = re.search(r"\+?(\d{1,4})(?:/\s*\+?(\d{1,4}))?\s*$", t)
-        else:
-            # 斜杠整段丢失/被读成 7 时: "58716" 或 "58 7+16" -> (58, 16)
-            m = re.search(r"^\+?(\d{1,3})\s*7\s*\+?(\d{1,3})\s*$", t)
-            if m is None:
-                m = re.search(r"\+?(\d{1,4})\s*$", t)
-        if m is None:
-            return None
-        cur = int(m.group(1))
-        cap = int(m.group(2)) if m.re.groups > 1 and m.group(2) else None
-        return cur, cap
+    _parse_fen_text = staticmethod(parse_fen_text)
+    _parse_fen_level = staticmethod(parse_fen_level)
 
     @staticmethod
     def _read_fen(img, bx, by):
@@ -1147,31 +1123,13 @@ class SupportAction(CustomAction):
             mfaalog.diagnostic(f"[SupportAction] 分值区域 OCR 无法解析, 原文={text!r}")
         return got
 
-    @staticmethod
-    def _parse_fen_level(text, name):
-        """把玩家输入的一级数值(星图等级/冠位星图等级)解析为 int;
-        空串返回 None(不筛选), 非数字抛 ValueError。"""
-        t = str(text if text is not None else "").strip()
-        if not t:
-            return None
-        if not t.isdecimal() or len(t) > 4:
-            raise ValueError(
-                f"“{name}”填写的“{t}”无法用于助战筛选。"
-                f"请在“自定义助战”中将“{name}”改为最多四位数字，或留空后重试。"
-            )
-        return int(t)
-
     def _match_fen(self, img, bx, by, need_cur, need_cap):
         """星图等级 >= 输入值; 填了冠位星图等级时, 对方必须也有且 >= 输入值。"""
         got = SupportAction._read_fen(img, bx, by)
         if got is None:
             return False
         cur, cap = got
-        ok = True
-        if need_cur is not None and cur < need_cur:
-            ok = False
-        if need_cap is not None and (cap is None or cap < need_cap):
-            ok = False
+        ok = matches_fen(got, need_cur, need_cap)
         want = "/".join("(不要求)" if v is None else f">={v}" for v in (need_cur, need_cap))
         mfaalog.diagnostic(f"[SupportAction] 分值 星图/冠位={want} "
                            f"识别={cur}" + (f"/{cap}" if cap is not None else "") +
@@ -1493,6 +1451,9 @@ class SupportAction(CustomAction):
         return result
 
     def _run_search(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
+        stats = None
+        refresh_count = 0
+        outcome = "中断"
         try:
             param = {}
             if argv.custom_action_param:
@@ -1504,7 +1465,9 @@ class SupportAction(CustomAction):
             node = context.get_node_data(argv.node_name)
             attach = node.get("attach") or {}
             max_swipes_before_refresh = _max_swipes_before_refresh(attach)
-            fallback_enabled = attach.get("fallback_after_refresh") is True
+            policy = SearchPolicy.from_options(attach, source_mode, max_swipes=max_swipes_before_refresh,
+                                               refresh_limit=FALLBACK_REFRESH_LIMIT)
+            cn_friend = policy.cn_friend
             root, token = None, ""
             try:
                 root, token = context_session(context)
@@ -1512,13 +1475,14 @@ class SupportAction(CustomAction):
                     root, token = None, ""
             except (AttributeError, TypeError, ValueError):
                 root, token = None, ""  # 独立助战/BBC 不创建原生会话。
-            if fallback_enabled and not token:
-                mfaalog.error("[SupportAction] 助战兜底需要有效的原生战斗会话")
+            if policy.requires_session and not token:
+                mfaalog.error("[SupportAction] 助战兜底或自动配队需要有效的原生战斗会话")
                 return CustomAction.RunResult(success=False)
-            check_npc_only = bool(token and restriction_settings(context).get("auto_handle_restrictions") is True)
-            skip_servant = False
-            support_form = ""
+            check_npc_only = bool(policy.allow_npc_scan and token
+                                  and restriction_settings(context).get("auto_handle_restrictions") is True)
             self._ce_ids = {}
+            from battle.perception.formation_filters import eligible, matches_cells, support_filters
+            extra_filters = []
             if source_mode == "chaldea":
                 if attach.get("chaldea_enabled") is not True:
                     mfaalog.error(
@@ -1535,78 +1499,33 @@ class SupportAction(CustomAction):
                     )
                     return CustomAction.RunResult(success=False)
                 share_data, _, _ = fetch_share_data(source)
+                if policy.strict and not (share_data or {}).get("_maaFarm"):
+                    raise ValueError("自动配队的助战配置已变更")
                 try:
                     criteria = build_support_criteria(share_data, self._get_servant_map(), resolve_name=_support_ce_name)
                 except ValueError as exc:
                     mfaalog.error(f"[SupportAction] Chaldea 助战配置无效: {exc}")
                     return CustomAction.RunResult(success=False)
-                support_type = criteria["support_type"]
-                class_name = criteria["class_name"]
-                skip_servant = class_name == "any"
-                class_all = criteria.get("class_all", "def")
-                servant_id = criteria["servant_id"]
-                support_form = criteria.get("support_form", "")
-                ce_bond = criteria["ce_bond"]
-                groups = criteria.get("ce_groups")
-                if groups is None:
-                    groups = [{"slot": spec["slot"], "candidates": [spec]}
-                              for spec in criteria["ce_specs"]]
-                identities = {}
-                for group in groups:
-                    for spec in group["candidates"]:
-                        identities.setdefault(spec["name"], set()).add(spec.get("id"))
-                def ce_key(spec):
-                    return f"support-ce:{spec['id']}" if len(identities[spec["name"]]) > 1 and spec.get("id") else spec["name"]
-                self._ce_ids = {ce_key(spec): spec["id"] for group in groups
-                                for spec in group["candidates"] if spec.get("id")}
-                ce_targets = [
-                    ([(ce_key(spec), spec["status"]) for spec in group["candidates"]],
-                     CE_ANCHOR_GRAND[group["slot"] - 1]
-                     if support_type == "grand" else CE_ANCHOR_NORMAL)
-                    for group in groups
-                ]
-                active = criteria["active"]
-                passive = criteria["passive"]
-                np_level = criteria["np_level"]
-                level = criteria["level"]
-                fen_cur = criteria.get("star_map_level")
-                fen_cap = criteria.get("grand_star_map_level")
+                grand_friend = cn_friend or (criteria.get("friend_only") and criteria["support_type"] == "grand"
+                                              and _resolve_resource_package(context) == "cn")
+                extra_filters = support_filters(criteria, cn_grand_friend=grand_friend)
+                request = SupportCriteria.from_chaldea(criteria)
             else:
-                support_type = param.get("support_type", "normal")
-                try:
-                    fen_cur = SupportAction._parse_fen_level(attach.get("star_map_level"), "星图等级")
-                    # 旧配置切回普通助战后仍可能带有冠位输入，不解析也不参与筛选。
-                    fen_cap = (SupportAction._parse_fen_level(attach.get("grand_star_map_level"), "冠位星图等级")
-                               if support_type == "grand" else None)
-                except ValueError as exc:
-                    mfaalog.error(f"[SupportAction] {exc}")
-                    return CustomAction.RunResult(success=False)
-                class_name = str(attach["class_name"]).strip()   # 玩家点击的职介
-                class_all = str(attach["class_all"]).strip()     # all=ALL 阶, def=按职介
-                skip_servant = class_name == "any"
-                servant_id = "" if skip_servant else str(attach["servant"]).strip()
-                if servant_id == str(OLGA_ID):
-                    support_form = attach.get("olga_form", "")
-                # 新配置逐格保存状态；旧配置仍兼容共用的 礼装状态 字段。
-                ce_status = str(attach["礼装状态"]).strip()
-                if support_type == "grand":
-                    ce_bond = str(attach["ce_bond"]).strip()
-                    slots = [(f"冠位助战-{i}号礼装", anchor) for i, anchor in enumerate(CE_ANCHOR_GRAND, 1)]
-                else:
-                    ce_bond = "any"
-                    slots = [("普通助战-礼装", CE_ANCHOR_NORMAL)]
-                ce_targets = []
-                for slot, anchor in slots:
-                    status = str(attach.get(f"{slot}-状态", ce_status)).strip()
-                    ce_targets.append(([(name, status) for name in
-                                        _custom_ce_candidates(attach, f"{slot}-{status}")], anchor))
-                # 技能等级: 0=不要求。
-                active = [0] * 3 if skip_servant else [int(attach[f"skill_active_{i}"]) for i in range(1, 4)]
-                passive = [0] * 5 if skip_servant else [int(attach[f"skill_passive_{i}"]) for i in range(1, 6)]
-                np_level = 0 if skip_servant else int(attach["np_level"])
-                level = 0 if skip_servant else int(attach["level"])
+                request = SupportCriteria.custom(attach, param.get("support_type", "normal"))
+                if cn_friend:
+                    extra_filters = support_filters({"support_type": request.support_type}, cn_grand_friend=True)
+            if cn_friend:
+                mfaalog.info("[SupportAction] 限定国服冠位好友，逐行核对握手标记")
 
-            fen_expect = (fen_cur, fen_cap) if (fen_cur is not None or fen_cap is not None) else None
+            support_type, class_name = request.support_type, request.class_name
+            servant_id, skip_servant = request.servant_id, request.skip_servant
+            active, passive = request.active, request.passive
+            fen_expect = request.fen_expect
+            self._ce_ids = request.ce_ids
+            ce_targets = [
+                (cell.choices, CE_ANCHOR_GRAND[cell.slot - 1] if support_type == "grand" else CE_ANCHOR_NORMAL)
+                for cell in request.equips
+            ]
             active_boxes = [box for box, required in zip(SKILL_ACTIVE, active) if required > 0]
             passive_boxes = [box for box, required in zip(SKILL_PASSIVE, passive) if required > 0]
             skill_boxes = active_boxes + passive_boxes
@@ -1619,13 +1538,13 @@ class SupportAction(CustomAction):
             mfaalog.info(f"[SupportAction] 助战类型={support_type} 职介={class_name or '(未选)'} "
                          f"英灵={servant_id or ('(不要求)' if skip_servant else '(未选)')} "
                          f"礼装={'/'.join(ce_names) if ce_names else '(空)'} 主动={active} 被动={passive} "
-                         f"宝具={np_level} 等级={level} 分值={fen_text} "
+                         f"宝具={request.np_level} 等级={request.level} 分值={fen_text} "
                          f"每轮最多滑动={max_swipes_before_refresh}")
 
             pkg = _resolve_resource_package(context)
             expected_name = None
-            if support_form:
-                form = next((item for item in OLGA_FORMS if item.key == support_form), None)
+            if request.support_form:
+                form = next((item for item in OLGA_FORMS if item.key == request.support_form), None)
                 if not form:
                     mfaalog.error("无法确定要借用的奥尔加玛丽形态。请在“自定义助战”中重新选择“奥尔加玛丽形态”后重试。")
                     return CustomAction.RunResult(success=False)
@@ -1677,7 +1596,7 @@ class SupportAction(CustomAction):
             self._init_scale(controller)
 
             # 不要求英灵时沿用游戏当前页签；指定英灵时才按职介筛选设置切换。
-            tab = _support_class_tab(attach, class_name, class_all)
+            tab = _support_class_tab(attach, class_name, request.class_all)
             original_tab = None
             npc_scan = _NpcSupportScan() if check_npc_only else None
             if skip_servant:
@@ -1693,11 +1612,10 @@ class SupportAction(CustomAction):
                     mfaalog.info(f"[SupportAction] 点击职介筛选: {tab_name} @ {tab}")
 
             # 首屏、下滑后和刷新后均先判定整页，再决定是否继续滑动。
-            def try_match() -> _PageResult:
+            def try_match(frames) -> _PageResult:
                 nonlocal original_tab
                 if context.tasker.stopping:
                     return _PageResult.NO_MATCH
-                frames = self._shot_frames(controller, detector)
                 if not frames:
                     if npc_scan is not None:
                         npc_scan.observe(None)
@@ -1723,6 +1641,8 @@ class SupportAction(CustomAction):
                     # 不限从者、礼装、羁绊和星图时也必须验证本行，不能借用相邻行的标题。
                     rows = list(aligned)
                     grand_rows = [row for row in rows if self._is_grand_row(image, row[0], row[1])]
+                    stats.counts["未定位"] += len(boxes) - len(rows)
+                    stats.counts["非冠位或未确认"] += len(rows) - len(grand_rows)
                     if not grand_rows and rows and len(rows) == len(boxes):
                         possible_normal_pages.append((image, rows))
                     return grand_rows
@@ -1732,28 +1652,29 @@ class SupportAction(CustomAction):
                             if top <= by + VIEW_ROI[1] and by + VIEW_ROI[1] + VIEW_ROI[3] <= bottom]
 
                 def eligible_rows(image, rows):
+                    checks = CandidateChecks(
+                        servant=lambda x, y: self._match_servant(image, face_dir, x, y, srv["images"], support_type),
+                        level=lambda x, y: self._match_level(image, x, y, request.level),
+                        friend_and_tags=lambda x, y: eligible(image, x, y, extra_filters),
+                        equips=lambda x, y: matches_cells(
+                            ce_targets, CE_ANCHOR_GRAND, request.swap_ce,
+                            lambda name, anc, sub: self._match_ce(image, ce_dir, x, y, name, anc, sub)),
+                        bond=lambda x, y: self._match_bond(image, x, y, request.ce_bond),
+                        star_map=lambda x, y: self._match_fen(image, x, y, *fen_expect),
+                        np=lambda x, y: self._match_np(image, np_dir, x, y, request.np_level),
+                        form=lambda x, y: self._match_support_name(image, x, y, support_type, expected_name),
+                    )
                     for bx, by, bx2, by2 in rows:
                         if not all(top <= by + dy and by + dy + height <= bottom
                                    for _, dy, _, height in skill_boxes):
+                            stats.counts["技能区域不全"] += 1
                             continue
                         self._matched_face_evidence = (0.0, "")
-                        if not skip_servant and not self._match_servant(
-                                image, face_dir, bx, by, srv["images"], support_type):
+                        rejection = checks.rejection(request, bx, by)
+                        if rejection:
+                            stats.counts[rejection] += 1
                             continue
-                        if not skip_servant and level > 0 and not self._match_level(image, bx, by, level):
-                            continue
-                        if not all(any(self._match_ce(image, ce_dir, bx, by, name, anc, sub)
-                                       for name, sub in choices)
-                                   for choices, anc in ce_targets):
-                            continue
-                        if support_type == "grand" and not self._match_bond(image, bx, by, ce_bond):
-                            continue
-                        if fen_expect is not None and not self._match_fen(image, bx, by, *fen_expect):
-                            continue
-                        if not skip_servant and np_level > 0 and not self._match_np(image, np_dir, bx, by, np_level):
-                            continue
-                        if expected_name and not self._match_support_name(image, bx, by, support_type, expected_name):
-                            continue
+                        stats.counts["技能前候选"] += 1
                         yield (bx, by, bx2, by2), self._matched_face_evidence
 
                 # 条目条件判定: 两帧各判一次并取并集, 任一帧满足即算满足。
@@ -1797,9 +1718,17 @@ class SupportAction(CustomAction):
                     if active_boxes:
                         # 标题只在自己那一帧上确认过; 另一帧若刚好在交替显示, 数字含义可能相反。
                         if candidate_img is not img and self._match_view(candidate_img, bx, by, skill_dir) != "active":
+                            stats.counts["技能视图未确认"] += 1
                             continue
                         if not self._check_active_skills(candidate_img, bx, by, active):
+                            stats.counts["主动技能未通过"] += 1
                             continue
+                        if attach.get("require_merlin_plus") is True and str(servant_id) == "500800":
+                            from merlin_skill_guard import upgraded_marker
+                            if not upgraded_marker(candidate_img, bx, by):
+                                stats.counts["梅林强化未确认"] += 1
+                                mfaalog.info("[SupportAction] 未确认梅林二技能强化标志，跳过当前条目")
+                                continue
                     if passive_boxes:
                         passive_candidates.append((row, face_evidence))
                     else:
@@ -1819,14 +1748,17 @@ class SupportAction(CustomAction):
                         bx, by, *_ = row
                         shift = self._ref_shift(passive_img, bx, by)
                         if shift is None:
+                            stats.counts["追加技能未定位"] += 1
                             continue
                         px, py = bx + shift[0], by + shift[1]
                         if support_type == "grand" and not self._is_grand_row(passive_img, px, py):
+                            stats.counts["追加视图冠位未确认"] += 1
                             continue
                         if all(top <= py + offset_y and py + offset_y + height <= bottom
                                for _, offset_y, _, height in passive_boxes) and self._match_passive(passive_img, px, py, passive):
                             selected = (row, face_evidence, passive_img)
                             break
+                        stats.counts["追加技能未通过"] += 1
 
                     # 回切后用已筛中的持有视图行坐标点击，下一页重新识别技能标题。
                     if not self._restore_active_skill_view(context):
@@ -1847,10 +1779,19 @@ class SupportAction(CustomAction):
                 return _PageResult.NO_MATCH
 
             swipe_count = 0
-            refresh_count = 0
+            swipe_ok = False
+            stats = _SearchRound()
             while True:
-                page = try_match()
+                if context.tasker.stopping:
+                    return CustomAction.RunResult(success=False)
+                stats.counts["页面"] += 1
+                frames = self._shot_frames(controller, detector, stats=stats,
+                                           after_friend_swipe=cn_friend and swipe_count > 0 and swipe_ok is True)
+                started = time.perf_counter()
+                page = try_match(frames)
+                stats.seconds["筛选与操作"] += time.perf_counter() - started
                 if page is _PageResult.SELECTED:
+                    outcome = "选中"
                     return CustomAction.RunResult(success=True)
                 if context.tasker.stopping:
                     mfaalog.info("[SupportAction] 检测到任务停止信号, 中断助战查找")
@@ -1869,37 +1810,52 @@ class SupportAction(CustomAction):
                                               "请在‘助战选择’页切回原职阶栏后重新运行任务。")
                                 return CustomAction.RunResult(success=False)
                     if confirmed:
+                        outcome = "转NPC助战选择"
                         return self._select_first_npc_support(context, root, token)
                     npc_scan.observe(None)
                 if context.tasker.stopping:
                     return CustomAction.RunResult(success=False)
-                if page is _PageResult.NORMAL_ONLY or swipe_count >= max_swipes_before_refresh:
-                    if fallback_enabled and refresh_count >= FALLBACK_REFRESH_LIMIT:
-                        return self._select_fallback(context, controller, root, token)
+                step = policy.after_miss(swipes=swipe_count, refreshes=refresh_count,
+                                         normal_only=page is _PageResult.NORMAL_ONLY)
+                if step is SearchStep.STOP:
+                    mfaalog.error("[自动配队] 刷新后仍未找到方案指定的助战，保留当前界面停止。")
+                    return CustomAction.RunResult(success=False)
+                if step is SearchStep.FALLBACK:
+                    outcome = "转兜底"
+                    return self._select_fallback(context, controller, root, token)
+                if step is SearchStep.REFRESH:
                     if page is _PageResult.NORMAL_ONLY:
                         mfaalog.info("[SupportAction] 连续两帧确认当前页只有普通助战，提前刷新助战列表")
                     else:
                         mfaalog.info(f"[SupportAction] 连续{max_swipes_before_refresh}次滑动未匹配, 执行{REFRESH_TASK}")
+                    started = time.perf_counter()
                     detail = context.run_task(REFRESH_TASK)
+                    stats.seconds["刷新"] += time.perf_counter() - started
                     if context.tasker.stopping:
                         return CustomAction.RunResult(success=False)
                     if detail is None or not detail.status.succeeded:
+                        outcome = "刷新失败"
                         mfaalog.error("[SupportAction] 未能完成助战列表刷新，已停止查找。"
                                       "请检查游戏「助战选择」界面的刷新提示，"
                                       "等确认框关闭且「技能显示切换」按钮出现后再运行。")
                         return CustomAction.RunResult(success=False)
                     swipe_count = 0
                     refresh_count += 1
+                    stats.log(refresh_count, "仅普通助战刷新" if page is _PageResult.NORMAL_ONLY else "滑动上限刷新")
+                    stats = _SearchRound()
                     mfaalog.info("[SupportAction] 已重新识别到「技能显示切换」按钮，继续查找助战")
                     if check_npc_only:
                         npc_scan = _NpcSupportScan()
                     continue
 
+                started = time.perf_counter()
                 swipe_ok = self._swipe(controller, *SWIPE_START, *SWIPE_END, SWIPE_DURATION)
                 if npc_scan is not None and swipe_ok is False:
                     npc_scan.observe(None)
                 swipe_count += 1
                 time.sleep(SWIPE_SETTLE)   # 等列表惯性滚动结束, 画面稳定后再识别
+                stats.counts["滑动"] += 1
+                stats.seconds["滑动与稳定"] += time.perf_counter() - started
                 mfaalog.info(f"[SupportAction] 第 {swipe_count} 次滑动, 重新识别")
         except ValueError as e:
             mfaalog.error(f"[SupportAction] {e}")
@@ -1908,3 +1864,6 @@ class SupportAction(CustomAction):
             import traceback
             mfaalog.error(f"[SupportAction] 异常: {e}\n{traceback.format_exc()}")
             return CustomAction.RunResult(success=False)
+        finally:
+            if stats is not None:
+                stats.log(refresh_count + 1, outcome)

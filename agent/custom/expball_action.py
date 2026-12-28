@@ -16,17 +16,12 @@ from resource_package import resolve_resource_package
 from expball_policy import (CardObservation, ExpballConfig, ExpballConfigError,
                             material_allowed, normalize_name, parse_targets,
                             read_level, read_number)
-
-
-class ExpballFailure(RuntimeError):
-    pass
+from modules.enhancement import expball, servant as servant_rules
+from modules.enhancement.expball import CE_BUDGET_STOPS, ExpballFailure
 
 
 class ExpballStopped(ExpballFailure):
     pass
-
-
-CE_BUDGET_STOPS = ("ce_batch_limit", "ce_qp_limit")
 
 
 def merge(base, patch):
@@ -87,7 +82,7 @@ class ExpballRunner:
         self.equips = {str(e["id"]): e for e in self.catalog["equips"]}
         self.servants = {str(e["id"]): e for e in self.catalog["servants"]}
         self.completed = self.batches = self.material_batches = self.locked = 0
-        self.ce_submitted_batches = self.ce_committed_qp = 0
+        self._ce_budget = expball.CeBudget()
         self._break_reference = None
         self.sold = self.stored = 0
         self.protected = {t.identity for t in self.targets if t.kind == "equip"}
@@ -209,20 +204,16 @@ class ExpballRunner:
             overrides = merge(overrides, self._free_friend_overrides())
         else:
             texts = result_texts(self.reco("友情召唤-友情点余额", image=pool))
-            balances = [n for text in texts if (n := read_number(text)) is not None]
-            if len(set(balances)) != 1:
-                raise ExpballFailure("无法确认友情点余额，未提交召唤")
-            cost = self.config.draw_batch * 200
-            remaining = balances[0] - cost
-            if remaining < self.config.friend_points_reserve:
+            draw = expball.FriendDraw.plan(texts, self.config)
+            if draw is None:
                 return "budget_reached"
             # 国服活动弹窗不显示抽数。只对已核对按钮的这一批启用金额与前后余额三重校验。
             button = "友情召唤-百连按钮抽数" if self.config.draw_batch == 100 else "友情召唤-十连按钮抽数"
             if self.reco(button, image=pool):
                 for name, pattern in (
-                    ("活动消耗", rf"^使用友情点{cost:,}点进行召[唤喚]。$"),
-                    ("活动原余额", rf"^持有友情点[：:]{balances[0]:,}点$"),
-                    ("活动新余额", rf"^召[唤喚]后持有友情点[：:]{remaining:,}点$"),
+                    ("活动消耗", rf"^使用友情点{draw.cost:,}点进行召[唤喚]。$"),
+                    ("活动原余额", rf"^持有友情点[：:]{draw.balance:,}点$"),
+                    ("活动新余额", rf"^召[唤喚]后持有友情点[：:]{draw.remaining:,}点$"),
                 ):
                     overrides["友情召唤-" + name] = {"recognition": {"param": {"expected": [pattern]}}}
         terminals = ["友情召唤-" + suffix for suffix in
@@ -343,13 +334,7 @@ class ExpballRunner:
     def card_detail(self, kind):
         image = self.frame()
         raw_names = result_texts(self.reco(f"搓丸子-{kind}名称", image=image))
-        matches = []
-        for equip in self.equips.values():
-            names = {normalize_name(n) for n in (equip.get("name"), equip.get("name_jp")) if n}
-            if any(normalize_name(text) in names for text in raw_names):
-                matches.append(equip)
-        if len(matches) != 1:
-            raise ExpballFailure(f"无法唯一确认{kind}身份，未提交强化")
+        equip = expball.match_equip(self.equips.values(), raw_names, kind)
         levels = [level for text in result_texts(self.reco(f"搓丸子-{kind}等级", image=image))
                   if (level := read_level(text)) is not None]
         if len(set(levels)) != 1:
@@ -359,7 +344,7 @@ class ExpballRunner:
         if locked == unlocked:
             raise ExpballFailure(f"无法确认{kind}锁定状态")
         marked = bool(self.reco("搓丸子-详情标记", image=image))
-        equip, (current, maximum) = matches[0], levels[0]
+        current, maximum = levels[0]
         return CardObservation(str(equip["id"]), int(equip["rarity"]), current, maximum, locked, marked)
 
     def close_card(self):
@@ -442,9 +427,7 @@ class ExpballRunner:
         mfaalog.info(f"[搓丸子从者] {servant['name']} Pipeline最高分="
                      f"{getattr(best, 'score', 0):.4f} 阈值=0.90 模板={images}")
         hits = list(getattr(result, "filtered_results", []) or []) if result and result.hit else []
-        # 局部头像和全图的左上角不同，同一张卡中心只相差约 14 像素。
-        centers = [(x + w // 2, y + h // 2) for x, y, w, h in (list(hit.box) for hit in hits)]
-        if any(abs(x - centers[0][0]) > 20 or abs(y - centers[0][1]) > 20 for x, y in centers):
+        if servant_rules.has_multiple_candidates(hit.box for hit in hits):
             raise ExpballFailure(f"升级从者候选不唯一，列表中有多张可能是「{servant['name']}」的卡，"
                                  "无法确定要强化哪一张。请关闭「自动喂从者」，在游戏中手动选择并强化目标从者。")
         if best is None:
@@ -454,7 +437,7 @@ class ExpballRunner:
 
     def verify_selected_servant(self, servant):
         self.wait_network()
-        names = ["^" + re.escape(name) + "$" for name in (servant.get("name"), servant.get("name_jp")) if name]
+        names = servant_rules.exact_name_patterns(servant)
         if not names:
             raise ExpballFailure("已选从者名称未确认，不报告定位成功或提交强化")
         image = self.frame()
@@ -553,9 +536,7 @@ class ExpballRunner:
                     if not self._has_card(box, image=image):
                         continue
                     candidate = self._preview(box, image=image)
-                    if (candidate.rarity == self.config.ball_star and not candidate.complete
-                            and not candidate.locked and not candidate.marked and candidate.current == 1
-                            and candidate.identity not in self.protected):
+                    if expball.base_allowed(candidate, self.config, self.protected):
                         base = candidate
                         terminals = ["搓丸子-底卡选定", "搓丸子-底卡已取消", "搓丸子-识别失败"]
                         if self.reco("搓丸子-候选为当前底卡", override={
@@ -575,7 +556,7 @@ class ExpballRunner:
         raise ExpballFailure("底卡连续取消选中，已停止；未提交强化")
 
     def ce_result_overrides(self, base, remaining_exp=None):
-        limit = {1: 50, 2: 55}[base.rarity]
+        limit = expball.FINAL_LEVEL[base.rarity]
 
         def levels_from(first):
             return "|".join(str(level) for level in range(first, limit + 1))
@@ -618,16 +599,23 @@ class ExpballRunner:
             raise ExpballFailure("未能确认礼装素材已清空，未提交本批强化。"
                                  "请在概念礼装强化页点「清除」，确认素材槽为空且所需量子为0后重试。") from exc
 
+    @property
+    def ce_submitted_batches(self):
+        return self._ce_budget.submitted_batches
+
+    @property
+    def ce_committed_qp(self):
+        return self._ce_budget.committed_qp
+
     def ce_budget_stop(self, next_cost=1):
-        if self.ce_submitted_batches >= self.config.max_material_batches:
+        reason = self._ce_budget.stop_reason(self.config, next_cost)
+        if reason == "ce_batch_limit":
             mfaalog.info(f"[搓丸子] 已达到「最多礼装强化批次」的{self.config.max_material_batches}批，"
                          "已停止继续强化礼装。")
-            return "ce_batch_limit"
-        if self.ce_committed_qp + next_cost > self.config.max_ce_qp:
+        elif reason == "ce_qp_limit":
             mfaalog.info(f"[搓丸子] 礼装强化已用{self.ce_committed_qp:,} QP，"
                          f"预算为{self.config.max_ce_qp:,} QP，已停止继续强化礼装。")
-            return "ce_qp_limit"
-        return None
+        return reason
 
     def submit_ce_batch(self, base, remaining_exp, cost, high_star):
         overrides = self.ce_result_overrides(base, remaining_exp)
@@ -636,8 +624,8 @@ class ExpballRunner:
         if high_star:
             overrides["搓丸子-高星材料确认"] = {"next": ["搓丸子-高星材料授权确认"]}
         # 强化按钮可能直接进入结果。进入一次提交链即计入预算，除非明确未成交。
-        self.ce_submitted_batches += 1
-        self.ce_committed_qp += cost
+        previous = self._ce_budget
+        self._ce_budget = previous.reserve(self.config, cost)
         try:
             state = self.task("搓丸子-提交强化", [
                 "搓丸子-强化一批完成", "搓丸子-成品完成", "搓丸子-QP不足",
@@ -647,8 +635,7 @@ class ExpballRunner:
             raise ExpballFailure("未能确认本批礼装强化结果，已停止后续提交。"
                                  "请先核对当前底卡、素材和持有量子，再决定是否重试。") from exc
         if state in ("搓丸子-QP不足", "搓丸子-强化费用复核失败"):
-            self.ce_submitted_batches -= 1
-            self.ce_committed_qp -= cost
+            self._ce_budget = previous
         if state == "搓丸子-强化费用复核失败":
             raise ExpballFailure(f"确认框的所需量子未能与强化页的{cost:,} QP核对一致，未点击「决定」。"
                                  "请取消确认框，核对所需量子后重试。")
@@ -744,7 +731,7 @@ class ExpballRunner:
             self._break_reference = base, name, left, top, width, height
 
     def _break_candidates(self, base, boxes, limit, *, image=None):
-        if not self._break_reference or base.maximum >= {1: 50, 2: 55}[base.rarity]:
+        if not self._break_reference or base.maximum >= expball.FINAL_LEVEL[base.rarity]:
             return []
         reference, name, left, top, width, height = self._break_reference
         if (reference.identity, reference.rarity) != (base.identity, base.rarity):
@@ -825,7 +812,7 @@ class ExpballRunner:
         base = self.current_base()
         if base != selected or base.locked or base.marked or base.identity in self.protected:
             raise ExpballFailure("当前底卡与本轮选择或保护状态不一致，未提交强化")
-        final_level = {1: 50, 2: 55}[self.config.ball_star]
+        final_level = expball.FINAL_LEVEL[self.config.ball_star]
         try_recommended = self.config.recommended_materials and not self.protected
         reference = None
         while True:
@@ -856,8 +843,7 @@ class ExpballRunner:
                     try_recommended = False
                     mfaalog.info("[搓丸子] 推荐选择未填入可确认的素材，本张底卡改为逐张选取。")
             if cost is None:
-                # 低星礼装每次同名突破提升10级上限。快速模式只核对满破所需的份数。
-                limit = (final_level - base.maximum + 9) // 10 if try_recommended and base.maximum < final_level else 20
+                limit = expball.material_limit(base, try_recommended)
                 high_star = self.select_verified_ce_materials(base, limit=limit)
                 if high_star is None:
                     self.task("搓丸子-保护半成品", ["搓丸子-半成品保护完成", "搓丸子-识别失败"])
@@ -883,14 +869,12 @@ class ExpballRunner:
                 self.material_batches += 1
                 return result
             after = self.current_base()
-            if (after.identity, after.rarity, after.locked, after.marked) != (
-                    base.identity, base.rarity, base.locked, base.marked):
-                raise ExpballFailure("强化后未能确认是本批底卡，已停止后续提交。请核对当前礼装和强化结果。")
-            if (after.current, after.maximum) == (base.current, base.maximum):
+            progress = expball.level_progress(base, after)
+            if progress == "check_exp":
                 after_remaining = self.ce_page_number(exp_node)
                 grew = remaining_exp is not None and after_remaining is not None and 0 < after_remaining < remaining_exp
             else:
-                grew = after.current >= base.current and after.maximum >= base.maximum
+                grew = progress == "grew"
             if not grew:
                 raise ExpballFailure("已提交本批礼装强化，但未确认等级、上限或实际经验增长。"
                                      "请先核对当前底卡和素材，再决定是否重试。")
@@ -972,12 +956,7 @@ class ExpballRunner:
         servant = action._resolve_servant(self.config.level_servant_id)
         if servant is None:
             raise ExpballFailure("未找到配置的升级从者")
-        classes = {"saber": "剑士", "archer": "弓兵", "lancer": "枪兵", "rider": "骑兵",
-                   "caster": "魔术师", "assassin": "暗杀者", "berserker": "狂战士",
-                   "ruler": "裁定者", "avenger": "复仇者", "moonCancer": "月之癌",
-                   "alterEgo": "他人格", "foreigner": "降临者", "pretender": "伪装者",
-                   "shielder": "盾兵", "beast": "兽", "unBeast": "兽"}
-        class_name = classes.get(servant.get("class"))
+        class_name, rarity_filter = servant_rules.selection_filters(servant)
         if not class_name:
             raise ExpballFailure("升级从者职介无法映射")
         overrides = {
@@ -986,10 +965,9 @@ class ExpballRunner:
             "强化从者-筛选职介": {"recognition": {"param": {
                 "template": f"强化从者/职介-{class_name}.png"}}},
         }
-        # 与独立强化和终章仓满一致，玛修各形态共用 ID，不能按图鉴星级筛选。
-        if str(servant["id"]) == "800100":
+        if rarity_filter == "skip":
             overrides["强化从者-筛重置"] = {"next": ["强化从者-筛选职介"]}
-        elif servant["rarity"] == 0:
+        elif rarity_filter == "zero":
             overrides["强化从者-筛选星级"] = {
                 "recognition": {"type": "DirectHit"}, "action": {"type": "DoNothing"}}
         else:
@@ -1009,7 +987,7 @@ class ExpballRunner:
             raise ExpballFailure("升级从者参数未能隔离")
         if test:
             self.wait_network()
-            names = ["^" + re.escape(name) + "$" for name in (servant.get("name"), servant.get("name_jp")) if name]
+            names = servant_rules.exact_name_patterns(servant)
             if names:
                 image = self.frame()
                 if (self.reco("搓丸子-从者强化标题", image=image)

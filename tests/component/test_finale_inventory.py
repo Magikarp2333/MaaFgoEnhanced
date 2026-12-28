@@ -4,6 +4,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from maa.context import ContextEventSink
@@ -28,6 +29,40 @@ GRAPH = read("resource/base/pipeline/终章.json")
 
 
 class FinaleInventoryTests(FrameworkResources, unittest.TestCase):
+    def test_raid_overflow_fails_parent_before_any_input_or_battle(self):
+        from maa.agent.agent_server import AgentServer
+        with patch.object(AgentServer, "custom_action", lambda *_: lambda cls: cls):
+            import raid_loot_guard
+        popup = np.zeros((720, 1280, 3), np.uint8)
+        place(popup, "友情召唤/仓满关闭.png", 594, 545)
+        place(popup, "CitLostbelt/终章-仓满变还.png", 312, 459)
+        place(popup, "CitLostbelt/终章-从者数已超.png", 514, 151)
+        resource = self.resource("cn")
+        resource.register_custom_recognition("servant_inventory_full", repeat_action.ServantInventoryFull())
+        resource.register_custom_action("auto_battle_repeat", repeat_action.AutoBattleRepeatAction())
+        resource.register_custom_action(raid_loot_guard.ACTION, raid_loot_guard.RaidLootGuard())
+        for route in ("进本-点击上一次关卡", "连续出击-进本轮询"):
+            screen = ScreenController(popup)
+            self.assertTrue(screen.post_connection().wait().succeeded)
+            tasker = Tasker()
+            self.assertTrue(tasker.bind(resource, screen))
+            fast = dict(pre_delay=0, post_delay=0, timeout=1000, rate_limit=10)
+            override = {
+                REPEAT: dict(fast, attach={"battle_count": 2, "raid_qp_guard": True}),
+                FIRST: dict(fast, next=["[JumpBack]" + route, "全局空节点"]),
+                route: dict(fast, recognition={"type": "DirectHit"}, action={"type": "DoNothing"},
+                            next=["[JumpBack]全局-战前吃体力", "全局空节点"]),
+                "全局-战前吃体力": {"enabled": False},
+            }
+            try:
+                with self.subTest(route=route), patch.object(repeat_action, "publish") as publish, \
+                     patch.object(repeat_action.run_policy, "load_policy", return_value=repeat_action.run_policy.RunPolicy()):
+                    self.assertFalse(tasker.post_task(REPEAT, override).wait().succeeded)
+                    publish.assert_called_with(completed=0, spent={}, stopReason="raid_inventory_full")
+                    self.assertEqual((screen.clicks, screen.swipes), ([], []))
+            finally:
+                tasker.post_stop().wait()
+
     def test_cleanup_reenters_without_spending_a_battle_or_repeating_a_win(self):
         for stage in ("首选", "进本", "结算", "次场进本"):
             with self.subTest(stage=stage):

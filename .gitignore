@@ -365,6 +365,7 @@ FakesAssemblies/
 # Node.js Tools for Visual Studio
 .ntvs_analysis.dat
 node_modules/
+/web/battle-editor/dist/
 
 # Visual Studio 6 build log
 *.plg
@@ -535,3 +536,12 @@ skills/fgo-servant-icon-pipeline/
 
 # 可提交的离线回归测试由 tests/.gitignore 限定，覆盖本机 /tests/ 排除规则。
 !tests/
+
+# 本机账号快照、实例清单与外置工具
+/Box.json
+/toplogin.json
+/userdata.json
+/enhanced-instances.json
+/enhanced-desktop-instances.json
+/BoxAccounts/
+/BoxExporter/

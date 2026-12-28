@@ -12,6 +12,7 @@ if _custom_dir not in sys.path:
 
 from bbc_connection_manager import get_manager
 from bbc_process_utils import is_bbc_process
+from modules.bbc.connection import connection_options
 import mfaalog
 
 
@@ -29,49 +30,36 @@ class StartBbc(CustomAction):
             
             attach_data = node_data.get('attach', {})
             
-            # 提取连接相关参数（直接使用标准命令名）
-            connect_cmd = attach_data.get('connect', 'auto')  # connect_mumu / connect_ld / connect_adb / auto
-            mumu_path = attach_data.get('mumu_path', '')
-            mumu_index = attach_data.get('mumu_index', 0)
-            mumu_pkg = attach_data.get('mumu_pkg', 'com.bilibili.fatego')
-            mumu_app_index = attach_data.get('mumu_app_index', 0)
-            ld_path = attach_data.get('ld_path', '')
-            ld_index = attach_data.get('ld_index', 0)
-            manual_port = attach_data.get('manual_port', '')
-            
-            # 构建连接参数
-            connect_args = {}
-            if connect_cmd == 'connect_mumu':
-                connect_args = {
-                    'path': mumu_path,
-                    'index': int(mumu_index),
-                    'pkg': mumu_pkg,
-                    'app_index': int(mumu_app_index)
-                }
-            elif connect_cmd == 'connect_ld':
-                connect_args = {
-                    'path': ld_path,
-                    'index': int(ld_index)
-                }
-            elif connect_cmd == 'connect_adb':
-                connect_args = {
-                    'ip': manual_port
-                }
-            elif connect_cmd == 'auto':
-                connect_args = {
-                    'mode': 'auto'
-                }
-            
+            connect_cmd, connect_args = connection_options(attach_data)
             mfaalog.info(f"[StartBbc] 连接参数: cmd={connect_cmd}")
-            mfaalog.info(f"[StartBbc] MuMu: path={mumu_path}, index={mumu_index}, pkg={mumu_pkg}")
-            mfaalog.info(f"[StartBbc] LD: path={ld_path}, index={ld_index}")
-            
+            mfaalog.info(f"[StartBbc] MuMu: path={attach_data.get('mumu_path', '')}, "
+                         f"index={attach_data.get('mumu_index', 0)}, "
+                         f"pkg={attach_data.get('mumu_pkg', 'com.bilibili.fatego')}")
+            mfaalog.info(f"[StartBbc] LD: path={attach_data.get('ld_path', '')}, "
+                         f"index={attach_data.get('ld_index', 0)}")
+
             # 步骤1: 检查BBC进程是否存在
             mfaalog.info("[StartBbc] 步骤1: 检查BBC状态...")
             
             # 获取或创建 Manager 实例（进程级单例）
             manager = get_manager()
             bbc_proc = manager.find_bbc_process()
+            if manager.project:
+                # An older agent may have launched our own BBC. Never assume
+                # ownership of another installation, or retarget a live client.
+                if context.tasker.stopping:
+                    return CustomAction.RunResult(success=False)
+                if bbc_proc:
+                    ready = manager.ensure_connected(timeout=3) and manager.project.matches(
+                        manager.send_command("get_connection", {}, timeout=5))
+                    if not ready:
+                        mfaalog.error("[StartBbc] 已登记的 BBC 设备或空闲状态不符，未尝试重启")
+                    return CustomAction.RunResult(success=ready)
+                started = manager.restart_bbc_and_connect(
+                    "connect_adb", {"ip": manager.project.device}, max_retries=1,
+                    stop_check=lambda: context.tasker.stopping,
+                )
+                return CustomAction.RunResult(success=started)
             
             if bbc_proc:
                 mfaalog.info(f"[StartBbc] 发现BBC进程，PID: {bbc_proc.pid}")

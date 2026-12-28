@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 import mfaalog
+from fresh_frame import capture
 from bond_rotation_inspect import _step, close_flame_detail, open_flame_detail
 
 
@@ -19,7 +20,7 @@ def _probe_frames(context, controller, probe, error, attempts, *, animation=Fals
         if context.tasker.stopping:
             raise RuntimeError(error)
         try:
-            image = controller.post_screencap().wait().get()
+            image = capture(controller)
             value = probe(image) if image is not None else None
         except Exception as exc:
             raise RuntimeError(error) from exc
@@ -82,9 +83,9 @@ def _button_state(context, image):
     return None
 
 
-def use_flame(context, controller, slot, level: int | None) -> bool | None:
+def use_flame(context, controller, slot, level: int | None, *, before_submit=None, expected_pair=None) -> bool | None:
     """仅喂梦火时传入 None 跳过等级检查。无入口返回 None，开放页置灰返回 False。"""
-    box = open_flame_detail(context, controller, slot, level)
+    box = open_flame_detail(context, controller, slot, level, expected_pair=expected_pair)
     if box is None:
         close_flame_detail(context, slot)
         return None
@@ -104,6 +105,8 @@ def use_flame(context, controller, slot, level: int | None) -> bool | None:
             raise RuntimeError(f"任务已停止，{slot}号位未提交梦火消费。请在游戏中取消确认框后再继续。")
         error = (f"{slot}号位已尝试使用梦火，未能确认上限提升结果，不会再次点击或换人。"
                  "请手动核对从者的羁绊上限和梦火余量后再继续。")
+        if before_submit is not None:
+            before_submit()
         _step(context, "梦火-提交一次", error)
         _wait(context, controller, lambda im: _hit(context, im, "上限开放成功") and _hit(context, im, "提升箭头"),
               error, animation=True)

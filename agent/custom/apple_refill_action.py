@@ -1,5 +1,3 @@
-import re
-import unicodedata
 from time import monotonic, sleep
 
 import numpy as np
@@ -7,27 +5,36 @@ import numpy as np
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 
-import mfaalog
+if __package__ and __package__.endswith(".custom"):
+    from ..modules.rewards import refill
+    from . import mfaalog
+else:
+    import sys
+    from pathlib import Path
+
+    _agent = str(Path(__file__).resolve().parents[1])
+    if _agent not in sys.path:
+        sys.path.insert(0, _agent)
+    from modules.rewards import refill
+    import mfaalog
 
 
-ORDINARY_APPLES = ("gold", "silver", "copper", "blue")
-APPLE_NAMES = {
-    "gold": "黄金(?:の)?果[实実]",
-    "silver": "白[银銀](?:の)?果[实実]",
-    "copper": "赤[铜銅](?:の)?果[实実]",
-    "blue": "青[铜銅](?:の)?果[实実]",
-    "colorful": "聖晶石|圣晶石",
-}
-STOCK = re.compile(r"([0-9]+(?:,[0-9]{3})*)\s*[个個]\s*(?:持有|所持)")
-PREFIX = "全局-苹果接续-"
+# 保留旧动作的导入入口。
+APPLE_NAMES = refill.APPLE_NAMES
+ORDINARY_APPLES = refill.ORDINARY_APPLES
+PREFIX = refill.PREFIX
+STOCK = refill.STOCK
+RefillUnconfirmed = refill.RefillUnconfirmed
+ListUnconfirmed = refill.ListUnconfirmed
+priority_order = refill.priority_order
 
 
-class RefillUnconfirmed(Exception):
-    pass
-
-
-class ListUnconfirmed(RefillUnconfirmed):
-    pass
+def _active_policies():
+    if __package__ and __package__.endswith(".custom"):
+        from ..core.run_policy import ACTIVE
+    else:
+        from core.run_policy import ACTIVE
+    return ACTIVE
 
 
 def apple_row_disabled(image, y, tolerance):
@@ -53,19 +60,6 @@ def apple_row_disabled(image, y, tolerance):
     if matches(upper, [87, 94, 96]) and matches(lower, [65, 58, 44]):
         return True
     raise ListUnconfirmed("苹果列表行未匹配可用或灰显底色")
-
-
-def priority_order(settings):
-    order = []
-    for index in range(1, 5):
-        apple = settings.get(f"slot{index}")
-        if apple == "none":
-            continue
-        if apple not in ORDINARY_APPLES:
-            raise RefillUnconfirmed(f"第 {index} 档苹果配置无效")
-        if apple not in order:
-            order.append(apple)
-    return tuple(order)
 
 
 class AppleRefill:
@@ -130,7 +124,7 @@ class AppleRefill:
 
         return self.wait_for_list(read)
 
-    def stock(self, apple, image, *, maximize=False):
+    def stock(self, apple, image, *, maximize=False, verify_count=False):
         """未定位返回 None。定位后返回 (库存, 点击框)，未读库存或灰显无点击框时对应项为 None。"""
         template = "apple_stone.png" if apple == "colorful" else f"apple_{apple}.png"
         icon = self.recognize("道具图标", image, template=template)
@@ -140,43 +134,60 @@ class AppleRefill:
         if self.cn and apple in ORDINARY_APPLES:
             if apple_row_disabled(image, y, self.row_color_tolerance):
                 return None, None  # 暂不可用，不推断库存为零
-            if apple != "copper" or not maximize:
+            if not verify_count and (apple != "copper" or not maximize):
                 return None, [x, y, w, h]
-            # 仅铜果拉满需要具体库存，用于核对固定数量弹窗。
-        count = self.recognize("持有数量", image, roi=[775, max(112, y - 3), 200, 45])
+        if verify_count:
+            # CN 720p: at the top the gold and silver icons begin at y=271/418.
+            # Run detection as well as recognition, confined to the current row.
+            count = self.recognize("持有数量", image, roi=[775, max(105, y - 8), 214, 59],
+                                   only_rec=False, threshold=refill.MIN_CONFIDENCE, expected="^" + STOCK.pattern + "$")
+            if (not count or len(count.filtered_results) != 1 or not count.best_result
+                    or not refill.MIN_CONFIDENCE <= count.best_result.score <= 1):
+                raise RefillUnconfirmed(f"{apple} 持有数量不明确，已停止补体")
+        else:
+            count = self.recognize("持有数量", image, roi=[775, max(112, y - 3), 200, 45])
         text = count.best_result.text if count and count.best_result else ""
-        parsed = STOCK.fullmatch(unicodedata.normalize("NFKC", text).strip())
-        if parsed is None:
-            raise ListUnconfirmed(f"未确认 {apple} 的持有数量，识别到 {text!r}")
-        owned = int(parsed[1].replace(",", ""))
-        if self.cn and apple == "copper" and not owned:
-            raise ListUnconfirmed("赤铜果实可用行与零库存读数冲突")
+        owned = refill.parse_stock(text, apple, cn=self.cn)
         return owned, [x, y, w, h]
 
+    def verify_reserve(self, apple, box, reserves):
+        """Use two new captures. A cached, gray or unreadable row never authorizes spending."""
+        refill.require_protected_apple(apple, reserves)
+        readings = []
+        region = self.cn
+        for i in range(2):
+            if i:
+                sleep(.2)
+            image = self.list_frame()
+            row = self.stock(apple, image, verify_count=True)
+            readings.append(refill.checked_stock(apple, row, box, same_region=self.cn == region))
+        allowed = refill.above_reserve(apple, readings, reserves)
+        mfaalog.info(f"[苹果接续] {apple} 两次确认库存 {readings[0]}，保留 {reserves[apple]}")
+        return allowed
+
     def consume(self, apple, box, maximize=False, stock=None):
-        name = APPLE_NAMES[apple]
-        verb = "消[費费耗]|使用"
-        expected = f"(?:{verb}).{{0,18}}(?:{name})|(?:{name}).{{0,18}}(?:{verb})"
+        override = refill.selection(apple, box, maximize=maximize, stock=stock)
+        policies = _active_policies()
+        policy = policies.get(self.context.get_task_job().job_id) if policies else None
+        if policy:
+            if maximize:
+                raise RefillUnconfirmed("本机额度不允许批量使用补体道具")
+            if policy.refill_reserves:
+                if not self.verify_reserve(apple, box, policy.refill_reserves):
+                    return False
+                override[PREFIX + "确认文字"]["recognition"]["param"].update(
+                    refill.single_confirmation(apple, cn=self.cn))
+            policy.reserve(apple, policy.apples.get(apple, 0))
         mfaalog.info(f"[苹果接续] 核对并使用 {apple}")
-        select = {"action": {"param": {"target": box}}}
-        if maximize and apple == "copper":
-            select["next"] = [PREFIX + "拉满铜苹果"]
-        override = {
-            PREFIX + "选择道具": select,
-            PREFIX + "确认文字": {"recognition": {"param": {"expected": expected}}},
-        }
-        if maximize and apple == "copper" and stock:
-            # 国服库存恰好够用时，最大值也是最小值，菱形不会移动。
-            select["next"].insert(0, PREFIX + "核对固定数量并确认")
-            pattern = rf"赤铜果实的消耗数\s*[:：]?\s*{stock}\s*个"
-            override[PREFIX + "消耗全部库存"] = {"recognition": {"param": {"expected": pattern}}}
         self.task("选择道具", override)
+        return True
 
     def refill(self, preferred, *, order=None, maximize=False, depleted=None):
+        policies = _active_policies()
+        policy = policies.get(self.context.get_task_job().job_id) if policies else None
+        protected = bool(policy and policy.refill_reserves)
         custom = order is not None
-        if not custom:
-            # 旧配置仅允许在显式首选时使用圣晶石。
-            order = (preferred, *(a for a in ORDINARY_APPLES if a != preferred))
+        order = refill.refill_order(preferred, order, maximize=maximize, protected=protected)
         if depleted is None:
             depleted = set()
         self.wait_for_list(self.list_frame)
@@ -186,8 +197,7 @@ class AppleRefill:
             if apple in depleted:
                 continue
             # 铜、青位于下半段。优先翻到目标页，避免每次补体力都先归顶。
-            pages = ("列表翻底", "列表归顶") if apple in ("copper", "blue") else ("列表归顶", "列表翻底")
-            for page in pages:
+            for page in refill.pages_for(apple):
                 if page not in frames:
                     self.task(page)
                     position = page
@@ -216,7 +226,7 @@ class AppleRefill:
                     continue
                 page = position
                 frames[page], row = self.read_page_stock(apple, maximize=maximize, require_found=True)
-            if row[0] == 0:
+            if refill.stock_depleted(apple, row, protected=protected):
                 depleted.add(apple)
                 continue
             if position != page:
@@ -224,12 +234,15 @@ class AppleRefill:
                 position = page
                 frames[page], row = self.read_page_stock(apple, maximize=maximize, require_available=True)
             if row[1] is None:
+                if protected:
+                    raise RefillUnconfirmed(f"{apple} 重新定位后无法复核库存")
                 mfaalog.info(f"[苹果接续] {apple} 列表行灰显，本次跳过")
                 continue
             if maximize and apple == "copper" and row[0] > 1:
                 self.consume(apple, row[1], maximize=True, stock=row[0])
             else:
-                self.consume(apple, row[1])
+                if self.consume(apple, row[1]) is False:
+                    continue  # Two agreeing readings confirmed the floor. Try the next allowed fruit.
             return
         self.task("普通苹果耗尽")
 
@@ -243,18 +256,24 @@ class RefillWithOtherApples(CustomAction):
         if not isinstance(preferred, str) or preferred not in (*APPLE_NAMES, "custom"):
             return CustomAction.RunResult(success=False)
         try:
-            refill = AppleRefill(context, settings.get("row_color_tolerance", 8))
+            if settings.get("reserve_required"):
+                policy = _active_policies().get(context.get_task_job().job_id)
+                if preferred != "custom" or not policy or not policy.refill_reserves:
+                    raise RefillUnconfirmed("本次任务的库存保护设置未绑定，已停止补体")
+            action = AppleRefill(context, settings.get("row_color_tolerance", 8))
             if preferred == "custom":
-                order = priority_order(settings)
+                budget = _active_policies().get(context.get_task_job().job_id)
+                limited = budget is not None
+                order = refill.budget_order(settings, budget)
                 # 只保留当前刷本任务里 OCR 明确读到零的道具。
                 root = context.get_task_job().job_id
                 if getattr(self, "_root", None) != root:
                     self._root = root
                     self._depleted = set()
-                refill.refill(preferred, order=order, maximize=settings.get("maximize") is True,
+                action.refill(preferred, order=order, maximize=not limited and settings.get("maximize") is True,
                               depleted=self._depleted)
             else:
-                refill.refill(preferred)
+                action.refill(preferred)
         except RefillUnconfirmed as error:
             if not context.tasker.stopping:
                 mfaalog.warning(f"[苹果接续] {error}")

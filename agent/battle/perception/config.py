@@ -19,6 +19,53 @@ composed_card 的纯视觉识别器维护，可用离线截图直接回归。
 """
 from __future__ import annotations
 
+import hashlib
+import json
+from pathlib import Path
+
+
+CARD_FEATURES = "agent/battle/data/card_fusion_cn.npz"
+CARD_FEATURES_SHA256 = "ba27ef91594ca63054d12a6c1fd78f42bc0688ea80307faf52df5acad2332860"
+
+
+def card_bundle(root: Path) -> tuple[Path, bytes]:
+    """Require the recognition features and this installation's own portrait library."""
+    resource = root / "assets/resource" if (root / "assets/resource/base").is_dir() else root / "resource"
+    if not (resource / "base/image/CommandCards/manifest").is_file():
+        raise FileNotFoundError("missing command-card portraits")
+    with (root / CARD_FEATURES).open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024 or hashlib.sha256(raw).hexdigest() != CARD_FEATURES_SHA256:
+        raise ValueError("invalid CN face-card features")
+    return resource, raw
+
+
+def fusion_default(root: Path, name: str) -> bool:
+    """国服本机默认值由 MCP 预览和独立 Agent 共用，任务覆盖另行处理。"""
+    try:
+        raw = (root / "config" / f"{name}_fusion.json").read_text("utf-8-sig")
+        settings = json.loads(raw)
+    except FileNotFoundError:
+        settings = {}
+    except (OSError, ValueError, RecursionError):
+        # 显式配置损坏或不可读时沿用原识别器。
+        return False
+    if not isinstance(settings, dict):
+        return False
+    if "enabled" in settings:
+        return settings["enabled"] is True
+    if name != "card":
+        return name == "np"
+    # Existing external paths without opt-in must not silently become active.
+    if "bbchannel" in settings or "mash" in settings:
+        return False
+    try:
+        card_bundle(root)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 # 场景检测节点（按序尝试，先命中者定场景）
 SCENE_NODES = {
     "command_selection": "战斗_选卡场景",   # TemplateMatch：选卡界面特征（如卡区/返回钮）

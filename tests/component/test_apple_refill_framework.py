@@ -136,7 +136,8 @@ class AppleRefillFrameworkTests(FrameworkResources, unittest.TestCase):
                 self.assertEqual(screen.clicks, [] if missing else [(840, 582)])
 
     def test_apple_stop_does_not_start_empty_rounds(self):
-        for stop, settled in (("全局-苹果接续-无法确认", True), ("全局-苹果接续-普通苹果耗尽", False)):
+        for stop, settled in (("全局-苹果接续-无法确认", True), ("全局-苹果接续-普通苹果耗尽", False),
+                              ("全局-体力不足", False), ("全局-体力不足", True)):
             with self.subTest(stop=stop):
                 resource = self.resource("cn")
                 resource.register_custom_action("auto_battle_repeat", repeat_action.AutoBattleRepeatAction())
@@ -154,8 +155,24 @@ class AppleRefillFrameworkTests(FrameworkResources, unittest.TestCase):
                     "连续出击-记录初始编队": dict(fast, action={"type": "DoNothing"}),
                     stop: fast,
                 }
-                with patch.object(repeat_action.mfaalog, "info") as info:
-                    tasker.post_task(REPEAT, override).wait()
+                with patch.object(repeat_action.mfaalog, "info") as info, patch.object(repeat_action, "publish") as publish:
+                    self.assertFalse(tasker.post_task(REPEAT, override).wait().succeeded)
+                    publish.assert_called_with(completed=2 if settled else 1, stopReason="refill_stopped", refillStopNode=stop)
                 output = str(info.call_args_list)
                 self.assertIn(f"end ok=False success_count={2 if settled else 1}/12", output)
                 self.assertNotIn("=== Battle 3/", output)
+
+    def test_no_ap_before_first_battle_is_zero_and_not_success(self):
+        for stop in repeat_action._REFILL_STOPS:
+            resource = self.resource("cn")
+            resource.register_custom_action("auto_battle_repeat", repeat_action.AutoBattleRepeatAction())
+            screen = ScreenController(np.zeros((720, 1280, 3), np.uint8))
+            self.assertTrue(screen.post_connection().wait().succeeded)
+            tasker = Tasker()
+            self.assertTrue(tasker.bind(resource, screen))
+            override = {REPEAT: dict(attach={"battle_count": 1}, on_error=[]),
+                        "原生自动战斗调度": dict(action={"type": "DoNothing"}, next=[stop], on_error=[])}
+            with patch.object(repeat_action, "publish") as publish:
+                self.assertFalse(tasker.post_task(REPEAT, override).wait().succeeded)
+                publish.assert_called_with(completed=0, stopReason="refill_stopped", refillStopNode=stop)
+            self.assertFalse(screen.clicks)

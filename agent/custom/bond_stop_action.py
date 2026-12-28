@@ -22,19 +22,21 @@ from maa.event_sink import NotificationType
 from maa.tasker import TaskerEventSink
 
 import mfaalog
-from battle.data.chaldea_roster import PlannedBondFormation, rotation_enabled
+from battle.data.chaldea_roster import PlannedBondFormation
+from battle.runtime.formation_session import context_session, sessions
+from fresh_frame import capture
 from battle.perception.bond_result import (read_bond_page, read_bond_max, read_any_bond_max, read_bond_upgrade,
-                                         read_max_on_bond_page,
-                                         read_bond_nine, short_result_columns,
+                                         read_max_on_bond_page, visible_result_row,
+                                         read_bond_nine, read_upgrade_panel, short_result_columns,
+                                         possible_next_row, read_full_next_row,
                                          result_formation_order)
 from battle.runtime.bond_stop_state import BOND_PAGE_MISS_LIMIT, BondStop, bond_stops
-from battle.runtime.formation_session import context_session, sessions
+from modules.bond import ALL_SLOTS, action_slots, max_settings as _max_settings, settlement_targets
 
 
 CONFIG_NODE = "原生自动战斗-羁绊停止配置"
 GUARD_NODE = "结算-羁绊满停止"
 SKIP_NOTICE_NODE = "结算-跳过羁绊检查提示"
-ALL_SLOTS = (1, 2, 3, 4, 5, 6)
 
 
 class BondStopReached(RuntimeError):
@@ -49,24 +51,6 @@ def _root(context) -> int:
 
 def _digest(image) -> str:
     return hashlib.sha256(image.tobytes()).hexdigest()
-
-
-def _max_settings(attach) -> tuple[str, int | tuple[int, ...]]:
-    mode = attach.get("native_bond_stop_mode", "off")
-    slot = attach.get("native_bond_stop_slot", 1)
-    if not isinstance(mode, str) or mode not in {"off", "all", "slot", "slots"}:
-        raise ValueError("无法读取羁绊停止设置。请重新选择“羁绊满时停止”开关后重试。")
-    if mode == "slots":
-        flags = tuple(attach.get(f"native_bond_stop_slot_{i}", False) for i in range(1, 7))
-        if any(type(value) is not bool for value in flags):
-            raise ValueError("无法读取检查号位。请在“羁绊满时停止”的“检查号位”中重新勾选从者后重试。")
-        targets = tuple(i for i, selected in enumerate(flags, 1) if selected)
-        if not targets:
-            raise ValueError("尚未选择检查号位，无法判断应在哪位从者满羁绊时停止。请在“检查号位”中至少勾选一个号位，或关闭“羁绊满时停止”。")
-        return ("all", 0) if len(targets) == 6 else ("slots", targets)
-    if mode == "slot" and (type(slot) is not int or not 1 <= slot <= 6):
-        raise ValueError("羁绊停止目标号位无效")
-    return mode, slot
 
 
 def _active_rotation(root):
@@ -85,15 +69,7 @@ def _formation_order(root):
 
 
 def _action_slots(root, rotation):
-    rules = rotation.plan.get("maaBondRotation")
-    maximum, nine = bond_stops.flame_targets(root), set()
-    if rotation_enabled(rules):
-        selected = rules.get("slots", ALL_SLOTS)
-        if rules["replaceMax"]:
-            maximum.update(selected)
-        if rules["replaceNine"]:
-            nine.update(selected)
-    return maximum, nine
+    return action_slots(rotation, bond_stops.flame_targets(root))
 
 
 def _settings(context) -> tuple[str, int | tuple[int, ...], bool]:
@@ -110,17 +86,8 @@ def _settings(context) -> tuple[str, int | tuple[int, ...], bool]:
     if rotation is None:
         return mode, target, nine
 
-    rotation.stop_slots = {"all": ALL_SLOTS, "slot": (target,), "slots": target}.get(mode, ())
-    rotation.stop_nine = nine
-    maximum, replace_nine = _action_slots(root, rotation)
-    order = _formation_order(root)
-    nine = nine or bool(replace_nine.intersection(order or ALL_SLOTS))
-    selected = tuple(sorted(maximum.union(rotation.stop_slots)))
-    if not selected or (order and not set(order).intersection(selected)):
-        return "off", 0, nine
-    if order:
-        return "slots" if len(order) == 5 else "short", selected, nine
-    return "all", 0, nine
+    return settlement_targets(mode, target, nine, rotation,
+                              flame_targets=bond_stops.flame_targets(root), order=_formation_order(root))
 
 
 def skip_bond_check_for_restricted_formation(context) -> None:
@@ -196,7 +163,18 @@ def _read_maxima(context, token, image, mode, target_column, order):
         _snapshot_max_row(context, token, image)
         return None
     if mode == "all":
-        return ((), ()) if read_any_bond_max(context, image) else None
+        if not read_any_bond_max(context, image):
+            return None
+        # The support column is absent from rewards. Only map a complete
+        # calibrated row; missing per-column evidence still means MAX.
+        own = _formation_order(_root(context))
+        if len(own) == 5:
+            try:
+                found = read_bond_max(context, image, columns=5)
+                return found, tuple(own[c - 1] for c in found)
+            except (ValueError, RuntimeError):
+                pass
+        return (), ()
     if mode == "short":
         if not read_any_bond_max(context, image):
             return None
@@ -233,6 +211,12 @@ def _read_maxima(context, token, image, mode, target_column, order):
 
 def _stop(context, token, image, reason, label, *, positions=(), columns=()):
     root = _root(context)
+    if reason == "bond_max" and bond_stops.remember_max(root, token, positions):
+        if bond_stops.max_snapshot(root) is None:
+            mfaalog.progress(f"第{bond_stops.battle_number(root)}场{label}，完成结算，下一次出击前重新核对全队。")
+            _save_max_snapshot(context, token, image, positions)
+        bond_stops.finish_upgrade_check(root, token)
+        return None
     message = f"第{bond_stops.battle_number(root)}场结算：{label}，已停止战斗"
     if _active_rotation(root) is not None:
         message += "。本场有从者命中停止条件，整队不使用梦火、不换人"
@@ -309,6 +293,38 @@ def _slot_mapping(context, target):
     return order, columns if isinstance(target, tuple) else columns[0]
 
 
+def _needs_cap_review(context, image):
+    """An upgrade can cover MAX completely. Only a level below ten rules it out for this actor."""
+    from battle.perception.bond_result import BOND_NINE_NODE
+    try:
+        detail = context.run_recognition(BOND_NINE_NODE, image, {
+            BOND_NINE_NODE: {"recognition": {"param": {"expected": ["^[1-9]$"], "threshold": .94}}}
+        })
+        text = detail.best_result.text if detail and detail.hit else None
+        return text not in tuple("123456789")
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return True
+
+
+def _upgrade_max_stop(context, token, image, mode):
+    if mode != "all" or _active_rotation(_root(context)) is not None or not _strict_cap_check(context):
+        return None
+    evidence, levels = read_upgrade_panel(context, image)
+    if evidence:
+        label = f"羁绊 {levels[0]} → {levels[1]}，已满" if levels else "升级展示中确认羁绊 MAX"
+        return _stop(context, token, image, "bond_max", label)
+    bond_stops.record_upgrade(_root(context), token, levels)
+    return None
+
+
+def _cap_review_label(root):
+    pairs = sorted(pair for pair in bond_stops.upgrade_levels(root) if pair and 10 < pair[1] < 15)
+    if pairs:
+        transitions = "、".join(f"{old} → {new}" for old, new in pairs)
+        return f"羁绊 {transitions}，未能确认已开放的上限或 MAX 标记，下一场前请核对"
+    return "羁绊升级画面遮挡，无法排除满绊，下一场前请核对"
+
+
 def _inspect_upgrade(context, token, image, rules, *, evidence_image=None, followup=False):
     """确认升级说明后，同帧只读一次新等级。9级不依赖编队或剩余场次。"""
     root = _root(context)
@@ -321,6 +337,8 @@ def _inspect_upgrade(context, token, image, rules, *, evidence_image=None, follo
             return False, None
     if not read_bond_upgrade(context, image):
         return False, None
+    if stopped := _upgrade_max_stop(context, token, image, mode):
+        return True, stopped
     if nine:
         if rotation is not None and rotation.nine_seen:
             # 升级提示没有号位信息，编队页将核对所有相关位置。同场无需重复 OCR。
@@ -338,7 +356,7 @@ def _inspect_upgrade(context, token, image, rules, *, evidence_image=None, follo
                         mfaalog.progress(f"第{bond_stops.battle_number(root)}场有从者羁绊升至9级，结算后将重新进入本关并核对编队。")
                     return True, None
             return True, _stop(context, token, image, "bond_nine", "有从者羁绊升至9级")
-    if followup:
+    if followup or bond_stops.prechecked_max(root):
         return True, None
     if mode == "off":
         # 只查9级时，未命中直接放行，无需等待下一场复核MAX。
@@ -349,10 +367,16 @@ def _inspect_upgrade(context, token, image, rules, *, evidence_image=None, follo
     if mode in {"slot", "slots"}:
         _slot_mapping(context, target)
     if bond_stops.can_defer(root):
+        # A strict, all-member queue must not spend AP on another round to
+        # discover whether a newly upgraded member has reached their cap.
+        if mode == "all" and rotation is None:
+            settings = (context.get_node_data(CONFIG_NODE) or {}).get("attach") or {}
+            if settings.get("review_obscured_bond_cap") is True and _needs_cap_review(context, image):
+                return True, _stop(context, token, image, "bond_cap_review", _cap_review_label(root))
         existing = bond_stops.deferred(root)
         deferred = bond_stops.defer(root, token,
             message=(f"第{bond_stops.battle_number(root)}场羁绊升级展示遮挡，"
-                     "待检查从者是否MAX尚未确认；按原剩余次数在下一场结算复核"),
+                     "待检查从者是否MAX尚未确认，须在本次结算复核"),
             image=evidence, latest_image=image if evidence_image is not None else None)
         if deferred and existing is None:
             _save_evidence(context, deferred)
@@ -360,7 +384,7 @@ def _inspect_upgrade(context, token, image, rules, *, evidence_image=None, follo
     if bond_stops.is_last_battle(root):
         existing = bond_stops.upgrade_continuation(root)
         final = bond_stops.continue_last_upgrade(root, token,
-            message=f"第{bond_stops.battle_number(root)}场已确认羁绊升级，本场为最后一场；正常完成结算，后续任务可继续",
+            message=f"第{bond_stops.battle_number(root)}场为最后一场，升级展示消退后仍需复核羁绊",
             image=evidence, latest_image=image if evidence_image is not None else None)
         if final is not None and existing is None:
             mfaalog.info(f"[羁绊结算] {final.message}")
@@ -392,7 +416,87 @@ def _poll_wait(context, token, node):
     return True
 
 
-def inspect_bond_stop(context, image, *, controller=None) -> BondStop | None:
+def _after_upgrade(context, token, image, rules, pending, controller):
+    """Do not let a later page, a transition, or another banner count as a negative."""
+    root = _root(context)
+    mode, target, nine = rules
+    order, columns = _slot_mapping(context, target) if mode in {"slot", "slots"} else ((), target)
+    clear = 0
+    original = pending.image
+    current = image
+    for attempt in range(9):
+        if context.tasker.stopping or not bond_stops.valid(root, token):
+            return None
+        if read_bond_upgrade(context, current):
+            # Each new panel still needs its own level-nine check and explicit dismissal.
+            if nine and not bond_stops.panel_checked(root):
+                return _inspect_upgrade(context, token, current, rules, followup=True)[1]
+            return _upgrade_max_stop(context, token, current, mode)
+        if read_bond_page(context, current):
+            stopped = _inspect_max(context, token, current, mode, columns, order)
+            if stopped or bond_stops.prechecked_max(root):
+                return stopped
+            required = None
+            if mode in {"slot", "slots"}:
+                required = (columns,) if isinstance(columns, int) else columns
+            clear = clear + 1 if visible_result_row(context, current, required) else 0
+            if clear == 2:
+                bond_stops.finish_upgrade_check(root, token)
+                return None
+        else:
+            clear = 0
+            if _later_settlement_page(context, current):
+                # A quick jump to XP is not evidence by itself. Require all five
+                # NEXT balances and account for every panel, including late ones.
+                levels = bond_stops.upgrade_levels(root)
+                if (mode == "all" and _strict_cap_check(context) and _active_rotation(root) is None
+                        and levels and all(pair and pair[1] < 10 for pair in levels)
+                        and bond_stops.max_snapshot(root) is None and read_full_next_row(context, original)):
+                    bond_stops.finish_upgrade_check(root, token)
+                    mfaalog.info("[羁绊复核] 升级均低于 10 级，升级前同帧五栏均有 NEXT 余量，继续结算。")
+                    return None
+                break
+        if attempt == 8:
+            break
+        if attempt == 0:
+            guard = (context.get_node_data(GUARD_NODE) or {}).get("attach") or {}
+            wait_node, _, _ = _poll_config(guard, "observation")
+            if controller is None:
+                controller = context.tasker.controller
+        if not _poll_wait(context, token, wait_node):
+            return None
+        try:
+            current = capture(controller)
+        except (RuntimeError, TimeoutError) as exc:
+            mfaalog.warning(f"[羁绊复核] 取帧失败：{exc}")
+            break
+    if context.tasker.stopping or not bond_stops.valid(root, token):
+        return None
+    levels = bond_stops.upgrade_levels(root)
+    high = any(pair and 10 < pair[1] < 15 for pair in levels)
+    label = _cap_review_label(root) if high else "升级后未能连续确认羁绊栏，请核对自有从者羁绊"
+    return bond_stops.latch(
+        root, token, reason="bond_cap_review" if high else "bond_upgrade_unconfirmed",
+        message=f"第{pending.battle}场{label}，已停止，禁止继续出击。",
+        image=original, latest_image=current,
+    )
+
+
+def stop_unresolved_upgrade(context):
+    """Last boundary if a custom settlement branch returned without an unobstructed frame."""
+    root = _root(context)
+    pending = bond_stops.upgrade_continuation(root)
+    if pending is None or context.tasker.stopping:
+        return
+    mode, _, _ = _settings(context)
+    rotation = _active_rotation(root)
+    if mode != "off" and (rotation is None or rotation.stop_slots):
+        bond_stops.latch(root, bond_stops.ensure(root), reason="bond_upgrade_unconfirmed",
+                         message="本场升级后的满绊检查尚未完成，不进入下一场。",
+                         image=pending.image, latest_image=pending.latest_image)
+
+
+def inspect_bond_stop(context, image, *, controller=None, pre_upgrade_image=None) -> BondStop | None:
     """首次羁绊页起共用观察窗口，阳性立即处理，到点以新帧确认阴性。"""
     root = _root(context)
     existing = bond_stops.get(root)
@@ -411,30 +515,42 @@ def inspect_bond_stop(context, image, *, controller=None) -> BondStop | None:
         if mode == "off" and not nine:
             save_visible_bond_max(context, image)
             return None
-        if bond_stops.upgrade_continuation(root) is not None or bond_stops.observation_complete(root):
+        pending = bond_stops.upgrade_continuation(root)
+        rotation = _active_rotation(root)
+        strict = mode != "off" and (rotation is None or bool(rotation.stop_slots))
+        if pending is not None and strict:
+            return _after_upgrade(context, token, image, rules, pending, controller)
+        if pending is not None or bond_stops.observation_complete(root):
             # 同场可先出现升级再露出 MAX，也可先见 MAX 再出现升级。仅复用回调帧，不重开观察窗口。
-            if mode == "off" or _active_rotation(root) is None:
+            if mode == "off":
                 save_visible_bond_max(context, image)
             elif read_bond_page(context, image):
-                order, columns = _slot_mapping(context, target) if mode == "slots" else ((), target)
+                order, columns = _slot_mapping(context, target) if mode in {"slot", "slots"} else ((), target)
                 stopped = _inspect_max(context, token, image, mode, columns, order)
                 if stopped:
                     return stopped
             # 同场可能还有迟到或第二位从者的升级展示，不重开观察窗口或重复读已检查的弹窗。
+            if strict and read_bond_upgrade(context, image):
+                return _inspect_upgrade(context, token, image, rules)[1]
             if not nine or bond_stops.panel_checked(root):
                 return None
             return _inspect_upgrade(context, token, image, rules, followup=True)[1]
         if not read_bond_page(context, image):
-            _, stopped = _inspect_upgrade(context, token, image, rules)
+            _, stopped = _inspect_upgrade(context, token, image, rules, evidence_image=pre_upgrade_image)
             return stopped
         started_at = bond_stops.start_observation(root, token, time.monotonic())
         if started_at is None:
             return None
         # 羁绊页可能自动被升级展示覆盖，先保留这一帧，不能等动画后再找证据。
         evidence_image = image.copy()
+        keep_row = mode == "all" and _strict_cap_check(context) and rotation is None
+        if keep_row:
+            if pre_upgrade_image is not None:
+                evidence_image = pre_upgrade_image
+            keep_row = not possible_next_row(evidence_image)
         original_digest = _digest(image)
         order, target_column = _slot_mapping(context, target) if mode in {"slot", "slots"} else ((), target)
-        stopped = _inspect_max(context, token, evidence_image, mode, target_column, order)
+        stopped = _inspect_max(context, token, image, mode, target_column, order)
         if stopped or bond_stops.check_skipped(root):
             return stopped
         recognized, stopped = _inspect_upgrade(context, token, image, rules,
@@ -464,6 +580,9 @@ def inspect_bond_stop(context, image, *, controller=None) -> BondStop | None:
             if captured is None:
                 raise ValueError("羁绊观察截图失败，无法确认当前结算画面。请保留日志反馈后重试。")
             current_image = captured
+            if keep_row and possible_next_row(current_image):
+                evidence_image = current_image.copy()
+                keep_row = False
             page_visible = read_bond_page(context, current_image)
             if page_visible:
                 stopped = _inspect_max(context, token, current_image, mode, target_column, order)
@@ -480,6 +599,9 @@ def inspect_bond_stop(context, image, *, controller=None) -> BondStop | None:
             if context.tasker.stopping or not bond_stops.valid(root, token):
                 return None
             if captured_at >= deadline:
+                if not page_visible and _strict_cap_check(context):
+                    return _stop(context, token, current_image, "bond_cap_review",
+                                 "观察结束时羁绊栏仍被遮挡，无法排除满绊，请核对")
                 bond_stops.complete_observation(root, token)
                 bond_stops.mark_checked(root, token, _digest(current_image))
                 bond_stops.mark_checked(root, token, original_digest)
@@ -563,10 +685,19 @@ def _later_settlement_page(context, image) -> str | None:
     return None
 
 
+def _strict_cap_check(context):
+    settings = (context.get_node_data(CONFIG_NODE) or {}).get("attach") or {}
+    return settings.get("review_obscured_bond_cap") is True and _max_settings(settings)[0] != "off"
+
+
 def _handle_incomplete_check(context, token, image, late_page) -> BondStop | None:
     if context.tasker.stopping:
         return None
     root = _root(context)
+    # 开启严格满绊保护的批次不能用下一场 AP 验证本场漏页。普通任务保持原容错次数。
+    if _strict_cap_check(context):
+        cause = f"已进入{late_page}" if late_page else "等待羁绊结算超时"
+        return _stop(context, token, image, "bond_cap_review", f"{cause}，无法排除满绊，请核对")
     stop_message = (
         f"连续{BOND_PAGE_MISS_LIMIT}场战斗未识别到羁绊结算界面，无法确认是否达到所选羁绊等级。"
         "已停止任务并保留当前结算画面。请使用客户端的“导出日志”反馈，并附上当前截图。"
@@ -626,6 +757,8 @@ def inspect_victory_settlement(context, battle_result, controller) -> BondStop |
             wait_node, attempts, timeout = _poll_config(guard, "page_wait")
             deadline = time.monotonic() + timeout / 1000
             result = None
+            keep_row = mode == "all" and _strict_cap_check(context) and _active_rotation(root) is None
+            pre_upgrade_image = None
             for attempt in range(attempts + 1):
                 if context.tasker.stopping or not bond_stops.valid(root, token):
                     return None
@@ -633,13 +766,18 @@ def inspect_victory_settlement(context, battle_result, controller) -> BondStop |
                 if late_page or attempt == attempts or time.monotonic() >= deadline:
                     result = _handle_incomplete_check(context, token, image, late_page)
                     break
+                # A moving upgrade banner may obscure the page title before
+                # the right-hand panel appears. Save a candidate, never a verdict.
+                if keep_row and possible_next_row(image):
+                    pre_upgrade_image = image.copy()
+                    keep_row = False
                 if not _poll_wait(context, token, wait_node):
                     return None
                 image = controller.post_screencap().wait().get()
                 if image is None:
                     raise ValueError("等待羁绊结算页时截图失败")
                 if read_bond_page(context, image) or read_bond_upgrade(context, image):
-                    result = inspect_bond_stop(context, image, controller=controller)
+                    result = inspect_bond_stop(context, image, controller=controller, pre_upgrade_image=pre_upgrade_image)
                     break
     except Exception as exc:
         result = _latch_error(context, token, evidence_image, exc, latest_image=image)

@@ -599,10 +599,9 @@ class FrameworkTests(FrameworkResources, unittest.TestCase):
 
     def test_custom_next_returns_click_point_through_framework(self):
         sys.path.insert(0, str(ROOT / "tests"))
-        from test_main_story import NextImageTests
-        fixture = NextImageTests()
+        from story_fixtures import next_scene
         resource = self.resource("cn")
-        image, _, _, box = fixture.scene("cn", panel=True)
+        image, _, _, box = next_scene("cn", panel=True)
         controller = ScreenController(image)
         self.assertTrue(controller.post_connection().wait().succeeded)
         resource.register_custom_recognition("main_story_next", MainStoryNext())

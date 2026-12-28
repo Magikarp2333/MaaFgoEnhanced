@@ -102,6 +102,57 @@ class FlameReplayTests(unittest.TestCase):
         Tasker.set_log_dir("")
         Tasker.set_stdout_level(LoggingLevelEnum.Off)
 
+    def test_standalone_once_uses_fresh_detail_pair_and_ends_on_party(self):
+        # Supply identities separately because the recorded crops intentionally
+        # exclude portraits. All OCR, dialogs and controller events are real.
+        from hashlib import sha256
+        import json
+        import time
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from maa.agent.agent_server import AgentServer
+        with patch.object(AgentServer, "custom_action", lambda *args: lambda cls: cls):
+            import bond_flame_once as once
+
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(once, "ROOT", root))
+        reader = self.enterContext(patch.object(once, "_reader")).return_value
+        reader.read_frame.return_value = [
+            SimpleNamespace(slot=i, status="identified", servant_id="100100", is_support=i == 3, reason="")
+            for i in range(1, 7)]
+        project = root / "config/Battle/本地.json"
+        project.parent.mkdir(parents=True)
+        project.write_text(json.dumps({"team": {"onFieldSvts": [{"svtId": 100100}, None, None],
+                                                "backupSvts": [None] * 3}}), "utf-8")
+        grant = root / "config/Tactics/flame-once.json"
+        grant.parent.mkdir()
+        grant.write_text(json.dumps({"project": project.name, "installation": str(root),
+                                     "sha256": sha256(project.read_bytes()).hexdigest(),
+                                     "from": 11, "to": 12, "uses": 1, "slot": 1, "servantId": 100100,
+                                     "expiresAt": int(time.time()) + 300}), "utf-8")
+        frames = screens("jp")
+        portrait = (134, 298, 0, 0)
+        route = [(portrait, "before"), CLOSE, (portrait, "before"), OPEN, ASK, SUBMIT, DISMISS, BACK, CLOSE,
+                 (portrait, "after"), CLOSE]
+        controller = Pages(frames, route)
+        resource = Resource()
+        resource.use_cpu()
+        for layer in ("base", "jp"):
+            self.assertTrue(resource.post_bundle(ROOT / "assets/resource" / layer).wait().succeeded)
+        self.assertTrue(resource.register_custom_action("use_bond_flame_once", once.UseBondFlameOnce()))
+        self.assertTrue(controller.post_connection().wait().succeeded)
+        tasker = Tasker()
+        self.assertTrue(tasker.bind(resource, controller))
+        override = {"截图": {"next": [], "on_error": [], "repeat": 1, "action": {"type": "Custom",
+                    "param": {"custom_action": "use_bond_flame_once", "custom_action_param": {}}}}}
+        try:
+            self.assertTrue(tasker.post_task("截图", override).wait().succeeded, controller.presses)
+            self.assertIs(controller.image, frames["team"])
+            self.assertEqual(len(controller.presses), len(route))
+            self.assertTrue((grant.parent / "flame-100100-11-12.used").is_file())
+        finally:
+            tasker.post_stop().wait()
+
     def replay(self, frames, route, expected, *, region="jp", level=11, stop_before_submit=False, transitions=None):
         controller = Pages(frames, route, transitions)
         observed = []

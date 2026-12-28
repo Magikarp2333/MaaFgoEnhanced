@@ -8,10 +8,14 @@ from maa.custom_action import CustomAction
 from maa.pipeline import JOCR
 
 import mfaalog
+from modules.story import StoryOptions, StoryMapTargetNotFound, StoryQuestRetry, StoryStopped, navigation, policy
+from modules.story.navigation import next_names
+from modules.story.items import story_item_override
 from battle.runtime import BATTLE_ENTRY_TIMEOUT_S
 from battle.runtime.formation_session import (context_session, restriction_entry_override,
                                                session_override, sessions)
 from battle.runtime.bond_stop_state import BOND_GOAL_REASONS, bond_stops
+from battle.runtime.progress import publish
 from bond_stop_action import (BondStopReached, check_settlement_bond_stop,
                               skip_bond_check_for_restricted_formation)
 
@@ -57,32 +61,9 @@ _POST_FORMATION_DECIDE_TIMEOUT = 60
 _FORMATION_POPUP_RETRY_TIMEOUT = 30
 _FORMATION_CLOSE_FALLBACK = "主线限制-关闭弹窗保底"
 _FORMATION_REJECTION = "主线限制-编成条件未满足"
-_FORMATION_NOTICE = "主线限制-关闭提示"
+_FORMATION_NOTICE = policy.FORMATION_NOTICE
 # “进本-实际点击队伍确认”已在点击后等待 1 秒，交回主线后只再检查 2 秒。
 _START_REJECTION_WINDOW = 2.0
-_DIALOGUE_CHOICES = (
-    ("主线-剧情选择-不赞同魁札尔", "不赞同魁札尔·科亚特尔"),
-    ("主线-剧情选择-埃列什基伽勒", "埃列什基伽勒"),
-    ("主线-剧情选择-埃列什基伽勒没有错", "埃列什基伽勒没有错"),
-)
-_DIALOGUE_BORDER = "主线-剧情选择-公共边框"
-
-
-class StoryStopped(RuntimeError):
-    pass
-
-
-class StoryQuestRetry(StoryStopped):
-    """重新定位当前未完成关卡，不增加推进计数。"""
-
-
-class StoryMapTargetNotFound(StoryStopped):
-    """已经遍历当前地图，但未找到可操作的目标。"""
-
-
-def next_names(node):
-    """Maa get_node_data 返回规范化 edge 对象，源 JSON 也允许字符串。"""
-    return [edge if isinstance(edge, str) else edge["name"] for edge in node.get("next", [])]
 
 
 def _select_support_once(runner, name):
@@ -120,27 +101,12 @@ def _recover_touch_prompt(runner):
 
 
 def map_swipes(context):
-    """读取已有蛇形路径，仅复用滑动动作，每次 repeat 都留出识别机会。"""
-    name, seen = "巡-初始化左滑", set()
-    while name != "巡-未找到":
-        if name in seen:
-            raise ValueError("地图轮巡路径出现循环")
-        seen.add(name)
-        node = context.get_node_data(name) or {}
-        action = node.get("action", {})
-        if not isinstance(action, dict) or action.get("type") != "Swipe":
-            raise ValueError(f"地图轮巡滑动节点无效：{name}")
-        for _ in range(int(node.get("repeat", 1))):
-            yield name
-        candidates = [s for s in next_names(node)
-                      if s.startswith("巡-") and "找到目标" not in s]
-        if len(candidates) != 1:
-            raise ValueError(f"地图轮巡出口不唯一：{name}")
-        name = candidates[0]
+    yield from navigation.map_route(context.get_node_data)
 
 
 class StoryRunner:
     task_name = "自动推主线"
+    rank_up = False
 
     def __init__(self, context, *, clock=time.monotonic, sleep=time.sleep):
         self.ctx = context
@@ -150,26 +116,37 @@ class StoryRunner:
         self.config = (context.get_node_data("主线-配置") or {}).get("attach", {})
         # 自动推主线只在当前章节推进，换任务时由新的 runner 重新确认。
         self._mictlan = None if self.config.get("server") == "cn" else False
-        self.limit = int(self.config.get("quest_limit", 10))
-        self.mode = self.config.get("battle_mode", "native")
-        self.timeout = int(self.config.get("transition_timeout", 120))
-        if not 1 <= self.limit <= 999 or self.mode not in ("native", "bbc") or not 10 <= self.timeout <= 600:
-            raise ValueError("主线参数无效")
+        options = StoryOptions.parse(self.config)
+        self.limit, self.mode, self.timeout = options.limit, options.mode, options.timeout
         self.completed = self.battles = 0
         self.skip_confirm_until = self.skip_settle_until = 0
-        self.auto_handle_restrictions = (
-            self.mode == "native" and self.config.get("auto_handle_restrictions", True) is True
-        )
-        self.use_spirit_stone = self.config.get("use_spirit_stone", False) is True
-        self.retry_without_spirit_stone = self.config.get("retry_without_spirit_stone", False) is True
-        self.defeat_retry_limit = self.config.get("defeat_retry_limit", 3)
-        if self.retry_without_spirit_stone and (type(self.defeat_retry_limit) is not int
-                                               or not 1 <= self.defeat_retry_limit <= 9):
-            raise ValueError("战败重进次数无法读取。请将“战败重进次数上限”设为1至9后重试。")
+        self.auto_handle_restrictions = options.auto_handle_restrictions
+        self.use_spirit_stone = options.use_spirit_stone
+        self.retry_without_spirit_stone = options.retry_without_spirit_stone
+        self.defeat_retry_limit = options.defeat_retry_limit
         self._defeat_retries = 0
         self._dialogue_choices = {}
+        self._last_dubai_notice = None
         self._spirit_stones_used = 0
+        if type(self) is StoryRunner:
+            self._configure_bond_preflight()
         self.reset_restriction_state()
+
+    def _configure_bond_preflight(self):
+        if self.mode != "native" or self.config.get("bond_preflight", "off") == "off":
+            return
+        self.auto_handle_restrictions = False
+        # fight() 丢弃单场的编队覆盖后，settle() 仍须复核被升级展示遮住的 MAX。
+        # 仅本调度器持有此配置，不能改变其他任务的停止策略。
+        self.ctx = self.ctx.clone()
+        if not self.ctx.override_pipeline({
+            "原生自动战斗-羁绊停止配置": {"attach": {
+                "native_bond_stop_mode": "all", "review_obscured_bond_cap": True}},
+            "结算-羁绊满停止": {"enabled": True},
+            "战斗_胜利": {"recognition": {"type": "Or", "param": {
+                "any_of": ["战斗_战后RESULT", "羁绊结算-页面", "羁绊结算-升级展示", "战斗_战利品弹窗"]}}},
+        }):
+            raise StoryStopped("无法启用关前检查和战后满绊复核")
 
     def reset_restriction_state(self):
         """定位阶段也可能遇到限制；只在开始下一关时清空，不在进入战斗时清空。"""
@@ -193,11 +170,7 @@ class StoryRunner:
 
     def _restriction_action(self, name, result):
         counts = self._restriction_action_counts
-        # 多位指定从者可能依次弹出同名的编制限制提示。
-        limit = 8 if name == _FORMATION_NOTICE else 3
-        if counts.get(name, 0) >= limit or sum(counts.values()) >= 20:
-            raise StoryStopped(f"限制编队处理重复无效：{name}，已停止，请手动检查")
-        counts[name] = counts.get(name, 0) + 1
+        policy.reserve_restriction(counts, name)
         self.action(name, result)
         if name == "主线限制-编队决定" and counts[name] == 1:
             self._post_formation_decide_deadline = self.clock() + _POST_FORMATION_DECIDE_TIMEOUT
@@ -453,17 +426,7 @@ class StoryRunner:
                                for item in (getattr(title, "raw_detail", None) or {}).get("all", [])):
                 # 标题淡入或读不到文字时不缓存否定结论。
                 self._mictlan = False
-        if result := self.reco("主线-地图NEXT", image):
-            best = (getattr(result, "raw_detail", None) or {}).get("best") or {}
-            if (best.get("detail") or {}).get("needs_layer_switch"):
-                node = "主线-米克特兰切换任务楼层"
-                if layer := self.reco(node, image):
-                    return node, layer
-                raise StoryStopped("米克特兰的“下一个”距离太远，未找到右侧的任务楼层标记。请切到目标所在楼层，打开关卡列表后重试。")
-            return "主线-地图NEXT", result
-        if result := self.reco("主线-地图提亚马特", image):
-            return "主线-地图提亚马特", result
-        return None
+        return navigation.map_target(lambda name: self.reco(name, image))
 
     def map_target_opened(self, image):
         return self.panel(image)
@@ -536,19 +499,9 @@ class StoryRunner:
 
     def retreat_and_retry(self, image):
         """仅启用灵脉石续关时要求明确缺石，撤退后须确认返回选关界面。"""
-        if self.mode != "native" or not self.retry_without_spirit_stone:
-            raise StoryStopped("当前未启用战败重进。请手动处理，或在原生自动战斗中开启“战败后自动退出重进”后重试。")
-        if self.use_spirit_stone:
-            if not self.reco("主线-灵脉石不足", image):
-                raise StoryStopped("未能确认灵脉石按钮或正数库存，也无法确认灵脉石不足，已保留续关画面。请检查库存并手动处理本次战败。")
-        elif self.reco("主线-灵脉石确认", image):
-            # 消费确认框可能透出下层的撤退按钮。
-            raise StoryStopped("当前显示灵脉石使用确认框，无法自动撤退。请取消弹窗并手动处理本次战败。")
-        if self._defeat_retries >= self.defeat_retry_limit:
-            raise StoryStopped(f"本关已战败重进{self._defeat_retries}次，仍未通关，已保留现场停止。请调整队伍或战斗方案后重试；可在“战败重进次数上限”修改限制。")
-        retreat = self.reco("战斗失败_不回主界面", image)
-        if not retreat:
-            raise StoryStopped("未找到续关页的“撤退”按钮，无法自动重进。请检查当前弹窗，手动处理战败后重试。")
+        retreat = policy.retry_target(self.mode, self.retry_without_spirit_stone, self.use_spirit_stone,
+                                      self._defeat_retries, self.defeat_retry_limit,
+                                      lambda name: self.reco(name, image))
         if not self._withdraw_to_selection(retreat, "主线-撤退确认"):
             raise StoryStopped("确认撤退后未返回主线地图或副本列表，已停止。请回到当前章节后重试；未再次开战。")
         self._defeat_retries += 1
@@ -583,32 +536,26 @@ class StoryRunner:
         return False
 
     def _special_dialogue_choice(self, image):
-        """同帧共用边框。独立调用或配置被覆盖时保留原节点的完整判断。"""
         if image is None:
             return None
-        border = None
-        for name, label in _DIALOGUE_CHOICES:
-            node = self.ctx.get_node_data(name) or {}
-            if not node.get("enabled", True):
-                continue
-            text = name + "-文字"
-            recognition = node.get("recognition", {})
-            params = recognition.get("param", {})
-            target = name
-            if (recognition.get("type") == "And" and params.get("box_index") == 1
-                    and params.get("all_of") == [_DIALOGUE_BORDER, text]):
-                if border is None:
-                    border = self.ctx.run_recognition(_DIALOGUE_BORDER, image)
-                if border is not None:
-                    if not border.hit:
-                        continue
-                    target = text
-            choice = self.ctx.run_recognition(target, image)
-            if choice is None and target != name:
-                choice = self.ctx.run_recognition(name, image)
-            if choice and choice.hit:
-                return name, label, choice
-        return None
+        return navigation.dialogue_choice(image, self.ctx.get_node_data, self.ctx.run_recognition)
+
+    def _dubai_notice(self, image):
+        """只处理国服迪拜的已知通知，不能让其余确认框进入通用开始按钮分支。"""
+        if type(self) is not StoryRunner or self.config.get("server") != "cn":
+            return False
+        package = (self.ctx.get_node_data("资源包配置") or {}).get("attach", {})
+        if package.get("loaded_resource_package") != "cn":
+            return False
+        choice = navigation.dubai_notice(lambda name: self.reco(name, image), self._last_dubai_notice)
+        if choice is None:
+            self._last_dubai_notice = None
+            return False
+        node, button = choice
+        self.action(node, button)
+        self._last_dubai_notice = node
+        self.pause(1)
+        return True
 
     def interrupt(self, image, *, entering=False, forming=False, confirmed_page=None):
         """已识别事件才操作；剧情跳过分帧确认，避免切换中重复点击。"""
@@ -683,6 +630,8 @@ class StoryRunner:
             self.ctx.clear_hit_count("跳过剧情-点击跳过")
             self.action("跳过剧情-点击跳过", result)
             self.skip_confirm_until = self.clock() + 4
+            return True
+        if confirmed_page is None and self._dubai_notice(image):
             return True
         # run_action 不执行 next；必须调用实际关闭叶子，不能调用仅分发的父节点。
         names = ["主线-右上公告关闭", "进本-普通告知弹窗关闭"]
@@ -1048,7 +997,16 @@ class StoryRunner:
                 },
                 "进本-实际点击队伍确认": {"next": [], "on_error": []},
             }
-            if self._restriction_direct_start:
+            preflight = self.config.get("bond_preflight", "off") if type(self) is StoryRunner or self.rank_up else "off"
+            if preflight != "off":
+                from story_bond import check_party
+                try:
+                    check_party(self, preflight)
+                except (ValueError, RuntimeError) as exc:
+                    raise StoryStopped(f"关前羁绊检查失败，未点击开始：{exc}") from exc
+                # Do not let a later preset action undo the verified replacements.
+                override["进本-队伍确认"]["next"] = ["进本-点击队伍确认"]
+            elif self._restriction_direct_start:
                 override["进本-队伍确认"]["next"] = ["进本-已标记限制编队", "进本-限制编队直接开战"]
             elif self.current_restricted:
                 override["进本-编队处理"] = {"next": ["进本-点击队伍确认"]}
@@ -1084,7 +1042,10 @@ class StoryRunner:
                 if self.reco("进本-队伍确认", image):
                     if formation_since is None:
                         formation_since = self.clock()
-                    if self.clock() - formation_since >= 1:
+                    if preflight != "off":
+                        if self.clock() - formation_since >= 5:
+                            raise StoryStopped("已提交出击但仍停在队伍确认页，未重复点击，请核对当前画面")
+                    elif self.clock() - formation_since >= 1:
                         break
                 else:
                     formation_since = None
@@ -1116,6 +1077,10 @@ class StoryRunner:
         try:
             override = session_override(token)
             override.update(restriction_entry_override(self.ctx, enabled=self.auto_handle_restrictions))
+            if type(self) is StoryRunner or self.rank_up:
+                override.update(story_item_override(self.ctx))
+                if self.config.get("bond_preflight", "off") != "off" and self.current_restricted:
+                    raise StoryStopped("当前关卡有编队限制，关前换人不能自动接管")
             # 幕间、强化等共用战斗入口，但返回界面不同。只在本关的主线副本中启用补查。
             if type(self) is StoryRunner:
                 override["主线-出卡超时返回检查"] = {"enabled": True}
@@ -1134,10 +1099,11 @@ class StoryRunner:
             use_default = self.current_restricted or self._spirit_stones_used > 0
             if use_default:
                 # battle_override 会整体替换战斗参数，先从本关原节点检查换人提醒。
-                from auto_battle_action import warn_skipped_rotation
+                from battle_share import warn_skipped_rotation
+                from chaldea import try_read_cached_share
                 node = self.ctx.get_node_data("原生自动战斗入口") or {}
                 action = (node.get("action") or {}).get("param") or {}
-                warn_skipped_rotation(root, action.get("custom_action_param"))
+                warn_skipped_rotation(root, action.get("custom_action_param"), read_cached=try_read_cached_share)
             while True:
                 self.task("原生自动战斗入口", self.battle_override(use_default))
                 if not self.use_spirit_stone and not self.retry_without_spirit_stone:
@@ -1150,9 +1116,11 @@ class StoryRunner:
         finally:
             sessions.finish(root, token)
 
-    def settle(self):
+    def settle(self, *, terminal_check=None):
         deadline = self.clock() + self.timeout
         stable_return = 0
+        terminal_frames = 0
+        reward_advanced = False
         recovered = False
         while True:
             if self.clock() >= deadline:
@@ -1165,6 +1133,18 @@ class StoryRunner:
             if self.mode == "native":
                 check_settlement_bond_stop(self.ctx, image, controller=self.controller)
             self.failure(image)
+            # 仅强化调度启用。终端不是可继续选关的列表，不能和列表帧拼成两帧。
+            if terminal_check is not None and terminal_check(image):
+                stable_return = 0
+                terminal_frames += 1
+                if terminal_frames >= 2:
+                    if not reward_advanced:
+                        raise StoryStopped("已返回终端，但未确认本场战利品下一步或任务报酬，不计入完成数")
+                    self.check_stop()
+                    return "terminal"
+                self.pause(.8)
+                continue
+            terminal_frames = 0
             # 弹窗先处理，避免误认弹窗后透出的地图。
             handled = False
             upgrade = ("结算-羁绊升级继续",) if self.mode == "native" else ()
@@ -1173,6 +1153,8 @@ class StoryRunner:
                 result = self.reco(name, image)
                 if result:
                     self.action(name, result)
+                    if name == "作战成功_结束战斗":
+                        reward_advanced = True
                     handled = True
                     break
             if handled or self.interrupt(image):
@@ -1184,6 +1166,7 @@ class StoryRunner:
             reward = self.reco("主线-任务完成报酬", image)
             if reward:
                 self.action("主线-任务完成报酬", reward)
+                reward_advanced = True
                 stable_return = 0
                 self.pause(1)
                 continue
@@ -1208,6 +1191,8 @@ class StoryRunner:
             if kind == "battle":
                 bond_stops.battle_started(self.ctx.get_task_job().job_id, self.battles + 1,
                     another_battle_planned=another_battle_planned)
+                if type(self) is StoryRunner:
+                    publish(battle=self.battles + 1, completed=self.completed, requested=self.limit, state=None)
                 self.fight()
                 self.settle()
                 self.battles += 1
@@ -1225,6 +1210,8 @@ class StoryRunner:
             self.advance(another_battle_planned=False if completed + 1 == self.limit else None)
             if self.completed == completed:
                 continue
+            if type(self) is StoryRunner:
+                publish(completed=self.completed, requested=self.limit)
             mfaalog.info(f"[自动推主线] 已推进 {self.completed}/{self.limit} 关，战斗 {self.battles} 场")
         return f"达到推进上限：已推进 {self.completed} 关，完成战斗 {self.battles} 场"
 

@@ -1,0 +1,122 @@
+{
+  "option": {
+    "国服数据导入范围": {
+      "type": "select",
+      "label": "导入范围",
+      "description": "从终端开始，选中范围只导入一次。继续只处理该账号上一次未完成的数据导入，不启动旧版扫描的补扫流程。",
+      "default": "完整导入（只扫一轮）",
+      "cases": [
+        {
+          "name": "完整导入（只扫一轮）",
+          "label": "完整导入（只扫一轮）",
+          "pipeline_override": {
+            "数据导入": {
+              "attach": {
+                "stage": "import_main"
+              }
+            }
+          }
+        },
+        {
+          "name": "仅追加技能",
+          "label": "仅追加技能",
+          "pipeline_override": {
+            "数据导入": {
+              "attach": {
+                "stage": "import_append"
+              }
+            }
+          }
+        },
+        {
+          "name": "仅主动技能",
+          "label": "仅主动技能",
+          "pipeline_override": {
+            "数据导入": {
+              "attach": {
+                "stage": "import_skills"
+              }
+            }
+          }
+        },
+        {
+          "name": "从者清单、等级与再临",
+          "label": "从者清单、等级与再临",
+          "pipeline_override": {
+            "数据导入": {
+              "attach": {
+                "stage": "import_levels"
+              }
+            }
+          }
+        },
+        {
+          "name": "宝具等级与双芙芙",
+          "label": "宝具等级与双芙芙",
+          "pipeline_override": {
+            "数据导入": {
+              "attach": {
+                "stage": "import_stats"
+              }
+            }
+          }
+        },
+        {
+          "name": "概念礼装清单、等级与满破",
+          "label": "概念礼装清单、等级与满破",
+          "pipeline_override": {
+            "数据导入": {
+              "attach": {
+                "stage": "import_equips"
+              }
+            }
+          }
+        },
+        {
+          "name": "御主礼装与等级",
+          "label": "御主礼装与等级",
+          "pipeline_override": {
+            "数据导入": {
+              "attach": {
+                "stage": "import_mystic"
+              }
+            }
+          }
+        },
+        {
+          "name": "继续上次中断的导入",
+          "label": "继续上次中断的导入",
+          "pipeline_override": {
+            "数据导入": {
+              "attach": {
+                "stage": "import_resume"
+              }
+            }
+          }
+        },
+        {
+          "name": "核验好友 ID 并切换账号",
+          "label": "核验好友 ID 并切换账号",
+          "pipeline_override": {
+            "数据导入": {
+              "attach": {
+                "stage": "bind"
+              }
+            }
+          }
+        },
+        {
+          "name": "首次绑定并接续本机旧库",
+          "label": "首次绑定并接续本机旧库",
+          "pipeline_override": {
+            "数据导入": {
+              "attach": {
+                "stage": "bind_legacy"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -9,6 +9,8 @@ from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 
 import mfaalog
+from modules.story import free_limits
+from modules.story.navigation import first_free_label
 from battle.runtime.formation_session import restriction_entry_override, session_override, sessions
 from battle.runtime.bond_stop_state import BOND_GOAL_REASONS, bond_stops
 from bond_stop_action import BondStopReached
@@ -59,15 +61,8 @@ class FreeQuestRunner:
         self.controller = self.tasker.controller
         self.clock, self.sleep = clock, sleep
         config = (context.get_node_data("Free-配置") or {}).get("attach", {})
-        self.limit = int(config.get("battle_limit", 999))
-        self.timeout = int(config.get("transition_timeout", 120))
-        self.mode = config.get("battle_mode", "native")
-        self.horizontal_repeat = int(config.get("map_horizontal_repeat", 2))
+        self.limit, self.timeout, self.mode, self.horizontal_repeat = free_limits(config)
         self.label_nodes = config.get("label_nodes", ["Free-列表标记"])
-        if not 1 <= self.limit <= 999 or not 10 <= self.timeout <= 600 or self.mode not in ("native", "bbc"):
-            raise ValueError("Free 本参数无效")
-        if not 1 <= self.horizontal_repeat <= 4:
-            raise ValueError("Free 本地图横向步数无效")
         self.battles = self.completed = 0
         self.pending_clear = False
         self.current_title = None
@@ -118,12 +113,7 @@ class FreeQuestRunner:
                     matches.append(result)
             if not matches:
                 break
-            first = min(matches, key=lambda match: match.box.y)
-            # 同一文字可能命中多个裁剪范围不同的模板。先限定最上面
-            # 这一行，再选匹配分最高的样式，避免较低分的大框抢走锚点。
-            result = max((match for match in matches
-                          if match.box.y < first.box.y + first.box.h),
-                         key=lambda match: match.raw_detail.get("best", {}).get("score", 0))
+            result = first_free_label(matches)
             box = result.box
             attach = (self.ctx.get_node_data(result.name) or {}).get("attach", {})
             dx, dy, width, height = attach.get("clear_roi_offset", [-30, 75, 180, 65])

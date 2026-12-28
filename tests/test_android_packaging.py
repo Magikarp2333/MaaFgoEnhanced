@@ -840,7 +840,20 @@ class AndroidInterfaceTests(unittest.TestCase):
             self.assertEqual(field["pipeline_type"], "string")
             self.assertEqual(field["default"], original_field["default"])
             self.assertEqual(option["pipeline_override"], original["pipeline_override"])
-        self.assertEqual(len(report["task_docs_in_description"]), 1)
+        expected_docs = {
+            "Chaldea 自动编队": "docs/Chaldea自动编队使用说明.md",
+            "数据导入": "docs/data-import.md",
+        }
+        self.assertCountEqual(
+            [(item["task"], item["doc"]) for item in report["task_docs_in_description"]],
+            expected_docs.items(),
+        )
+        tasks = {task["name"]: task for task in converted["task"]}
+        for name, path in expected_docs.items():
+            with self.subTest(task=name):
+                self.assertNotIn("doc", tasks[name])
+                text = (ROOT / path).read_text(encoding="utf-8-sig")
+                self.assertTrue(tasks[name]["description"].endswith("\n\n" + text))
         for name, option in converted["option"].items():
             self.assertIn(option.get("type", "select"), android.ANDROID_OPTION_TYPES)
             if source["option"][name].get("type") != "scan_select":
@@ -848,6 +861,38 @@ class AndroidInterfaceTests(unittest.TestCase):
             for case in option["cases"]:
                 self.assertTrue((ROOT / "assets" / case["icon"]).is_file())
                 self.assertEqual(case["pipeline_override"]["助战action"]["attach"][name], case["name"])
+
+    def test_story_and_rank_drop_box_preflight_but_keep_battle_protections(self):
+        assets = ROOT / "assets"
+        source = android.load_interface(assets)
+        original = copy.deepcopy(source)
+        mobile = android.adapt_interface(source, assets)
+        self.assertEqual(source, original)
+        hidden = "关前满绊处理"
+        self.assertIn(hidden, source["option"])
+        self.assertNotIn(hidden, mobile["option"])
+        self.assertNotIn(hidden, json.dumps(mobile, ensure_ascii=False))
+        self.assertNotIn("bond_preflight", json.dumps(mobile, ensure_ascii=False))
+
+        def settings(interface):
+            tasks = {item["entry"]: item for item in interface["task"] if "entry" in item}
+            self.assertIn("主线-战斗方式", tasks["自动推主线调度"]["option"])
+            cases = interface["option"]["主线-战斗方式"]["cases"]
+            native = next(c for c in cases if c["name"] == "native")
+            return native["option"], tasks["挑战强化本调度"]["option"]
+
+        teapot = "原生自动战斗是否使用茶壶"
+        storm = "原生自动战斗风暴罐保护"
+        for desktop, android_refs in zip(settings(source), settings(mobile)):
+            self.assertIn(hidden, desktop)
+            self.assertEqual(android_refs, [name for name in desktop if name != hidden])
+            for name in (teapot, "原生自动战斗羁绊满停止", "原生自动战斗羁绊9停止"):
+                self.assertIn(name, android_refs)
+                self.assertIn(name, mobile["option"])
+        for case in mobile["option"][teapot]["cases"]:
+            self.assertIn(storm, case["option"])
+        for name in (teapot, storm):
+            self.assertEqual(mobile["option"][name], source["option"][name])
 
     def test_project_interface_omits_editor_without_mutating_desktop(self):
         source = android.load_interface(ROOT / "assets")

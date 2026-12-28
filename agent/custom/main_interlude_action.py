@@ -1,7 +1,5 @@
 """主线物语的终点与活动专用界面，单场仍使用自动推主线。"""
 
-import re
-
 from maa.agent.agent_server import AgentServer
 
 import mfaalog
@@ -9,6 +7,7 @@ from main_story_action import (
     MainStoryAction, StoryMapTargetNotFound, StoryQuestRetry, StoryRunner, StoryStopped,
 )
 from seraph_shop import SeraphShop, read_text
+from modules.story import interlude, seraph
 
 
 class InterludeRunner(StoryRunner):
@@ -196,11 +195,7 @@ class ImaginaryVoyageRunner(InterludeRunner):
 
     def points(self, node, image):
         result = self.reco(node, image)
-        if result:
-            number = re.search(r"\d[\d,，.．]*", result.best_result.text)
-            if number:
-                return int(re.sub(r"\D", "", number[0]))
-        return None
+        return interlude.voyage_points(result.best_result.text) if result else None
 
     def interrupt(self, image, **kwargs):
         if kwargs.get("entering") and kwargs.get("forming"):
@@ -260,17 +255,7 @@ class ImaginaryVoyageRunner(InterludeRunner):
                 shadow_locked = self.reco("虚数大海战-第四海域敌影解锁提示", image)
                 if goal is not None or shadow_locked:
                     points = self.points("虚数大海战-当前探查点数", image)
-                    if shadow_locked:
-                        # 这一关还要求扫完一处敌影。点数达标时再扫描一次，然后重查 NEXT 状态。
-                        if points is None:
-                            raise StoryStopped("第四海域的下一关仍锁定，但未能读取当前探查点数。请确认左上角点数可见，再重新启动【自动主线物语】。")
-                        self.scan_goal = max(113000, points + 1)
-                        message = "第四幕第 3 节要求达到 113,000 点并探查完整一处第四海域敌影，继续探查海域"
-                    else:
-                        if points is not None and points >= goal:
-                            raise StoryStopped(f"当前探查点数已达到 {goal}，但下一关仍显示锁定。请确认副本卡片上的解锁条件，处理后重新启动【自动主线物语】。")
-                        self.scan_goal = goal
-                        message = f"下一个关卡需要 {goal} 点虚数探查点数，继续探查海域"
+                    self.scan_goal, message = interlude.voyage_goal(goal, points, shadow_locked)
                     mfaalog.info(f"[{self.task_name}] {message}")
                     self.action("主线-列表后退", back)
                     self.pause(1)
@@ -310,7 +295,7 @@ class ImaginaryVoyageRunner(InterludeRunner):
             raise StoryStopped(f"未能读取{operation}前的虚数探查点数。请确认左上角点数可见，再重新启动【自动主线物语】。")
         self.action(node, result)
         deadline = self.clock() + 25
-        previous = None
+        increase = interlude.PointIncrease(before)
         while self.clock() < deadline:
             self.pause(0.6)
             image = self.frame()
@@ -322,7 +307,7 @@ class ImaginaryVoyageRunner(InterludeRunner):
             if not self.on_map(image):
                 continue
             after = self.points("虚数大海战-当前探查点数", image)
-            if after is not None and after == previous and after > before:
+            if increase.confirmed(after):
                 if self.scan_goal is None and not self.exploring_abyss:
                     goal = self.points("虚数大海战-下个局面点数", image)
                     if goal is not None and after < goal:
@@ -333,7 +318,6 @@ class ImaginaryVoyageRunner(InterludeRunner):
                     if not self.reco("主线-地图NEXT", image):
                         self.reopen_map()
                 return
-            previous = after
         raise StoryStopped(f"{operation}后未确认虚数探查点数增加。请检查当前地图或提示，再重新启动【自动主线物语】。")
 
     def reopen_map(self):
@@ -442,17 +426,9 @@ class SeraphRunner(InterludeRunner):
 
     def map_target(self, image):
         self.bb_map = bool(self.reco("深海电脑乐土-当前BB", image))
-        if self.bb_map:
-            # 唯一之心未解锁时也标有“下一个”，先找带可挑战数量的地点。
-            if badge := self.reco("深海电脑乐土-BB开放点", image):
-                return "深海电脑乐土-BB开放点", badge
-            return None
-        if centered := self.reco("深海电脑乐土-居中箭头", image):
-            return "深海电脑乐土-居中箭头", centered
-        if marker := self.reco("主线-地图NEXT", image):
-            return "主线-地图NEXT", marker
-        if question := self.reco("深海电脑乐土-闭幕问号", image):
-            return "深海电脑乐土-闭幕问号", question
+        for node in seraph.map_nodes(self.bb_map):
+            if target := self.reco(node, image):
+                return node, target
         return None
 
     def map_swipe_nodes(self):
@@ -520,18 +496,11 @@ class SeraphRunner(InterludeRunner):
             self.pause(1)
             raise StoryQuestRetry("“唯一之心”尚未开放，返回 BB 地图查找前置战斗。")
         title = read_text(self, "关卡条件", image, [774, max(0, y - 89), 346, 58])
-        if match := re.fullmatch(r"拥有(.+)后开放", title):
-            key = match[1].replace("＆", "&")
-            if not self.exchange_keys:
-                raise StoryStopped(f"下一关需要“{key}”。请在“交换道具”中兑换，或开启“自动兑换主线钥匙”后重新启动【自动主线物语】。")
-            keys = tuple(name for name in key.split("&") if name and name not in self.unlocked)
-            if not keys:
-                raise StoryStopped(f"已兑换“{key}”，但游戏仍提示需要该道具。请确认开放条件，返回地图后重试。")
-            # 第四幕同一关要求两把钥匙。每次只换一把，返回后重读条件。
-            key = SeraphShop(self).unlock(keys, image)
-            self.unlocked.add(key)
-            raise StoryQuestRetry(f"已兑换“{key}”，重新查找下一关。")
-        raise StoryStopped("未能确认深海电脑乐土的关卡标题或开放条件。请检查“下一个”所在的关卡，确认已开放后重试。")
+        keys = seraph.required_keys(title, self.exchange_keys, self.unlocked)
+        # 第四幕同一关要求两把钥匙。每次只换一把，返回后重读条件。
+        key = SeraphShop(self).unlock(keys, image)
+        self.unlocked.add(key)
+        raise StoryQuestRetry(f"已兑换“{key}”，重新查找下一关。")
 
     def run(self):
         while True:
@@ -551,38 +520,8 @@ class _OokuAlreadyCleared(Exception):
 
 class OokuRunner(InterludeRunner):
     story_name = "德川回天迷宫 大奥"
-    # 蝶之间必得一张。第八幕结束后按顺序补齐第九幕所缺的花牌。
-    # 滑动只定位到附近，仍须逐个检查入口和列表地名。
-    flower_paths = (
-        ("第二层", ("查找下",), ("有宝物的房间",)),
-        ("第二层", ("远移下", "远移下", "远移下", "查找上"), ("普通的房间",)),
-        ("第四层", (), ("门锁坏掉的走廊", "门扉众多的走廊")),
-        ("第四层", ("远移右", "远移右", "远移下", "远移下", "查找上", "查找上"), ("牢房的走廊", "牢房的房间")),
-    )
-    # 只保留通往主线的房间与走廊。分岔路的不同地点可能同时标有“下一个”。
-    route = frozenset((
-        "御铃走廊 鼠之间 温暖的走廊 狸之间 喧嚷的走廊 猪之间 热闹的走廊 狐之间 芬芳的走廊 "
-        "鹿之间 漂亮的走廊 羊之间 豪华的走廊 牛之间 大房间前 "
-        "犬之间 风雅的走廊 蝶之间 软绵绵的走廊 蛋之间 鸡之间 炫目的走廊 金鱼之间 崭新的走廊 "
-        "鲤之间 心情激动的走廊 兔之间 熟睡的走廊 猫之间 通往第二层的楼梯 "
-        "虚假的房间 门户紧闭的房间 狭小的房间 只有墙壁的房间 禁止通行的房间 祛除猫的房间 "
-        "生人免进的房间 "
-        "欺瞒之间 闷热的房间 满是屏风的房间 满是橱柜的房间 危险的房间 可疑的房间 谎言之间 "
-        "没有把手的的房间 移动榻榻米的房间 奸计的房间 诡计之间 通往第三层的楼梯 "
-        "慌慌张张的走廊 传来古怪气味的走廊 充斥着甜香的走廊 晕乎乎的走廊 黄昏之间 暖洋洋的走廊 "
-        "心情舒畅的走廊 薄暮之间 心情愉快的走廊 步履蹒跚的走廊 脚步踉跄的走廊 "
-        "晓之间 变开朗的走廊 想要跳舞的走廊 语速变快的走廊 想教训人的走廊 拂晓之间 "
-        "忍不住发笑的走廊 想缠人唠叨的走廊 想要哭泣的走廊 曙之间 通往第四层的楼梯 "
-        "被门扉围住的房间 被重重封锁的走廊 被重重封锁的房间 安置着时钟的走廊 安置着时钟的房间 "
-        "布满机关的走廊 放有书架的走廊 放有书架的房间 小薄本的走廊 小薄本的房间 贴着图画的走廊 "
-        "鸟之间 满是钥匙孔的走廊 满是钥匙孔的房间 木棒的走廊 紧紧束缚的走廊 神社风的走廊 "
-        "神社风的房间 鹰之间 分岔的走廊 崩塌的走廊 崩塌的房间 自动贩卖机的走廊 鹫之间 "
-        "通往第五层的楼梯 "
-        "糜烂的走廊 魅惑的走廊 馨香四溢的走廊 樱之间 娇艳的走廊 妖艳的走廊 诱惑的房间 "
-        "甜美的走廊 甜美的房间 心痒难耐的走廊 心荡神驰的走廊 心荡神驰的房间 "
-        "葵之间 半梦半醒的走廊 半梦半醒的房间 宛若梦中的回廊 通往最底层的楼梯 "
-        "大奥最深处 大奥外部 颜色奇怪的墙壁 堕落的宇宙 爱的摇篮 春日局的大奥 玄关 "
-    ).split())
+    flower_paths = interlude.FLOWER_PATHS
+    route = interlude.OOKU_ROUTE
 
     def __init__(self, context):
         super().__init__(context)
@@ -614,18 +553,10 @@ class OokuRunner(InterludeRunner):
 
     def plan_flowers(self, image):
         count = self.reco("大奥-花牌数", image)
-        amount = int(count.best_result.text) if count and count.best_result.text.isdecimal() else 0
-        if not 1 <= amount <= 25:
-            raise StoryStopped("未读出大奥地图右上角的花牌数量，无法判断第九幕是否已开放。请确认持有至少5张花牌后，打开第四层“颜色奇怪的墙壁”的关卡列表重试。")
+        amount = interlude.flower_count(count.best_result.text if count else "")
         self.check_flowers = False
-        if amount >= 5:
-            self.flower_path = None
-            self.travel(image, "第四层", ("远移上", "远移上", "远移上", "查找左"), ("颜色奇怪的墙壁",))
-            return
-        self.flower_path = 0 if self.flower_path is None else self.flower_path + 1
-        if self.flower_path >= len(self.flower_paths):
-            raise StoryStopped("已检查花牌路线，仍未集齐第九幕需要的5张大奥花牌。请补齐后打开第四层“颜色奇怪的墙壁”的关卡列表重试。")
-        self.travel(image, *self.flower_paths[self.flower_path])
+        self.flower_path, route = interlude.flower_route(amount, self.flower_path, self.flower_paths)
+        self.travel(image, *route)
 
     def advance(self, **kwargs):
         before, battles = self.completed, self.battles
@@ -696,26 +627,15 @@ class OokuRunner(InterludeRunner):
         if not badges:
             return None
 
-        def seen(marker, positions):
-            x, y = marker.box[:2]
-            return any(abs(x - u) < 15 and abs(y - v) < 15 for u, v in positions)
-
-        candidates = []
-        for marker in badges.filtered_results:
-            if seen(marker, self.rejected):
-                continue
-            # 实际落点在数字左下。靠近底边时可能被御主头像或周常任务气泡挡住。
-            x, y = marker.box[:2]
-            if (x < 240 and y >= 431) or (480 <= x <= 620 and y >= 490):
-                self.last_marker = (x, y)
-                continue
-            candidates.append(marker)
-        if not candidates:
+        markers = list(badges.filtered_results)
+        ranked, obscured = interlude.ooku_candidates(
+            [marker.box[:2] for marker in markers], self.rejected, self.recent_branches,
+        )
+        if obscured is not None:
+            self.last_marker = obscured
+        if not ranked:
             return None
-        # 地图可能在结算后自动居中。上一关见过的岔路只降低优先级，不排除同坐标的新入口。
-        fresh = [r for r in candidates if not seen(r, self.recent_branches)]
-        candidates = fresh or candidates
-        candidates.sort(key=lambda r: (r.box[0] - 651) ** 2 + (r.box[1] - 300) ** 2)
+        candidates = [markers[i] for i in ranked]
         # 已点亮的房间与未走的灯笼支路可能同时存在，先检查房间。
         marker = candidates[0] if len(candidates) == 1 else self.prefer_room(image, candidates)
         self.selected = marker.box[:2]
@@ -737,16 +657,7 @@ class OokuRunner(InterludeRunner):
         # 地图展开后灯笼与数字晚于地图标题出现。
         yield from ("大奥-等待地图展开",) * 2
         if self.search is None:
-            x, y = self.last_marker or (651, 300)
-            if x < 321 or x > 980:
-                near, far = ("左", "右") if x < 321 else ("右", "左")
-                # 靠近角落时相邻房间可能同时越过两条边，先沿该角的两个方向查找。
-                corner = "下" if y > 360 else "上" if y < 150 else ""
-                back = {"下": "上", "上": "下", "": ""}[corner]
-                path = near + corner + back + far + far + near + "上下下上"
-            else:
-                path = "下上上下左右右左" if y > 360 else "上下下上左右右左"
-            self.search = list(path)
+            self.search = interlude.ooku_search_path(self.last_marker)
         while self.search:
             self.rejected.clear()
             self.recent_branches.clear()

@@ -54,7 +54,12 @@ from formation_action import (
 )
 from chaldea import fetch_share_data
 import mfaalog
+import servant_copy
+from bond_rotation_inspect import _detail_anchor, detail_press
 from platform_waits import platform_timeout
+from core.accounts import data_root
+from modules.bond import completion
+from core.inventory import scan_ids
 
 
 _CUSTOM_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -90,20 +95,9 @@ EMPTY_EQUIP_STD_MAX = 35.0
 # 仍同时要求灰度标准差不超过 35，避免把正常礼装仅凭颜色偏淡判为空槽。
 EMPTY_EQUIP_SATURATED_RATIO_MAX = 0.30
 SUPPORT_TYPES = {"friend", "fixed", "npc"}
-STANDARD_SERVANT_CLASSES = frozenset({
-    "saber",
-    "archer",
-    "lancer",
-    "rider",
-    "caster",
-    "assassin",
-    "berserker",
-})
-GRAND_EXTRA_CLASSES = {
-    "ex1": frozenset({"ruler", "avenger", "moonCancer", "shielder"}),
-    "ex2": frozenset({"alterEgo", "foreigner", "pretender", "beast"}),
-}
-GRAND_QUEST_CLASSES = STANDARD_SERVANT_CLASSES | frozenset(GRAND_EXTRA_CLASSES)
+STANDARD_SERVANT_CLASSES = completion.STANDARD_SERVANT_CLASSES
+GRAND_EXTRA_CLASSES = completion.GRAND_EXTRA_CLASSES
+GRAND_QUEST_CLASSES = completion.GRAND_QUEST_CLASSES
 SHORT_PARTY_CONFIRM_ROI = (650, 540, 350, 120)
 SHORT_PARTY_POLL_SECONDS = 5.0
 SERVANT_SLOT_VERIFY_TIMEOUT_SECONDS = platform_timeout(6.0, 20.0)
@@ -115,8 +109,13 @@ COST_VERIFY_TIMEOUT_SECONDS = platform_timeout(5.0, 20.0)
 UNSPECIFIED_SERVANT_STABILITY_MAX_CHECKS = 3
 
 
-def _truthy(value) -> bool:
-    return str(value).strip().lower() not in {"", "0", "false", "no", "off", "否", "none"}
+def bond_remaining_roi(anchor):
+    """普通详情的等级标签在 (757,474)，冠位详情的等级和升级剩余一起下移。"""
+    x, y, w, h = SERVANT_BOND_REMAINING_ROI
+    return x + anchor[0] - 757, y + anchor[1] - 474, w, h
+
+
+_truthy = completion.truthy
 
 
 @AgentServer.custom_action("complete_bond_formation")
@@ -138,6 +137,8 @@ class CompleteBondFormation(AutoFormationFromChaldea):
         self.local_servant_inventory_active = False
         self.local_equip_inventory_active = False
         self.servant_detail_open = False
+        self._pending_bond_copy = None
+        self._selected_copies = {}
         self.grand_equip_slots = set()
         self.grand_equips_by_slot = {}
         self._grand_equip_probe_complete = set()
@@ -321,6 +322,8 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                 return self._abort_safe(
                     "bond_completion_select_verify_failed: 冠位礼装入口识别失败"
                 )
+            if any(self.expected[slot].get("empty_equip") for slot in self.grand_equip_slots):
+                return self._abort_safe("bond_completion_final_mismatch: 要求空礼装槽的从者实际为冠位")
             self.equip_probe_slots = [
                 slot for slot in self.equip_probe_slots
                 if slot not in self.grand_equip_slots
@@ -338,7 +341,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                 return self._abort_safe("bond_completion_final_mismatch: Chaldea 保护礼装不匹配")
             if self.empty_protected_equip_slots:
                 mfaalog.warning(
-                    "[羁绊补齐] Chaldea 指定礼装当前为空，按保护槽保留且不参与补齐：槽位"
+                    "[羁绊补齐] 以下礼装槽保持为空，不参与补齐：槽位"
                     + "、".join(
                         str(slot + 1) for slot in sorted(self.empty_protected_equip_slots)
                     )
@@ -495,13 +498,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
 
     # ---------- 数据与资源 ----------
 
-    @staticmethod
-    def _parse_quest_context(attach):
-        quest_type = str(attach.get("quest_type") or "").strip().lower()
-        grand_class = str(attach.get("grand_class") or "").strip().lower()
-        if quest_type == "grand" and grand_class not in GRAND_QUEST_CLASSES:
-            raise ValueError(f"戴冠战职介无效: {grand_class or '未提供'}")
-        return quest_type, grand_class
+    _parse_quest_context = staticmethod(completion.parse_quest_context)
 
     def _prepare_auto_memory(self):
         """读取当前有效配置对应的记忆；损坏时仅关闭本次加速。"""
@@ -539,7 +536,9 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                 "equips": self.equip_database,
             })
             self.memory_task_key = build_memory_task_key(self.expected, settings)
-            self.memory_store = BondCompletionMemory(_BOND_MEMORY_PATH)
+            profile = data_root(_PROJECT_DIR)
+            memory = _BOND_MEMORY_PATH if str(profile) == _PROJECT_DIR else str(profile / "config/BondCompletion/auto_memory.json")
+            self.memory_store = BondCompletionMemory(memory)
             self.remembered_signature = self.memory_store.get(self.memory_task_key)
         except Exception as exc:
             self.memory_store = None
@@ -598,7 +597,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                 equips.append(f"equip:{self.added_equips[slot]['id']}")
                 continue
             expected_equip = self.expected[slot].get("equip_id")
-            if expected_equip:
+            if expected_equip or self.expected[slot].get("empty_equip"):
                 if slot in self.empty_protected_equip_slots:
                     equips.append("empty")
                 else:
@@ -726,35 +725,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
         """读取一次构建完成的 schema v1 玩家库存，只返回去重 ID。"""
         with open(path, encoding="utf-8-sig") as file:
             document = json.load(file)
-        if not isinstance(document, dict):
-            raise ValueError("顶层不是对象")
-        if document.get("schema_version") != 1:
-            raise ValueError("schema_version 不是 1")
-        if document.get("kind") != expected_kind:
-            raise ValueError(f"kind 不是 {expected_kind}")
-        if document.get("scan_complete") is not True:
-            raise ValueError("scan_complete 不是 true")
-        items = document.get(item_key)
-        if not isinstance(items, list):
-            raise ValueError(f"缺少 {item_key} 数组")
-        ids = []
-        for index, item in enumerate(items):
-            if not isinstance(item, dict):
-                raise ValueError(f"{item_key}[{index}] 不是对象")
-            item_id = str(item.get("id") or "").strip()
-            if not item_id:
-                raise ValueError(f"{item_key}[{index}] 缺少 ID")
-            ids.append(item_id)
-        unique_ids = set(ids)
-        if len(unique_ids) != len(ids):
-            raise ValueError(f"{item_key} 包含重复 ID")
-        try:
-            declared_count = int(document.get("count"))
-        except (TypeError, ValueError) as exc:
-            raise ValueError("count 不是整数") from exc
-        if declared_count != len(unique_ids):
-            raise ValueError(f"count={declared_count} 与实际 {len(unique_ids)} 不一致")
-        return unique_ids, document
+        return scan_ids(document, expected_kind, item_key), document
 
     def _warn_incomplete_local_inventory(self, document, name):
         if document.get("catalog_complete") is False:
@@ -765,10 +736,13 @@ class CompleteBondFormation(AutoFormationFromChaldea):
 
     def _configure_local_inventories(self):
         """分别启用本地从者/礼装白名单；无效类别独立回退实时扫描。"""
+        profile = data_root(_PROJECT_DIR)
+        directory = profile / "config/Inventory"
         if self.use_local_servant_inventory:
             try:
                 raw_ids, document = self._read_player_inventory(
-                    _PLAYER_SERVANTS_PATH, "servants", "servants"
+                    str(directory / "player_servants.json") if str(profile) != _PROJECT_DIR else _PLAYER_SERVANTS_PATH,
+                    "servants", "servants"
                 )
                 self.local_servant_ids = raw_ids & set(self.servant_database)
                 unknown = raw_ids - self.local_servant_ids
@@ -795,7 +769,8 @@ class CompleteBondFormation(AutoFormationFromChaldea):
         if self.use_local_equip_inventory:
             try:
                 raw_ids, document = self._read_player_inventory(
-                    _PLAYER_EQUIPS_PATH, "equips", "equips"
+                    str(directory / "player_equips.json") if str(profile) != _PROJECT_DIR else _PLAYER_EQUIPS_PATH,
+                    "equips", "equips"
                 )
                 self.local_equip_ids = raw_ids & set(self.equip_database)
                 unknown = raw_ids - self.local_equip_ids
@@ -999,37 +974,16 @@ class CompleteBondFormation(AutoFormationFromChaldea):
         return templates
 
     def _servant_candidates(self, rarity):
-        selected = {
-            str(item["svt_id"]) for item in self.expected if item["kind"] == "LOCAL"
-        } | {
-            str(item["id"]) for item in self.unspecified_servants_by_slot.values()
-        } | {str(item["id"]) for item in self.added_servants.values()}
-        result = []
-        for item in self.servant_database.values():
-            item_id = str(item.get("id"))
-            if (
-                int(item.get("rarity", -1)) != rarity
-                or item_id in selected
-                or item_id in self.unavailable_servants
-                or not self._servant_matches_quest_class(item)
-            ):
-                continue
-            if "cost" not in item or not (item.get("bond") or {}).get("tags"):
-                continue
-            if not self._servant_templates(item["id"], for_list=True):
-                continue
-            result.append(item)
-        return result
+        return completion.servant_candidates(
+            self.servant_database, rarity, expected=self.expected,
+            unspecified=self.unspecified_servants_by_slot, added=self.added_servants,
+            unavailable=self.unavailable_servants, matches_class=self._servant_matches_quest_class,
+            templates=self._servant_templates,
+        )
 
     def _servant_matches_quest_class(self, servant):
-        """戴冠战只允许与副本职介组匹配的补齐候选。"""
-        if getattr(self, "quest_type", "") != "grand":
-            return True
-        servant_class = str(servant.get("class") or "").strip()
-        grand_class = getattr(self, "grand_class", "")
-        if grand_class in GRAND_EXTRA_CLASSES:
-            return servant_class in GRAND_EXTRA_CLASSES[grand_class]
-        return servant_class == grand_class
+        return completion.matches_quest_class(servant, getattr(self, "quest_type", ""),
+                                              getattr(self, "grand_class", ""))
 
     # ---------- COST 与编队状态 ----------
 
@@ -1295,6 +1249,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                 state["kind"] in {"EMPTY", "SUPPORT"}
                 or slot in getattr(self, "grand_equip_slots", set())
                 or self.expected[slot].get("equip_id")
+                or self.expected[slot].get("empty_equip")
                 or slot in empty
             ):
                 continue
@@ -1376,6 +1331,13 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                 continue
             if slot in getattr(self, "grand_equip_slots", set()):
                 continue
+            if self.expected[slot].get("empty_equip"):
+                if not self._is_empty_equip_slot(image, slot):
+                    if report_errors:
+                        mfaalog.error(f"[羁绊补齐] 第{slot + 1}位要求空礼装槽，当前无法确认")
+                    return None, [], [], {}
+                empty_protected.add(slot)
+                continue
             protected_id = self.expected[slot].get("equip_id")
             if protected_id:
                 match = self._match_equip_id(image, protected_id, slot)
@@ -1430,6 +1392,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
             if state["kind"] not in {"EMPTY", "SUPPORT"}
             and slot not in getattr(self, "grand_equip_slots", set())
             and not self.expected[slot].get("equip_id")
+            and not self.expected[slot].get("empty_equip")
             and slot not in empty
         ]
         for slot in modifiable:
@@ -1452,7 +1415,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
 
     # ---------- 从者库存扫描与选择 ----------
 
-    def _fast_servant_hits(self, image, candidates):
+    def _fast_servant_hits(self, image, candidates, *, copies_of=None):
         card_features, centers = _visible_servant_list_features(image, self.sx, self.sy)
         if not card_features:
             return {}
@@ -1485,7 +1448,10 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                 best_score >= SERVANT_LIST_FEATURE_THRESHOLD
                 and best_score - second_score >= SERVANT_LIST_FEATURE_MARGIN
             ):
-                hits[servant_id] = (best_score, center, template_name)
+                if servant_id == copies_of:
+                    hits.setdefault(servant_id, []).append((best_score, center, template_name))
+                else:
+                    hits[servant_id] = (best_score, center, template_name)
         return hits
 
     def _enter_servant_select_new(self, slot):
@@ -1617,6 +1583,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
         # 记录目标定位过程中同星级全部稳定命中，供本地库目标缺失时
         # 一次性刷新候选，避免对每个过期 ID 都重新滑到底。
         self.last_servant_search_seen = set()
+        self._pending_bond_copy = None
         if not self._run_pipeline("羁绊补齐-从者列表复位顶部"):
             return "failed"
         for round_index in range(MAX_SCAN_SWIPES + 1):
@@ -1632,12 +1599,31 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                 self.last_servant_search_seen.update(str(item_id) for item_id in hits)
             hit = hits.get(str(servant["id"]))
             if hit is not None:
+                sid = str(servant["id"])
+
+                def rank(image, _templates, _sx, _sy):
+                    return self._fast_servant_hits(image, rarity_candidates, copies_of=sid).get(sid, [])
+
+                rows = rank(_image, None, self.sx, self.sy)
+                if not rows or hit not in rows:
+                    return "failed"
+                point = hit[1]
+                if len(rows) > 1:
+                    try:
+                        point, self._pending_bond_copy = servant_copy.choose(
+                            self, (), None, rank, SERVANT_LIST_FEATURE_THRESHOLD, require_unmaxed=True)
+                    except servant_copy.NoAvailableCopy:
+                        return "full"
+                    hit = next(row for row in rows if row[1] == point)
+                if self.context.tasker.stopping:
+                    return "failed"
                 mfaalog.info(
                     f"[羁绊补齐] 最终选择 {servant['name']}({servant['id']})，"
                     f"feature={hit[0]:.4f}/{SERVANT_LIST_FEATURE_THRESHOLD:.2f}，"
                     f"轮次={round_index + 1}"
                 )
-                self.controller.post_click(*hit[1]).wait()
+                if not self.controller.post_click(*point).wait().succeeded:
+                    return "failed"
                 return (
                     "selected"
                     if self._wait_for(self._in_formation_edit, 6.0)
@@ -1749,10 +1735,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
         target = [int(round(x + width / 2)), int(round(y + height / 2)), 1, 1]
         self.context.override_pipeline({
             "羁绊补齐-打开从者详情": {
-                "action": {
-                    "type": "LongPress",
-                    "param": {"target": target, "duration": 3000},
-                }
+                "action": detail_press(getattr(self, "controller", None), target, 3000)
             }
         })
         self._focus_user(f"正在确认从者羁绊：{servant['name']}")
@@ -1830,8 +1813,14 @@ class CompleteBondFormation(AutoFormationFromChaldea):
         image = self._shot()
         if image is None:
             return None
-        roi = self._scale_roi(SERVANT_BOND_REMAINING_ROI)
         try:
+            if isinstance(image, np.ndarray) and image.shape[:2] == (720, 1280):
+                anchor = _detail_anchor(self.context, image)
+                if anchor is None:
+                    return None
+                roi = bond_remaining_roi(anchor)
+            else:
+                roi = self._scale_roi(SERVANT_BOND_REMAINING_ROI)
             detail = self.context.run_recognition_direct("OCR", JOCR(roi=roi), image)
         except Exception as exc:
             mfaalog.warning(f"[羁绊补齐] 从者羁绊 OCR 单次调用异常: {exc}")
@@ -2103,9 +2092,22 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                         if self.local_servant_inventory_active:
                             self._focus_user(f"正在定位本地库从者：{candidate['name']}")
                         select_result = self._select_scanned_servant(candidate, candidates)
+                        if select_result == "full":
+                            rejected_full_in_slot = True
+                            candidate_id = str(candidate["id"])
+                            self.unavailable_servants.add(candidate_id)
+                            owned_ids.discard(candidate_id)
+                            owned = [s for s in owned if str(s["id"]) != candidate_id]
+                            refresh_plan = prefer_full_equips
+                            should_replan = not prefer_full_equips
+                            break
                         if select_result == "selected":
                             if not self._verify_servant_slot(slot, candidate):
                                 return None
+                            copy_info = getattr(self, "_pending_bond_copy", None)
+                            if copy_info is not None:
+                                self.__dict__.setdefault("_selected_copies", {})[slot] = copy_info
+                                self._verify_selected_copy(slot)
                             tentative_id = None
                             bond_state = self._check_new_servant_bond(slot, candidate)
                             if bond_state == "failed":
@@ -2272,13 +2274,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
             return False
         return self._wait_for(self._in_formation_edit, 5.0)
 
-    @staticmethod
-    def _requires_limit_break(equip):
-        return any(
-            int(effect.get("strength_status", 0) or 0) == 99
-            for effect in (equip.get("bond") or {}).get("atlas_effects") or []
-            if isinstance(effect, dict)
-        )
+    _requires_limit_break = staticmethod(completion.requires_limit_break)
 
     def _filter_equip(self, equip):
         rarity = int(equip.get("rarity", 0))
@@ -2715,9 +2711,9 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                 item["kind"] == "LOCAL"
                 and item["slot"] not in getattr(self, "grand_equip_slots", set())
                 and not item.get("grand_svt")
-                and item.get("equip_id")
+                and (item.get("equip_id") or item.get("empty_equip"))
             ):
-                if item["slot"] in getattr(self, "empty_protected_equip_slots", set()):
+                if item.get("empty_equip") or item["slot"] in getattr(self, "empty_protected_equip_slots", set()):
                     if not self._is_empty_equip_slot(image, item["slot"]):
                         return False
                 else:

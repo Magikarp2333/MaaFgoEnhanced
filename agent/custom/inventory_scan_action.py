@@ -28,7 +28,9 @@ from formation_action import (
     AutoFormationFromChaldea,
     _read_image,
 )
+from battle.perception import equip_fusion
 from inventory_lock import inventory_lock
+from modules.box import inventory as inventory_rules
 import mfaalog
 from platform_waits import platform_timeout
 
@@ -99,9 +101,8 @@ SERVANT_MARGIN = 0.06
 
 # EquipFaces/list 是礼装列表原图。小图标布局中先把 147x56 模板按 0.75 倍
 # Bilinear 缩为 110x42；模板左缘相对卡片金框内缩约 11px。
-# 快速特征只用于从 1000+ 张模板中筛出唯一候选；最终入库前仍会拿完整的
-# 110x42 小图模板在卡面邻域直接执行 TM_CCOEFF_NORMED。这样既保留滚动后
-# 1–4px 位置浮动，又不会把 team 模板或变形后的图片当作最终判断依据。
+# 粗筛只负责提供候选。融合路径逐格复核完整图和遮挡区域，再按 ID 去重。
+# 关闭融合后保留原有下半部特征和单候选复核。两条路径都只使用 list 模板。
 EQUIP_FACE_X = tuple(value + 11 for value in INVENTORY_CARD_X)
 EQUIP_TEMPLATE_SIZE = (110, 42)
 EQUIP_TEMPLATE_TOP_OFFSET = 24
@@ -187,24 +188,45 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
                 return self._result(False, "未进入灵基一览仓库")
             self.opened_overview = True
 
+            from resource_package import resolve_resource_package
+            check_owner = resolve_resource_package(context, caller="个人库存") == "cn"
+            pending = {}
             completed = []
             if self.scan_servants:
                 self._focus("正在构建从者库：加载识图资源")
                 document = self._build_servant_inventory()
                 if document is None:
                     return self._result(False, "从者库扫描未完整到达列表底部，旧文件未改动")
-                self._atomic_write_json(SERVANT_OUTPUT, document)
+                if check_owner:
+                    pending["player_servants.json"] = document
+                else:
+                    self._atomic_write_json(SERVANT_OUTPUT, document)
                 completed.append(f"从者 {document['count']} 名")
-                self._focus(f"从者库已写入：{document['count']} 名", "green")
+                self._focus(f"从者库已扫描：{document['count']} 名", "green")
 
             if self.scan_equips:
                 self._focus("正在构建礼装库：加载识图资源")
                 document = self._build_equip_inventory()
                 if document is None:
                     return self._result(False, "礼装库扫描未完整到达列表底部，旧文件未改动")
-                self._atomic_write_json(EQUIP_OUTPUT, document)
+                if check_owner:
+                    pending["player_equips.json"] = document
+                else:
+                    self._atomic_write_json(EQUIP_OUTPUT, document)
                 completed.append(f"礼装 {document['count']} 张")
-                self._focus(f"礼装库已写入：{document['count']} 张", "green")
+                self._focus(f"礼装库已扫描：{document['count']} 张", "green")
+
+            if pending:
+                from box_scan_action import ScanBox
+                from box_friend import identify
+                self._restore_ui()
+                scanner = ScanBox()
+                scanner.controller, scanner.context = self.controller, context
+                scanner.sx, scanner.sy = self.sx, self.sy
+                profile, _ = identify(scanner, _PROJECT_DIR, home_only=True)
+                for filename, snapshot in pending.items():
+                    scanner._check()
+                    self._atomic_write_json(str(profile / "config/Inventory" / filename), snapshot)
 
             ok = True
             self._focus("个人库存构建完成：" + "，".join(completed), "green")
@@ -216,6 +238,7 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
             return CustomAction.RunResult(success=False)
         finally:
             # 只关闭灵基一览，不会点击任何卡片或改动库存。
+            self.__dict__.pop("equip_full_templates", None)
             self._restore_ui()
             if not ok:
                 mfaalog.warning("[个人库存] 本次未完整成功；已有有效 JSON 不会被覆盖")
@@ -539,27 +562,10 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
 
         # 星级总支持数优先，但相近像素相位只取最强代表，避免把预算
         # 浪费在同一行位置的 1px 抖动上。最终仍由真实头像的唯一命中数决定。
-        ranked = sorted(
-            candidates,
-            key=lambda candidate: (
-                candidate["support"],
-                candidate["score_sum"] / len(candidate["rows"]),
-                len(candidate["rows"]),
-            ),
-            reverse=True,
+        distinct = inventory_rules.distinct_grids(
+            candidates, pitch=INVENTORY_ROW_PITCH, separation=INVENTORY_GRID_PHASE_SEPARATION,
+            limit=INVENTORY_GRID_MAX_CANDIDATES,
         )
-        distinct = []
-        for candidate in ranked:
-            if all(
-                min(
-                    abs(candidate["phase"] - selected["phase"]),
-                    INVENTORY_ROW_PITCH - abs(candidate["phase"] - selected["phase"]),
-                ) >= INVENTORY_GRID_PHASE_SEPARATION
-                for selected in distinct
-            ):
-                distinct.append(candidate)
-            if len(distinct) >= INVENTORY_GRID_MAX_CANDIDATES:
-                break
 
         evaluated = []
         for candidate in distinct:
@@ -657,10 +663,13 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
                     )
                 if template.shape[0] <= EQUIP_TEMPLATE_CUT_TOP:
                     continue
-                vector = _normalized_vector(template[EQUIP_TEMPLATE_CUT_TOP:], EQUIP_FEATURE_SIZE)
-                if vector is None:
+                if not self.equip_fusion_enabled:
+                    vector = _normalized_vector(template[EQUIP_TEMPLATE_CUT_TOP:], EQUIP_FEATURE_SIZE)
+                    if vector is None:
+                        continue
+                    vectors.append(vector)
+                elif cv2.meanStdDev(template)[1].max() < 1.0:
                     continue
-                vectors.append(vector)
                 variants.append((str(item["id"]), name))
                 self.equip_full_templates[name] = template
                 found = True
@@ -668,7 +677,21 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
                 missing.append(str(item.get("id")))
             else:
                 covered += 1
-        return (np.stack(vectors) if vectors else None), variants, covered, missing
+        if self.equip_fusion_enabled and variants:
+            matrix = equip_fusion.features([self.equip_full_templates[name] for _, name in variants])
+        else:
+            matrix = np.stack(vectors) if vectors else None
+        return matrix, variants, covered, missing
+
+    @staticmethod
+    def _equip_positions(row_origins):
+        _, height = EQUIP_TEMPLATE_SIZE
+        for origin in row_origins:
+            y = origin + EQUIP_TEMPLATE_TOP_OFFSET
+            if y + EQUIP_TEMPLATE_CUT_TOP < RARITY_SEARCH_TOP or y + height > RARITY_SEARCH_BOTTOM:
+                continue
+            for x in EQUIP_FACE_X:
+                yield x, y
 
     def _visible_equip_features(self, image, row_origins=None):
         base = self._to_base(image)
@@ -679,36 +702,25 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
         feature_height = template_height - EQUIP_TEMPLATE_CUT_TOP
         if row_origins is None:
             row_origins = self._small_icon_row_origins(base)
-        for base_y in row_origins:
-            for base_x in EQUIP_FACE_X:
-                template_top = base_y + EQUIP_TEMPLATE_TOP_OFFSET
-                feature_y = template_top + EQUIP_TEMPLATE_CUT_TOP
-                if (
-                    feature_y < RARITY_SEARCH_TOP or
-                    feature_y + feature_height > RARITY_SEARCH_BOTTOM
-                ):
-                    continue
-                crop = base[
-                    feature_y:feature_y + feature_height,
-                    base_x:base_x + template_width,
-                ]
-                if crop.shape[:2] != (feature_height, template_width):
-                    continue
-                vector = _normalized_vector(crop, EQUIP_FEATURE_SIZE)
-                if vector is not None:
-                    features.append(vector)
-                    centers.append(self._scaled_center(
-                        base_x, feature_y, template_width, feature_height
-                    ))
+        for x, y in self._equip_positions(row_origins):
+            feature_y = y + EQUIP_TEMPLATE_CUT_TOP
+            crop = base[feature_y:feature_y + feature_height, x:x + template_width]
+            vector = _normalized_vector(crop, EQUIP_FEATURE_SIZE)
+            if vector is not None:
+                features.append(vector)
+                centers.append(self._scaled_center(x, feature_y, template_width, feature_height))
         return features, centers
 
     def _stable_equip_hits(self, catalog, matrix, variants):
         grids = []
+        pending = {}
+        latest = {}
 
         def match_image(frame):
-            hits = self._match_equip_image(frame, matrix, variants)
-            grids.append(getattr(self, "last_rarity_grid", None) or {})
-            return hits
+            nonlocal latest
+            latest = self._match_equip_image(frame, matrix, variants, flash_hints=pending)
+            grids.append(self.last_rarity_grid or {})
+            return latest
 
         hits, image = self._stable_hits(
             catalog, matrix, variants, self._visible_equip_features,
@@ -721,7 +733,44 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
         self.stable_short_bond_equips = self.stable_equip_layout and all(
             grid.get("short_bond_equips", False) for grid in grids
         )
+        if self.stable_equip_layout and pending:
+            pending = {key: center for key, center in pending.items() if key not in hits}
+            if pending:
+                return self._retry_flash_cells(image, matrix, variants, hits, latest, pending)
         return hits, image
+
+    def _retry_flash_cells(self, image, matrix, variants, stable, previous, pending):
+        """仅补回同页、同 ID、同位置连续两次通过正常复核的卡面。"""
+        grid = self.last_rarity_grid
+        signature = self._content_signature(self._to_base(image))
+        mfaalog.diagnostic(f"[个人库存] {len(pending)} 种礼装疑似闪光遮挡，暂停翻页重拍")
+        for _ in range(2):
+            if self.context.tasker.stopping:
+                return {}, None
+            time.sleep(equip_fusion.FLASH_RETRY_SECONDS)
+            if self.context.tasker.stopping:
+                return {}, None
+            frame = self._shot()
+            if frame is None or self.context.tasker.stopping:
+                return {}, None
+            diff = self._content_difference(signature, self._content_signature(self._to_base(frame)))
+            if diff is None or diff > CONTENT_DIFF_THRESHOLD:
+                self.stable_equip_layout = self.stable_short_bond_equips = False
+                return {}, frame
+            current = self._match_equip_image(frame, matrix, variants)
+            current_grid = self.last_rarity_grid or {}
+            if (current_grid.get("card_origins") != grid["card_origins"]
+                    or current_grid.get("short_bond_equips") != grid.get("short_bond_equips")):
+                self.stable_equip_layout = self.stable_short_bond_equips = False
+                return {}, frame
+            confirmed = inventory_rules.recovered_hits(pending, previous, current, MATCH_CENTER_DELTA)
+            stable.update(confirmed)
+            for item_id in confirmed:
+                del pending[item_id]
+            if not pending:
+                break
+            previous = current
+        return stable, frame
 
     def _short_bond_equip_candidate(self, image):
         """用完整四星条确认顶部一至三行羁绊礼装，不向空白外推行。"""
@@ -788,7 +837,7 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
             },
         }
 
-    def _match_equip_image(self, image, matrix, variants):
+    def _match_equip_image(self, image, matrix, variants, *, flash_hints=None):
         self.last_rarity_grid = None
         candidates = self._small_icon_row_candidates(image)
         short_list = self._short_bond_equip_candidate(image)
@@ -798,40 +847,19 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
             mfaalog.warning("[个人库存] 礼装页未形成稳定多行网格或羁绊短列表")
             return {}
 
-        ranked = sorted(
-            candidates,
-            key=lambda candidate: (
-                candidate["diagnostic"].get("short_bond_equips", False),
-                candidate["support"],
-                candidate["score_sum"] / len(candidate["rows"]),
-                len(candidate["rows"]),
-            ),
-            reverse=True,
+        distinct = inventory_rules.distinct_grids(
+            candidates, pitch=INVENTORY_ROW_PITCH, separation=INVENTORY_GRID_PHASE_SEPARATION,
+            limit=INVENTORY_GRID_MAX_CANDIDATES, prefer_short=True,
         )
-        distinct = []
-        for candidate in ranked:
-            if all(
-                min(
-                    abs(candidate["phase"] - selected["phase"]),
-                    INVENTORY_ROW_PITCH - abs(candidate["phase"] - selected["phase"]),
-                ) >= INVENTORY_GRID_PHASE_SEPARATION
-                for selected in distinct
-            ):
-                distinct.append(candidate)
-            if len(distinct) >= INVENTORY_GRID_MAX_CANDIDATES:
-                break
 
+        base = self._to_base(image)
         evaluated = []
         for candidate in distinct:
             origins = candidate["origins"]
-            coarse = self._match_cells(
-                image, matrix, variants,
-                lambda frame, origins=origins: self._visible_equip_features(frame, origins),
-                EQUIP_THRESHOLD, EQUIP_MARGIN,
-            )
-            direct = self._direct_equip_hits(coarse, image)
+            coarse = self._equip_candidates(base, matrix, variants, origins)
+            direct = self._direct_equip_hits(coarse, base)
             evaluated.append((candidate, coarse, direct))
-        selected, _coarse, hits = max(
+        selected, selected_coarse, hits = max(
             evaluated,
             key=lambda entry: (
                 len(entry[2]),
@@ -841,6 +869,11 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
             ),
         )
         self.last_rarity_grid = selected["diagnostic"]
+        if flash_hints is not None and self.equip_fusion_enabled:
+            flash_hints.update(equip_fusion.inventory_flash_cells(
+                base, selected_coarse, self.equip_full_templates, hits,
+                EQUIP_DIRECT_THRESHOLD, self._scaled_center,
+            ))
         mfaalog.info(
             "[个人库存] 礼装网格相位："
             + "，".join(
@@ -853,16 +886,31 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
         )
         return hits
 
-    def _direct_equip_hits(self, hits, image):
-        """用完整 ``EquipFaces/list`` 原图复核快速候选。
+    def _equip_candidates(self, base, matrix, variants, origins):
+        if self.equip_fusion_enabled and matrix is not None:
+            width, height = EQUIP_TEMPLATE_SIZE
+            positions = list(self._equip_positions(origins))
+            patches = [base[y:y + height, x:x + width] for x, y in positions]
+            return equip_fusion.shortlist(matrix, variants, patches, positions)
+        return self._match_cells(
+            base, matrix, variants, lambda frame: self._visible_equip_features(frame, origins),
+            EQUIP_THRESHOLD, EQUIP_MARGIN,
+        )
 
-        列表停止后的纵向落点会有少量像素浮动，所以在快速候选的预期位置
-        周围搜索，而不是把模板缩放到固定截图块。返回分数是原图直接匹配
-        分数；未通过该步骤的候选不会写入玩家礼装库。
+    def _direct_equip_hits(self, hits, image):
+        """用列表原图复核快速候选。
+
+        融合模式按格复核候选和遮挡区域，旧模式只核对初筛胜出的完整模板。
+        两种模式都在预期位置的邻域搜索，只保留通过复核的 ID 及其实际中心。
         """
         base = self._to_base(image)
         if base is None:
             return {}
+        if self.equip_fusion_enabled:
+            return equip_fusion.verify_cells(
+                base, hits, self.equip_full_templates, EQUIP_TEMPLATE_SIZE,
+                EQUIP_DIRECT_THRESHOLD, self._scaled_center, bottom_y=RARITY_SEARCH_BOTTOM,
+            )
         refined = {}
         radius = EQUIP_DIRECT_SEARCH_RADIUS
         for item_id, (_coarse_score, center, template_name) in hits.items():
@@ -925,19 +973,15 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
             )
         first = match_image(first_image)
         second = match_image(second_image)
-        stable = {}
-        for item_id, one in first.items():
-            two = second.get(item_id)
-            if two is None:
-                continue
-            delta = max(abs(one[1][0] - two[1][0]), abs(one[1][1] - two[1][1]))
-            if delta <= MATCH_CENTER_DELTA:
-                stable[item_id] = two
+        stable = inventory_rules.stable_hits(first, second, MATCH_CENTER_DELTA)
         if not stable and (first or second):
             mfaalog.warning(
                 f"[个人库存] 双帧未形成稳定命中："
                 f"前帧={len(first)}，后帧={len(second)}，交集={len(set(first) & set(second))}"
             )
+        observer = getattr(self, "_observe_box", None)
+        if observer and stable:
+            observer(stable, first_image, second_image)
         return stable, second_image
 
     @staticmethod
@@ -946,42 +990,16 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
         if not card_features:
             return {}
         scores = matrix @ np.stack(card_features).T
-        best_by_center = {}
-        for card_index, center in enumerate(centers):
-            best_by_id = {}
-            for variant_index, (item_id, template_name) in enumerate(variants):
-                score = float(scores[variant_index, card_index])
-                previous = best_by_id.get(item_id)
-                if previous is None or score > previous[0]:
-                    best_by_id[item_id] = (score, template_name)
-            ranked = sorted(best_by_id.items(), key=lambda item: item[1][0], reverse=True)
-            if not ranked:
-                continue
-            item_id, (score, template_name) = ranked[0]
-            second_score = ranked[1][1][0] if len(ranked) > 1 else -1.0
-            if score >= threshold and score - second_score >= margin:
-                old = best_by_center.get(center)
-                if old is None or score > old[1][0]:
-                    best_by_center[center] = (
-                        item_id, (score, center, template_name)
-                    )
-        hits = {}
-        for item_id, hit in best_by_center.values():
-            old = hits.get(item_id)
-            if old is None or hit[0] > old[0]:
-                hits[item_id] = hit
-        return hits
+        return inventory_rules.rank_cells(scores.T, centers, variants, threshold, margin)
 
     def _scan_pages(self, label, catalog, matrix, variants, matcher, swipe_node, max_swipes):
-        observed = {}
-        previous_thumb = None
+        scan = inventory_rules.ScanProgress(
+            max_swipes=max_swipes,
+            short_list_scan=label == "礼装" and getattr(self, "bond_equips_only", False),
+            thumb_delta=SCROLL_STABLE_DELTA, diff_threshold=CONTENT_DIFF_THRESHOLD,
+            bottom_rounds=BOTTOM_STABLE_ROUNDS, content_rounds=CONTENT_STABLE_ROUNDS,
+        )
         previous_content = None
-        unchanged = 0
-        content_unchanged = 0
-        unmatched_cells = 0
-        swipes = 0
-        short_list_scan = label == "礼装" and getattr(self, "bond_equips_only", False)
-        zero_hit_pages = 0
         self.current_scan_recoveries = 0
         for page_index in range(max_swipes + 1):
             if self.context.tasker.stopping:
@@ -1011,105 +1029,72 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
                             "缺少可靠的识别或列表完成证据，保留旧库存"
                         )
                         return None, None
-                    zero_hit_pages += 1
                     mfaalog.warning(
                         f"[个人库存] 礼装第{page_index + 1}屏重试后仍零命中，"
                         "继续检查列表底部；未知礼装不会入库"
                     )
-            for item_id, hit in hits.items():
-                old = observed.get(item_id)
-                if old is None or hit[0] > old[0]:
-                    observed[item_id] = hit
-
+            selected_rows = (getattr(self, "last_rarity_grid", None) or {}).get("card_origins")
             if label == "从者":
-                selected_rows = (getattr(self, "last_rarity_grid", None) or {}).get(
-                    "card_origins"
-                )
-                _visible_features, visible_centers = self._visible_servant_features(
-                    image, selected_rows
-                )
+                _visible_features, visible_centers = self._visible_servant_features(image, selected_rows)
                 visible_count = len(set(visible_centers))
             else:
-                selected_rows = (getattr(self, "last_rarity_grid", None) or {}).get(
-                    "card_origins"
-                )
                 visible_count = len(self._visible_equip_features(image, selected_rows)[0])
-            unmatched_cells += max(0, visible_count - len(hits))
+            scan.record(hits, visible_count)
             mfaalog.info(
                 f"[个人库存] {label}第{page_index + 1}屏："
-                f"可见={visible_count}，命中={len(hits)}，累计={len(observed)}"
+                f"可见={visible_count}，命中={len(hits)}，累计={len(scan.observed)}"
             )
-            self._focus(f"正在扫描{label}：已识别 {len(observed)}")
+            self._focus(f"正在扫描{label}：已识别 {len(scan.observed)}")
 
             current_thumb = self._scroll_thumb_center(image)
-            short_list_scan = (
-                short_list_scan and current_thumb is None and
-                getattr(self, "stable_short_bond_equips", False)
-            )
             current_content = self._content_signature(image)
             content_diff = self._content_difference(previous_content, current_content)
-            stable_content = content_diff is not None and content_diff <= CONTENT_DIFF_THRESHOLD
-            content_unchanged = content_unchanged + 1 if stable_content else 0
-            stable_page = (
-                current_thumb is not None and previous_thumb is not None and
-                abs(current_thumb - previous_thumb) <= SCROLL_STABLE_DELTA and
-                self._scroll_at_bottom(image, current_thumb) and stable_content
+            previous_thumb = scan.previous_thumb
+            decision = scan.advance(
+                current_thumb, content_diff,
+                at_bottom=scan.thumb_stable(current_thumb) and self._scroll_at_bottom(image, current_thumb),
+                short_layout=getattr(self, "stable_short_bond_equips", False),
             )
-            unchanged = unchanged + 1 if stable_page else 0
-            scrollbar_bottom = unchanged >= BOTTOM_STABLE_ROUNDS
-            short_list_bottom = short_list_scan and content_unchanged >= CONTENT_STABLE_ROUNDS
-            if scrollbar_bottom or short_list_bottom:
-                if not observed:
-                    mfaalog.error(f"[个人库存] {label}已到底，但全程无可靠身份命中，保留旧库存")
-                    return None, None
-                bottom_detection = "scrollbar" if scrollbar_bottom else "short_bond_list"
-                metrics = {
-                    "pages_scanned": page_index + 1,
-                    "swipes": swipes,
-                    "unmatched_candidate_cells": unmatched_cells,
-                    "zero_hit_pages": zero_hit_pages,
-                    "detail_recoveries": self.current_scan_recoveries,
-                    "bottom_confirmed": True,
-                    "bottom_detection": bottom_detection,
-                    "recognition_valid": True,
-                }
+            if decision == "empty":
+                mfaalog.error(f"[个人库存] {label}已到底，但全程无可靠身份命中，保留旧库存")
+                return None, None
+            if decision == "complete":
+                metrics = scan.metrics(self.current_scan_recoveries)
                 mfaalog.info(
                     f"[个人库存] {label}已确认到达列表底部："
-                    f"判定={bottom_detection}，滚动条={current_thumb}，"
-                    f"滚动条稳定={unchanged}，画面稳定={content_unchanged}，"
+                    f"判定={scan.bottom_detection}，滚动条={current_thumb}，"
+                    f"滚动条稳定={scan.unchanged}，画面稳定={scan.content_unchanged}，"
                     f"画面差异={content_diff}"
                 )
-                if zero_hit_pages:
+                if scan.zero_hit_pages:
                     mfaalog.warning(
-                        f"[个人库存] 礼装已到底，保存 {len(observed)} 种已识别礼装；"
-                        f"{zero_hit_pages} 屏零命中，未识别礼装不代表未持有，请补齐模板后重新构建"
+                        f"[个人库存] 礼装已到底，保存 {len(scan.observed)} 种已识别礼装；"
+                        f"{scan.zero_hit_pages} 屏零命中，未识别礼装不代表未持有，请补齐模板后重新构建"
                     )
                 if not self._leave_current_list():
                     mfaalog.error(f"[个人库存] {label}扫描完成，但仓库页状态异常")
                     return None, None
-                return observed, metrics
-            if content_unchanged >= CONTENT_STABLE_ROUNDS:
+                return scan.observed, metrics
+            if decision == "stalled":
                 mfaalog.error(
                     f"[个人库存] {label}列表连续静止，但没有可靠的底部滚动条证据："
                     f"滚动条={current_thumb}；停止扫描并保留旧库存"
                 )
                 return None, None
-            if page_index >= max_swipes:
+            if decision == "limit":
                 mfaalog.error(
                     f"[个人库存] {label}达到安全上限 {max_swipes} 次下滑，"
                     "仍未确认列表底部："
                     f"滚动条={current_thumb}，上一屏滚动条={previous_thumb}，"
-                    f"滚动条稳定={unchanged}，画面稳定={content_unchanged}，"
+                    f"滚动条稳定={scan.unchanged}，画面稳定={scan.content_unchanged}，"
                     f"画面差异={content_diff}"
                 )
                 self._leave_current_list()
                 return None, None
-            previous_thumb = current_thumb
             previous_content = current_content
             if not self._run_pipeline(swipe_node):
                 self._leave_current_list()
                 return None, None
-            swipes += 1
         return None, None
 
     @staticmethod
@@ -1130,54 +1115,10 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
         return round(float(cv2.absdiff(previous, current).mean()) / 255.0, 6)
 
     def _make_document(self, kind, list_key, catalog, observed, covered, missing, metrics):
-        by_id = {str(item.get("id")): item for item in catalog}
-        entries = []
-        for item_id, hit in observed.items():
-            source = by_id.get(item_id)
-            if source is None:
-                continue
-            if kind == "servants":
-                entry = {
-                    "id": item_id,
-                    "collection_no": source.get("collection_no"),
-                    "name": source.get("name", ""),
-                    "class": source.get("class", ""),
-                    "rarity": source.get("rarity"),
-                    "bond": source.get("bond", {}),
-                    "bond_level": 0,
-                    "bond_limit": None,
-                    "matched_template": hit[2],
-                    "match_score": round(float(hit[0]), 4),
-                }
-            else:
-                entry = {
-                    "id": item_id,
-                    "collection_no": source.get("collection_no"),
-                    "name": source.get("name", ""),
-                    "rarity": source.get("rarity"),
-                    "filter_tag": source.get("filter_tag", ""),
-                    "bond": source.get("bond", {}),
-                    "limit_break": None,
-                    "limit_break_known": False,
-                    "matched_template": hit[2],
-                    "match_score": round(float(hit[0]), 4),
-                }
-            entries.append(entry)
-        entries.sort(key=lambda item: (item.get("collection_no") is None, item.get("collection_no") or 0, item["id"]))
-        return {
-            "schema_version": 1,
-            "kind": kind,
-            "source": "scan",
-            "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "scan_complete": True,
-            "catalog_complete": not missing,
-            "catalog_count": len(catalog),
-            "template_covered_count": covered,
-            "missing_template_ids": missing,
-            "count": len(entries),
-            "scan": metrics,
-            list_key: entries,
-        }
+        return inventory_rules.make_document(
+            kind, list_key, catalog, observed, covered, missing, metrics,
+            generated_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+        )
 
     @staticmethod
     def _atomic_write_json(path, document):

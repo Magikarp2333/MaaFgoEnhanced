@@ -25,6 +25,25 @@ def simulated_time():
 
 
 class AppleRefillTests(unittest.TestCase):
+    def test_active_policy_never_falls_back_to_unbounded_consumption(self):
+        from battle.runtime.run_policy import ACTIVE, RunPolicy, overrides
+        refill = AppleRefill(Mock(), 8)
+        refill.context.get_task_job.return_value.job_id = 421
+        refill.task = Mock()
+        policy = RunPolicy()
+        self.assertEqual(overrides(policy)["全局-战前吃体力"]["next"], ["全局-苹果接续-普通苹果耗尽"])
+        with patch.dict(ACTIVE, {421: policy}):
+            with self.assertRaises(ValueError):
+                refill.consume("gold", [1, 2, 3, 4])
+            policy.apples = {"copper": 1}
+            with self.assertRaises(RefillUnconfirmed):
+                refill.consume("copper", [1, 2, 3, 4], maximize=True, stock=5)
+            refill.task.assert_not_called()
+            refill.consume("copper", [1, 2, 3, 4])
+            with self.assertRaises(ValueError):
+                refill.consume("copper", [1, 2, 3, 4])
+            self.assertEqual(refill.task.call_count, 1)
+
     @staticmethod
     def inventory(top, bottom):
         frames = {"列表归顶": top, "列表翻底": bottom}

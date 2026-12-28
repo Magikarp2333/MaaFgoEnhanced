@@ -80,14 +80,19 @@ class BbcImportSemanticsTest(unittest.TestCase):
         self.assertTrue(any("多套" in warning for warning in warnings))
         self.assertTrue(any("候选优先级" in warning for warning in warnings))
 
-    def test_empty_normal_candidates_and_chain_breakpoints_are_rejected(self):
+    def test_empty_candidates_fail_and_breakpoints_are_preserved(self):
         for empty, breakpoint in [(True, False), (False, True)]:
             with self.subTest(empty=empty):
                 row = self.strategy((1, [] if empty else ["1B"]), (0, [1]), (2, []))[0]
                 row["breakpoint"] = [breakpoint, False]
                 self.config["round1_turn0_strategy"] = [row]
-                with self.assertRaises(BbcImportError):
-                    self.convert()
+                if empty:
+                    with self.assertRaises(BbcImportError):
+                        self.convert()
+                else:
+                    share, _ = self.convert()
+                    self.assertEqual(share["delegate"]["maaTactics"]["turns"][0]["cards"][0]["different"],
+                                     [True, False])
 
     def test_np_type_zero_uses_first_candidate_as_bbc_does(self):
         self.config["round1_turn0_strategy"] = self.strategy((0, [2, 1]), (2, []), (2, []))
@@ -135,11 +140,10 @@ class BbcImportSemanticsTest(unittest.TestCase):
         self.assertEqual(share["_bbcWaveTurns"], [1, 0])
         self.assertEqual(len([a for a in share["actions"] if a["type"] == "attack"]), 1)
 
-    def test_blank_middle_wave_cannot_guess_when_to_resume(self):
+    def test_blank_middle_wave_waits_for_the_next_actual_wave(self):
         self.config.update({"round2_turns": 0, "round3_turns": 1,
                             "round3_turn0_skill": [], "round3_turn0_np": [1]})
-        with self.assertRaisesRegex(BbcImportError, "中间波次"):
-            self.convert()
+        self.assertEqual(self.convert()[0]["delegate"]["maaTactics"]["waves"], [1, 0, 1])
 
     def test_empty_condition_clears_instead_of_being_a_branch(self):
         self.config["round1_turn0_condition"] = []
@@ -187,7 +191,7 @@ class BbcImportSemanticsTest(unittest.TestCase):
         self.config.update({"assistMode": "冠位助战", "assistEquip": ["CE", "CE", "CE"], "fullEquip": 0})
         share, warnings = self.convert()
         member = share["team"]["onFieldSvts"][2]
-        self.assertTrue(any("不会自动交换" in message for message in warnings))
+        self.assertTrue(member["maaSwapCE"])
         for slot in (1, 2, 3):
             self.assertEqual(member[f"equip{slot}"], {"id": 1})
         self.config["fullEquip"] = 1

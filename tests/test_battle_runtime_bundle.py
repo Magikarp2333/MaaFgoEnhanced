@@ -160,6 +160,33 @@ assert canonical_servant_id('1002100') == '1002000'
 assert not any(name.startswith('battle_editor') for name in sys.modules)
 ''')
 
+    def test_android_bond_imports_and_plans_without_desktop_account_modules(self):
+        self.isolated('''
+import json
+import bond_matcher
+import bond_priority
+import bond_rotation_planner as planner
+from modules.bond import matcher, BondRotation
+from battle.runtime.bond_stop_state import bond_stops
+
+assert bond_matcher.optimize_formation is matcher.optimize_formation
+plan = {"team": {"onFieldSvts": [{"svtId": 100100}]},
+        "maaBondRotation": {"enabled": True, "replaceMax": True, "replaceNine": False,
+                            "servantIds": [100600, 103800]}}
+bond_stops.begin(1)
+rotation = bond_stops.start_rotation(1, plan)
+assert isinstance(rotation, BondRotation)
+rotation.previous_ids = {1: 100100}
+assert bond_priority.decide_batch(plan, rotation, {1: (10, True)}).replace == [1]
+inventory = root / "config/Inventory/player_servants.json"
+inventory.parent.mkdir(parents=True, exist_ok=True)
+inventory.write_text(json.dumps({"schema_version": 1, "kind": "servants", "count": 1,
+                                 "scan_complete": True, "servants": [{"id": 103800}]}), "utf8")
+proposal = planner.plan_rotation(plan, {1: (10, True)}, set(), current_cost=(85, 118))
+assert planner.rotation_slots(proposal) == {1: 103800}
+assert not any(name.startswith("battle_editor") for name in sys.modules)
+''')
+
     def test_packaged_alias_and_transformed_portrait_match_without_editor_sidecar(self):
         self.isolated('''
 import numpy as np

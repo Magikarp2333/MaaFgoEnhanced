@@ -4,6 +4,7 @@ BBC 连接管理器 - 管理 BBC TCP 连接、回调监听、进程启动和模�
 """
 import json
 import os
+import sys
 import socket
 import struct
 import subprocess
@@ -12,8 +13,18 @@ import time
 import logging
 import psutil
 from typing import Optional
-import mfaalog
-from bbc_process_utils import is_bbc_process
+if __package__ and __package__.endswith(".custom"):
+    from . import mfaalog
+    from .bbc_process_utils import is_bbc_process
+    from ..modules.bbc import connection
+else:
+    # The legacy desktop entry point may expose only agent/custom.
+    _agent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _agent_dir not in sys.path:
+        sys.path.insert(0, _agent_dir)
+    import mfaalog
+    from bbc_process_utils import is_bbc_process
+    from modules.bbc import connection
 
 logger = logging.getLogger("BbcConnectionManager")
 
@@ -36,13 +47,15 @@ class BbcConnectionManager:
         """初始化 BBC 连接管理器
         
         初始化步骤：
-        1. 清理端口上的旧监听（防止端口占用）
+        1. 核对本机 BBC 运行归属
         2. 初始化 TCP socket、回调服务器、消息队列等
         3. 创建线程锁和事件对象
         4. 自动启动永久回调监听线程
         """
-        # 先尝试关闭端口上的旧监听（如果有）
-        self._cleanup_port()
+        self.project = None
+        if "MAAFGO_PROJECT_DEVICE" in os.environ:
+            from battle_editor.project_bbc import managed_project
+            self.project = managed_project()
         
         self._tcp_sock: Optional[socket.socket] = None  # TCP 命令通道 socket
         self._callback_server: Optional[socket.socket] = None  # 回调监听服务器 socket
@@ -64,47 +77,16 @@ class BbcConnectionManager:
         
         # 自动启动回调监听（后台线程持续监听端口 25002）
         self._start_permanent_listener()
-    
-    def _cleanup_port(self):
-        """清理端口上的旧监听（通过查找并终止占用端口的进程）"""
-        try:
-            # Windows: 查找占用端口的 PID
-            result = subprocess.run(
-                ['netstat', '-ano'],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                encoding='gbk'  # Windows netstat 输出是 GBK 编码
-            )
-            
-            if not result.stdout:
-                mfaalog.debug("[BbcConnectionManager] netstat 返回空")
-                return
-            
-            for line in result.stdout.splitlines():
-                if f':{BBC_CALLBACK_PORT}' in line and 'LISTENING' in line:
-                    parts = line.strip().split()
-                    if len(parts) >= 5:
-                        pid = parts[-1]
-                        mfaalog.warning(f"[BbcConnectionManager] 检测到端口 {BBC_CALLBACK_PORT} 被 PID {pid} 占用，终止进程...")
-                        try:
-                            subprocess.run(['taskkill', '/F', '/PID', pid], 
-                                         capture_output=True, timeout=3)
-                            mfaalog.info(f"[BbcConnectionManager] 已终止 PID {pid}")
-                            time.sleep(0.5)
-                        except Exception as e:
-                            mfaalog.error(f"[BbcConnectionManager] 终止进程失败: {e}")
-                    break
-            else:
-                mfaalog.info(f"[BbcConnectionManager] 端口 {BBC_CALLBACK_PORT} 空闲")
-        except Exception as e:
-            mfaalog.warning(f"[BbcConnectionManager] 端口检查异常: {e}")
+        if not self._state["callback_listening"]:
+            raise RuntimeError("BBC 回调端口已占用，不会终止现有进程")
     
     def _start_permanent_listener(self):
         """启动永久回调监听（后台线程）"""
+        server_sock = None
         try:
             server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             server_sock.bind(('127.0.0.1', BBC_CALLBACK_PORT))
             server_sock.listen(5)
             server_sock.settimeout(2)
@@ -122,6 +104,9 @@ class BbcConnectionManager:
             
             mfaalog.info(f"[BbcConnectionManager] 永久回调监听已启动 on port {BBC_CALLBACK_PORT}")
         except Exception as e:
+            if server_sock:
+                server_sock.close()
+            self._state["callback_listening"] = False
             mfaalog.error(f"[BbcConnectionManager] 启动永久监听失败: {e}")
     
     def _permanent_callback_loop(self, server_sock: socket.socket):
@@ -236,6 +221,8 @@ class BbcConnectionManager:
     
     def connect_tcp(self, timeout: int = 10) -> bool:
         """建立 TCP 连接"""
+        if self.project and self.project.owner() is None:
+            return False
         with self._state_lock:
             if self._state['connected'] and self._tcp_sock:
                 sock = self._tcp_sock
@@ -257,6 +244,12 @@ class BbcConnectionManager:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(timeout)
             sock.connect((BBC_TCP_HOST, BBC_TCP_PORT))
+            if self.project:
+                try:
+                    self.project.check_peer(sock)
+                except Exception:
+                    sock.close()
+                    raise
             
             with self._state_lock:
                 self._tcp_sock = sock
@@ -285,6 +278,13 @@ class BbcConnectionManager:
     
     def send_command(self, cmd: str, args: dict = None, timeout: int = 10) -> dict:
         """发送命令并等待响应"""
+        if self.project:
+            if cmd.startswith("connect_") and (cmd != "connect_adb" or args != {"ip": self.project.device}):
+                return {"success": False, "error": "禁止在本机任务中切换绑定设备"}
+            if cmd in ("load_config", "start_battle", "stop_battle"):
+                current = self.send_command("get_connection", {}, timeout=5)
+                if not self.project.matches(current, idle=cmd != "stop_battle"):
+                    return {"success": False, "error": "BBC 设备或空闲状态未通过核对"}
         with self._state_lock:
             if not self._tcp_sock or not self._state['connected']:
                 return {'success': False, 'error': 'Not connected'}
@@ -391,6 +391,8 @@ class BbcConnectionManager:
     
     def _find_bbc_process(self):
         """查找BBC进程（私有方法）"""
+        if self.project:
+            return self.project.owner()
         try:
             for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
                 try:
@@ -433,6 +435,8 @@ class BbcConnectionManager:
     
     def _launch_bbc(self):
         """启动BBC进程"""
+        if self.project:
+            self.project.check_launch()
         if not os.path.exists(BBC_EXE_PATH):
             mfaalog.error(f"[BbcConnectionManager] BBC可执行文件不存在: {BBC_EXE_PATH}")
             return None
@@ -456,6 +460,12 @@ class BbcConnectionManager:
                 stdout=stdout_file,
                 stderr=stderr_file
             )
+            if self.project:
+                try:
+                    self.project.register(proc)
+                except Exception:
+                    self._kill_bbc_process(proc)
+                    raise
             mfaalog.info(f"[BbcConnectionManager] BBC进程已启动，PID: {proc.pid}")
             
             with self._state_lock:
@@ -495,6 +505,8 @@ class BbcConnectionManager:
     def connect_emulator(self, connect_cmd: str, connect_args: dict, timeout: int = 30) -> bool:
         """连接模拟器（封装 BBC 命令）"""
         try:
+            if self.project:
+                connect_cmd, connect_args = "connect_adb", {"ip": self.project.device}
             # auto模式不发送连接命令，直接等待
             if connect_args.get('mode') == 'auto':
                 mfaalog.info("[BbcConnectionManager] Auto模式，等待BBC UI初始化...")
@@ -546,6 +558,8 @@ class BbcConnectionManager:
             status_result = self.send_command('get_connection', {}, timeout=5)
             device_available = status_result.get('available', False)
             device_connected = status_result.get('connected', False)
+            if self.project:
+                return self.project.matches(status_result)
             
             if device_available or device_connected:
                 mfaalog.info(f"[BbcConnectionManager] 模拟器连接成功 (available={device_available}, connected={device_connected})")
@@ -648,31 +662,7 @@ class BbcConnectionManager:
     def check_emulator_params_match(self, connect_cmd: str, expected_args: dict, actual_params: dict) -> bool:
         """检查模拟器参数是否匹配"""
         try:
-            if connect_cmd == 'connect_mumu':
-                # MuMu: 检查 path, index, pkg, app_index
-                path_match = expected_args.get('path', '') == actual_params.get('mumu_path', '')
-                index_match = expected_args.get('index', 0) == actual_params.get('emulator_index', 0)
-                pkg_match = expected_args.get('pkg', '') == actual_params.get('pkg', '')
-                app_index_match = expected_args.get('app_index', 0) == actual_params.get('app_index', 0)
-                return path_match and index_match and pkg_match and app_index_match
-            
-            elif connect_cmd == 'connect_ld':
-                # LD: 检查 path, index
-                path_match = expected_args.get('path', '') == actual_params.get('ld_path', '')
-                index_match = expected_args.get('index', 0) == actual_params.get('emulator_index', 0)
-                return path_match and index_match
-            
-            elif connect_cmd == 'connect_adb':
-                # ADB: 检查 IP
-                expected_ip = expected_args.get('ip', '')
-                actual_ip = actual_params.get('ip', '')
-                return expected_ip == actual_ip
-            
-            elif connect_cmd == 'auto':
-                # auto 模式，只要有参数就算匹配
-                return bool(actual_params)
-            
-            return False
+            return connection.params_match(connect_cmd, expected_args, actual_params)
         except Exception as e:
             mfaalog.warning(f"[BbcConnectionManager] 参数匹配检查失败: {e}")
             return False

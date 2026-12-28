@@ -1,0 +1,7 @@
+{
+  "数据导入": {
+    "action": {"type": "Custom", "param": {"custom_action": "scan_cn_box"}},
+    "attach": {"stage": "import_main"},
+    "on_error": []
+  }
+}
