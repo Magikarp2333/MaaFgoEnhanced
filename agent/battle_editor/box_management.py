@@ -45,49 +45,6 @@ class BoxManagement:
         self.lock = RLock()
         self.search = None
         self.pending = None
-        self.login = None
-
-    def close_login(self):
-        with self.lock:
-            if self.login:
-                self.login.close()
-                self.login = None
-
-    def _login_request(self, name, body):
-        from .box_login import Login, needs_review
-
-        if name == "login-start":
-            _require(set(body) == {"revision", "auto", "method"} and body["method"] == "external"
-                     and type(body["auto"]) is bool, "请刷新工坊后使用外置抓包工具。")
-            if self.login and not self.login.closed.is_set():
-                raise EditorError("login_busy", "正在等待另一份导出，请先完成或停止接收。", 409)
-            self.login = Login(self.root, _revision, body["revision"], body["auto"])
-            self.pending = None
-            return {"loginId": self.login.key, "savePath": str(self.login.path)}
-        if not self.login or body != {"loginId": self.login.key}:
-            raise EditorError("login_expired", "本次接收已结束，请重新打开抓包工具。", 409)
-        if name == "login-cancel":
-            self.close_login()
-            return {"status": "cancelled"}
-        active = self.login
-        try:
-            if name == "login-open":
-                active.open_client(self.root, _revision)
-                return {"status": "opened"}
-            preview = active.poll(self.root, _revision, self.server.catalog)
-        except Exception:
-            self.close_login()
-            raise
-        if preview is None:
-            return {"status": "waiting"}
-        self.close_login()
-        if active.auto and not needs_review(preview):
-            receipt = preview.commit(self.root, preview.key, _revision)
-            return {"status": "updated", "receipt": receipt}
-        if active.auto:
-            preview.public["notes"].append("清单可能减少或已有字段会缺失，已暂停自动更新。请核对后确认。")
-        self.pending = preview
-        return {"status": "preview", "preview": preview.public}
 
     @property
     def path(self):
@@ -214,9 +171,6 @@ class BoxManagement:
                     return self._display()
                 if method == "GET" and name == "account":
                     return {"account": current(self.root)[1]}
-                if method == "GET" and name == "login-info":
-                    from .box_login import availability
-                    return availability(self.root)
                 if method == "GET" and name == "current":
                     return self.search.status() if self.search else {"status": "idle"}
                 if method == "GET" and name == "snapshot":
@@ -224,21 +178,17 @@ class BoxManagement:
                     profile, account = current(self.root)
                     return {"tag": account and account["tag"], "details": read_details(profile) if account else None}
                 if method == "POST" and name in ("import-preview", "snapshot-preview"):
-                    if self.login and not self.login.closed.is_set():
-                        raise EditorError("login_busy", "请先停止接收，再导入文件。", 409)
                     self.pending = None
-                    _require(isinstance(body, bytes), "请选择完整的登录 JSON。")
+                    _require(isinstance(body, bytes), "请提供完整的登录 JSON。")
                     self.pending = data_import.preview_login(self.root, body, self.server.catalog(), _revision,
                                                              snapshot=name == "snapshot-preview")
                     return self.pending.public
                 _require(method == "POST" and isinstance(body, dict), "Box 请求无效")
-                if name in ("login-start", "login-open", "login-status", "login-cancel"):
-                    return self._login_request(name, body)
                 if name == "import-plan":
                     return data_import.share(self.root, body.get("scope"))
                 if name == "import-confirm":
                     if not self.pending or self.pending.key != body.get("previewId"):
-                        raise EditorError("box_preview_missing", "请重新预览文件后再确认。", 409)
+                        raise EditorError("box_preview_missing", "请重新预览数据后再确认。", 409)
                     preview, self.pending = self.pending, None
                     return preview.commit(self.root, body["previewId"], _revision)
                 if name == "edit":

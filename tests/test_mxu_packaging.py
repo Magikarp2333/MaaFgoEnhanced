@@ -34,7 +34,7 @@ class MxuPackagingTests(unittest.TestCase):
             self.write("agent/" + name, "fixture")
         self.write(mxu.CARD_FEATURES, (ROOT / mxu.CARD_FEATURES).read_bytes())
         for name in ("evaluate_battle_state.py", "install_farm_laplace.py", "import_farm_box.py", "farm.py",
-                     "verify_enhanced_mcp.py", "install_box_login.py", "check_stat_exporter.py"):
+                     "verify_enhanced_mcp.py", "check_stat_exporter.py"):
             self.write("tools/" + name, "fixture")
         for relative in (
             "agent/battle_editor/__init__.py", "agent/battle_editor/main.py",
@@ -135,7 +135,7 @@ class MxuPackagingTests(unittest.TestCase):
         ocr.assert_called_once_with()
         mxu.validate_editor_bundle(self.output, packaged=True)
         for name in ("install_farm_laplace.py", "import_farm_box.py", "farm.py", "verify_enhanced_mcp.py",
-                     "install_box_login.py", "check_stat_exporter.py"):
+                     "check_stat_exporter.py"):
             self.assertTrue((self.output / "tools" / name).is_file())
         interface = json.loads((self.output / "interface.json").read_text("utf-8"))
         self.assertEqual(interface["version"], "v1.2.3-test")

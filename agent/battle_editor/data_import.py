@@ -76,7 +76,7 @@ class Preview:
         def check():
             if (self.key != key or time.monotonic() > self.expires
                     or data_root(root) != self.home or revision(root) != self.revision):
-                raise EditorError("box_preview_changed", "预览已失效或账号、库存有变化。请重新选择文件。", 409)
+                raise EditorError("box_preview_changed", "预览已失效或账号、库存有变化。请重新粘贴或选择文件。", 409)
         check()
         if self.snapshot is not None:
             return self.snapshot.commit(self.home, check)

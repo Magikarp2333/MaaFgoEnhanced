@@ -120,8 +120,6 @@ class EditorHTTPServer(ThreadingHTTPServer):
         return self._card_renderer.render(request)
 
     def server_close(self):
-        if self._box_panel:
-            self._box_panel.close_login()
         if self._box_panel and self._box_panel.search:
             self._box_panel.search.status(cancel=True)
         try:

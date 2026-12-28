@@ -25,31 +25,15 @@
 
 ![个人 Box 的数据导入页，尚未绑定时可以复制扫描配置，文件导入需先核验好友 ID](images/enhanced/box-import.png)
 
-## 外置抓包工具
-
-Windows 工坊可启动作者发布的 FGO Stat Exporter 0.4.20 原版 EXE。原版客户端自行处理登录、验证、取数和另存操作。MaaFgo 不加载它的协议配置，不向它传递密码，也不读取客户端内存或访问内部接口。外置工具为非官方软件，请自行确认游戏账号规则及登录风险。也可以只导入已有的文件。
-
-1. 打开「战斗工坊 → 个人 Box → 数据导入」。核对已绑定的国服账号尾号，点 **复制路径并打开工具**。剪贴板中是本次接收文件的完整路径。请保持数据导入页打开。
-2. 在原版工具取得数据后，点击 **下载原始 JSON**。在「另存为」的文件名框全选并粘贴路径，然后保存。如果剪贴板内容已变化，请回工坊点「重新复制」，也可以手动复制路径。
-3. 工坊等文件写完后自动读取并核验好友 ID，无需再次选择文件。默认备份并更新，取消勾选「接收后自动更新」可改成每次先预览。清单减少、部分已知练度缺失时也会暂停自动更新。错号、过期、库存变化都不会写入。
-
-路径只在本次操作的 10 分钟内有效。停止接收不会关闭外部工具。工坊只读取本次临时目录中的 `Box.json`，不会搜索下载目录。临时原文可能含登录凭据，读取后即删除，取消或超时也会尝试清理。如遇强制退出或磁盘异常，请检查本次路径有无残留。需要保留原始数据时，请在原版工具中另存到其他私人目录，勿转发。
-
-### 安装和升级原版 EXE
-
-用项目自带的 Python 执行下列命令，示例路径替换为你自己的下载位置。安装时只复制摘要匹配的原版 EXE，无需另装 Python 3.13、下载上游源码或配置协议参数。原版工具使用系统 WebView2，启动时可能联网更新公开字典。每套工坊分别使用 `config/BoxExporterData` 作为外部工具的数据目录。
-
-```powershell
-.\python\python.exe -B tools/install_box_login.py --client 'D:\Downloads\FGO抓包软件-0.4.20.exe'
-```
-
-已绑定到同一共享账号目录的安装共用上级目录下的 `BoxExporter/<版本>/FGOStatDesktop.exe`，独立安装使用 `config/BoxExporter/<版本>`。安装和每次启动都会核对[作者发布的 Windows 文件摘要](https://github.com/ayamedog/fgo-stat-exporter/blob/b2c69dca9d84f62e1d9d9bd573dd31c385a0adc4/VALIDATION.md#L5-L13)。升级时先核对新版摘要、命令行和导出格式，再更新 `login_provider.py` 的版本和摘要，运行安装程序及 `tests/test_box_login.py`。各版本分目录存放，保留旧版以便回退。
-
 ## 导入本地 JSON
 
-1. 在 **战斗工坊 → 个人 Box → 数据导入 → 导入本地 JSON** 选择模式。已经绑定好友 ID 的账号可以直接使用，首次绑定只需在 Maa 核验好友 ID，无需先扫描清单。
-2. 选择 [FGO Stat Exporter](https://github.com/ayamedog/fgo-stat-exporter) 保存的国服原始 JSON，或包含一次成功登录数据的国服 toplogin 文件。支持 JSON、TXT、Gzip 和转义 Base64，压缩前后均不得超过 64 MiB。不能导入统计图片、其他区服、仅含变化量或缺少账号归属的文件。
-3. 核对账号尾号、导出时间、清单增减和缺表提示，再点确认。预览五分钟有效，换号或库存变化后需重新选择文件。请避开模拟器扫描期间。
+Box 记录保存在本机。首次建库或从者、礼装、练度有明显变化时，再导入一份新快照即可。工坊不启动抓包软件，不定时抓取，也不监听文件夹。已保存的旧文件可以直接使用，快照时间仍需符合下方要求。
+
+1. 在 **战斗工坊 → 个人 Box → 数据导入 → 导入本地 JSON** 选择模式。首次使用先在 Maa 核验好友 ID，无需先扫描清单。
+2. 复制 [FGO Stat Exporter](https://github.com/ayamedog/fgo-stat-exporter) 导出的国服原始 JSON 文件，或复制完整 JSON 原文，在粘贴框按 **Ctrl+V**。也可将文件拖入卡片或点击 **选择文件**。如果浏览器只给出文件路径，请改用拖入或选择文件。
+3. 核对账号尾号、快照时间、清单增减和缺表提示，确认后才写入。也可以取消预览。预览五分钟有效，切换账号或库存变化后需重新预览。请避开模拟器扫描期间。
+
+文件支持国服原始 JSON 和包含一次成功登录数据的国服 toplogin，兼容 TXT、Gzip 和转义 Base64。压缩前后均不得超过 64 MiB。粘贴文本时请提供完整 JSON 对象。不能导入统计图片、其他区服、仅含变化量或缺少账号归属的文件。
 
 | 模式 | 确认后生效的变化 |
 | --- | --- |
@@ -60,11 +44,11 @@ Windows 工坊可启动作者发布的 FGO Stat Exporter 0.4.20 原版 EXE。原
 
 同名从者按卡片分别关联追加技能，共用图鉴羁绊。保管室和同名从者在「最近导入的 JSON 快照」中查看，不自动选入周回队伍。此处也可查看 QP，按游戏 ID 查询道具、从者硬币和关卡通关次数。例如输入 `4000824` 查看该难度的累计 `clearNum`。快照不会实时更新，不含逐场掉落。已匹配的强化任务以实际通关记录更新，缺少记录不会标为通关。
 
-导入只向本机工坊提交文件，不登录游戏、不向导出工具发送数据。工坊不保存原文、好友 ID 全文、卡片实例 ID 或登录凭据。原件可能含凭据，请勿分享或提交到 Git。完整导入在账号库的 `config/Inventory` 下更新 `player_servants.json`、`player_equips.json`、`box_cn.json` 和 `stat_cn.json`。已有文件先成组备份到 `capture_backups`，写入失败时回滚。恢复时应关闭工坊和扫描任务，使用同一批备份。
+导入只向本机工坊提交数据，不登录游戏、不向导出工具发送数据。工坊不保存原文、好友 ID 全文、卡片实例 ID 或登录凭据。原件可能含凭据，请勿分享或提交到 Git。建议直接拖入文件，以免原文进入系统剪贴板历史。粘贴原文后请自行清理剪贴板历史。完整导入在账号库的 `config/Inventory` 下更新 `player_servants.json`、`player_equips.json`、`box_cn.json` 和 `stat_cn.json`。已有文件先成组备份到 `capture_backups`，写入失败时回滚。恢复时应关闭工坊和扫描任务，使用同一批备份。
 
 ### 跟进导出工具更新
 
-文件导入只依赖本地文件和 MaaFgo 自带的 Python。格式对照集中在 `agent/battle_editor/stat_fields.py` 的 `TABLES`，卡片练度转换与周回共用 `farm/login.py`。已核对上游 [0.4.20 的字段声明](https://github.com/ayamedog/fgo-stat-exporter/blob/b2c69dca9d84f62e1d9d9bd573dd31c385a0adc4/src/fgo_local_exporter/statistics.py#L22-L66)。
+解析只依赖导出数据和 MaaFgo 自带的 Python。格式对照集中在 `agent/battle_editor/stat_fields.py` 的 `TABLES`，卡片练度转换与周回共用 `farm/login.py`。已核对上游 [0.4.20 的字段声明](https://github.com/ayamedog/fgo-stat-exporter/blob/b2c69dca9d84f62e1d9d9bd573dd31c385a0adc4/src/fgo_local_exporter/statistics.py#L22-L66)。
 
 在 Enhanced 源码根目录运行下列命令。第一条只读取上游默认分支的公开字段声明，可加 `--ref 提交或分支`，或用 `--source 本地上游源码目录` 离线检查。检查器不会执行上游代码，也不会读取账号文件。
 

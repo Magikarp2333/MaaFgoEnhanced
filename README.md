@@ -68,7 +68,7 @@ npm --prefix web/battle-editor run build
 国服个人 BOX 使用游戏内的好友 ID 区分账号。切换账号后先重新核验，再更新库存。首次迁移旧库时，只有确认旧清单属于当前账号才选择接续。
 
 - **从游戏读取**　让游戏停在终端首页，在增强版 MXU 的「数据导入 → 国服 Box 数据导入」选择完整导入或单项扫描。默认只扫一轮，中断后可续传。工坊里的「复制 Maa 任务配置」只复制配置，扫描需在 Maa 中启动。
-- **已有文件**　核验好友 ID 后，在工坊导入 FGO Stat Exporter 导出的国服 JSON 或完整登录响应。可以预览清单变化，选择重建快照或仅补缺。Windows 也可[单独安装外置导出器](docs/data-import.md#安装和升级原版-exe)。
+- **已有文件**　核验好友 ID 后，在工坊粘贴或拖入 FGO Stat Exporter 导出的国服 JSON 或完整登录响应。可以预览清单变化，选择重建快照或仅补缺。详见[导入说明](docs/data-import.md)。
 - **核对缺项**　按「仅看缺项」筛选从者和礼装，手动修正读数。按国服开放进度推定的强化只用于计算，不会写成已通关记录。
 
 [查看数据导入界面](docs/images/enhanced/box-import.png) · [扫描、绑定与换号](docs/box-ocr.md) · [文件导入与备份](docs/data-import.md)

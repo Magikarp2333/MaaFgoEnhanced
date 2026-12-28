@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {boxTransfer} from './boxTransfer';
 
 type ApiModule=typeof import('./api');
 const firstProject='a'.repeat(64),secondProject='b'.repeat(64);
@@ -14,6 +15,25 @@ async function withAPI(search:string|undefined,run:(api:ApiModule)=>Promise<void
  try{await run(await import(new URL(`./api.ts?project-binding-test=${++moduleNumber}`,import.meta.url).href));}
  finally{globalThis.fetch=originalFetch;if(originalWindow)Object.defineProperty(globalThis,'window',originalWindow);else Reflect.deleteProperty(globalThis,'window');}
 }
+
+test('Box paste passes original JSON bytes to preview and never opens text paths',async()=>{
+ const text='  { "name":"模拟账号", "n":1, "n":2 }\n';
+ const paste=(value:string)=>boxTransfer({files:[],getData:type=>type==='text/plain'?value:''});
+ const blob=paste(text);
+ assert.equal(blob.type,'application/json');
+ assert.equal(await blob.text(),text); // Duplicate keys must still reach the strict server parser.
+ for(const invalid of ['','password','C:\\Downloads\\Box.json','https://example.org/export.json']){
+  assert.throws(()=>paste(invalid),/完整的 JSON/);
+ }
+});
+
+test('Box paste and drop take one exported file in preference to clipboard text',()=>{
+ const file=new File(['fixture'],'Box.JSON.GZ',{type:'application/gzip'});
+ const read=(...files:File[])=>boxTransfer({files,getData:()=>assert.fail('unexpected read')});
+ assert.equal(read(file),file);
+ assert.throws(()=>read(file,file),/一个文件/);
+ assert.throws(()=>read(new File(['fixture'],'shot.png')),/JSON、TXT/);
+});
 
 test('Box JSON previews keep the file on the bound editor and separate replacement from fill',async()=>{
  await withAPI(`?project=${firstProject}`,async api=>{

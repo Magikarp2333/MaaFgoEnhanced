@@ -101,7 +101,7 @@ export async function apiBondInventory(file:Blob,signal?:AbortSignal):Promise<Bo
 }
 
 export async function previewBoxLogin(file:Blob, mode:'fill'|'snapshot'='fill'){
- if(!file.size||file.size>64*1024*1024)throw new Error('登录文件解压前后均不能超过 64 MiB。请选择完整的登录文件。');
+ if(!file.size||file.size>64*1024*1024)throw new Error('请提供非空的登录数据，解压前后均不能超过 64 MiB。');
  const mime=/^application\/(?:x-)?gzip$/i.test(file.type)?'application/gzip':'application/json';
  const url=mode==='snapshot'?'/api/box/snapshot-preview':'/api/box/import-preview';
  const response=await fetch(url,{method:'POST',body:file,

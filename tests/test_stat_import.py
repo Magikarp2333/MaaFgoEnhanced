@@ -221,6 +221,15 @@ class StatImportTests(unittest.TestCase):
             self.commit(preview)
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.glob("*.json")})
 
+    def test_failed_second_preview_invalidates_the_first_without_writing(self):
+        first = self.panel.dispatch("POST", "snapshot-preview", json.dumps(fixture()).encode())
+        with self.assertRaises(EditorError):
+            self.panel.dispatch("POST", "snapshot-preview", b'{"cache":')
+        with self.assertRaises(EditorError) as invalid:
+            self.commit(first)
+        self.assertEqual(invalid.exception.code, "box_preview_missing")
+        self.assertFalse(list(self.directory.iterdir()))
+
     def test_editor_http_snapshot_and_confirmation(self):
         web = self.root / "assets/web/battle-editor"
         web.mkdir(parents=True)
@@ -251,6 +260,7 @@ class StatImportTests(unittest.TestCase):
         self.assertEqual(status, 200, preview)
         self.assertFalse(list(self.directory.iterdir()))
         self.assertEqual(request("import-confirm", {"previewId": preview["previewId"]})[0], 200)
+        self.assertEqual(request("import-confirm", {"previewId": preview["previewId"]})[0], 409)
         self.assertEqual(request("snapshot")[1]["details"]["items"], {"1000": 4})
         self.assertEqual(request("")[1]["coverage"]["servants"]["lv"], 2)
 

@@ -35,8 +35,7 @@ ENHANCED_MODULES = (
     "custom/story_bond.py",
     "custom/farm_route_action.py", "battle_editor/farm/routes.py", "battle_editor/farm/automation.py",
     "battle_editor/data_import.py", "battle_editor/stat_import.py", "battle_editor/farm/login.py",
-    "battle_editor/stat_fields.py", "battle_editor/login_provider.py",
-    "battle_editor/box_login.py",
+    "battle_editor/stat_fields.py",
     "battle_editor/box_accounts.py", "custom/box_friend.py",
     "custom/box_vision.py", "custom/box_scan_action.py", "custom/box_tour.py", "battle_editor/box_scan.py",
     "battle_editor/box_management.py",
@@ -385,7 +384,7 @@ def install_chores():
         shutil.copy2(working_dir / "docs" / name, install_path / "docs" / name)
     (install_path / "tools").mkdir(parents=True, exist_ok=True)
     for name in ("evaluate_battle_state.py", "install_farm_laplace.py", "import_farm_box.py", "farm.py",
-                 "verify_enhanced_mcp.py", "install_box_login.py", "check_stat_exporter.py"):
+                 "verify_enhanced_mcp.py", "check_stat_exporter.py"):
         shutil.copy2(working_dir / "tools" / name, install_path / "tools")
 
 
