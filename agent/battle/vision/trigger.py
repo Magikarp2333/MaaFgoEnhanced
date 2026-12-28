@@ -6,7 +6,7 @@ from hashlib import sha256
 from time import monotonic
 from typing import Optional, Tuple
 
-from battle.core.enums import Scene
+from ..core.enums import Scene
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,6 @@
 """多模态视觉服务配置。"""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 @dataclass(frozen=True)
@@ -8,11 +8,13 @@ class VisionConfig:
     enabled: bool = False
     provider: str = "openai_compatible"
     endpoint: str = ""
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     model: str = ""
-    timeout_s: float = 30.0
+    timeout_s: float = 6.0
     max_calls_per_turn: int = 2
-    min_confidence: float = 0.8
+    min_confidence: float = 0.95
+    max_calls_per_battle: int = 4
+    allow_remote: bool = False
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any] | None) -> "VisionConfig":
@@ -24,9 +26,11 @@ class VisionConfig:
             endpoint=_string(value.get("endpoint", ""), "endpoint"),
             api_key=_string(value.get("api_key", ""), "api_key"),
             model=_string(value.get("model", ""), "model"),
-            timeout_s=_number(value.get("timeout_s", 30.0), "timeout_s", 0.1),
+            timeout_s=_number(value.get("timeout_s", 6.0), "timeout_s", 0.1, 30.0),
             max_calls_per_turn=_integer(value.get("max_calls_per_turn", 2), "max_calls_per_turn", 0),
-            min_confidence=_number(value.get("min_confidence", 0.8), "min_confidence", 0.0, 1.0),
+            min_confidence=_number(value.get("min_confidence", 0.95), "min_confidence", 0.0, 1.0),
+            max_calls_per_battle=_integer(value.get("max_calls_per_battle", 4), "max_calls_per_battle", 0),
+            allow_remote=_bool(value.get("allow_remote", False), "allow_remote"),
         )
 
 def _bool(value: Any, name: str) -> bool:

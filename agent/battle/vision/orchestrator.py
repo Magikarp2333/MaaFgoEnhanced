@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Optional
 
-from battle.core.models import BattleState, Confidence, EnemyState, ServantState, SkillState
+from ..core.models import BattleState, Confidence, EnemyState, ServantState, SkillState
 
 from .config import VisionConfig
 from .models import VisionRequest, VisionResponse, VisualObservation
@@ -40,6 +40,7 @@ class VisionOrchestrator:
         self.trigger = trigger or VisionTrigger()
         self._turn_index: Optional[int] = None
         self._calls = 0
+        self.total_calls = 0
         self._evidence_keys: set[str] = set()
 
     def analyze_state_if_needed(
@@ -90,7 +91,11 @@ class VisionOrchestrator:
             requested_fields=requested_fields,
             min_confidence=self.config.min_confidence,
         )
-        return VisionAnalysisResult(decision, call, effective_state, conflicts)
+        return VisionAnalysisResult(decision, call, request.state if conflicts else effective_state, conflicts)
+
+    def has_budget(self, turn_index: int) -> bool:
+        return (self.config.enabled and self.total_calls < self.config.max_calls_per_battle
+                and (turn_index != self._turn_index or self._calls < self.config.max_calls_per_turn))
 
     def _call(self, request: VisionRequest) -> VisionCallResult:
         self._reset_turn(request.turn_index)
@@ -102,6 +107,9 @@ class VisionOrchestrator:
         if self._calls >= self.config.max_calls_per_turn:
             return VisionCallResult(None, skipped=True, reason="max_calls_per_turn")
 
+        if self.total_calls >= self.config.max_calls_per_battle:
+            return VisionCallResult(None, skipped=True, reason="max_calls_per_battle")
+        self.total_calls += 1
         self._evidence_keys.add(key)
         self._calls += 1
         try:

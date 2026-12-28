@@ -1,9 +1,9 @@
 """多模态视觉层的纯数据契约。"""
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Tuple
-from battle.core.enums import CardColor, Scene
-from battle.core.models import BattleState
+from ..core.enums import CardColor, Scene
+from ..core.models import BattleState
 
 @dataclass(frozen=True)
 class VisualCard:

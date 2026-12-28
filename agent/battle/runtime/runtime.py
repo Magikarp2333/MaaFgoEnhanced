@@ -453,6 +453,10 @@ class AutoBattleRuntime:
 
     def run(self) -> BattleResult:
         counts = self._wait_counts = Counter()
+        self._vision = None
+        if not self.farm_strict and not is_android():
+            from ..vision.fallback import configured
+            self._vision = configured(mfaalog.info)
         try:
             result = self._run_battle()
             if self.farm_strict and result.ok and (
@@ -543,6 +547,14 @@ class AutoBattleRuntime:
         while turns < self.profile.max_turns:
             self._turn_index = plan_turn
             state = self._observe(settle_main=True)
+            vision = getattr(self, "_vision", None)
+            if vision is not None and state.scene is Scene.COMMAND_SELECTION:
+                def fresh_cards():
+                    current = self._observe(settle_main=True)
+                    return current, self._observation_image
+
+                state = vision.cards(state, self._observation_image, self.roster_servant_ids, turns,
+                                     lambda: self.ctx.tasker.stopping, fresh_cards)
             if self.ctx.tasker.stopping:
                 return BattleResult.fail("stopped", turns)
             from .progress import observe
@@ -1690,6 +1702,8 @@ class AutoBattleRuntime:
 
     def _mark_action(self, action: str) -> None:
         self._scene_confirmation = None
+        if getattr(self, "_vision", None) is not None:
+            self._vision.tracker.mark_action(action)
         mfaalog.info(f"[AutoBattle] action: {action}")
 
     def _execute_selection(self, action) -> bool:
@@ -2711,6 +2725,9 @@ class AutoBattleRuntime:
             scenes is _KNOWN_SCENES or waiting_for_cards)
         reopen_cards = False
         local_misses = 0
+        vision = getattr(self, "_vision", None) if scenes is _KNOWN_SCENES and not tap_close else None
+        if vision is not None:
+            vision.tracker.reset()
         while (now := time.monotonic()) < deadline:
             if self.ctx.tasker.stopping:
                 mfaalog.info("[AutoBattle] _wait_until() detected stop signal, aborting wait")
@@ -2748,6 +2765,19 @@ class AutoBattleRuntime:
                 scene = (perception.detect_scene(self.ctx, img) if Scene.ORDER_CHANGE in scenes
                          else perception.detect_scene(self.ctx, img, check_order_change=False))
             local_misses = local_misses + 1 if local_only and scene is Scene.UNKNOWN else 0
+            if vision is not None and scene is Scene.UNKNOWN:
+                hint = vision.unknown_scene(img, getattr(self, "_settled_count", 0),
+                                            lambda: self.ctx.tasker.stopping, deadline)
+                if self.ctx.tasker.stopping or time.monotonic() >= deadline:
+                    return False
+                if hint is Scene.DIALOG:
+                    return False
+                if hint in (Scene.MAIN_BATTLE, Scene.COMMAND_SELECTION):
+                    # A model may suggest which marker to check, never authorize a click or victory.
+                    img = self.controller.post_screencap().wait().get()
+                    if img is None or self.ctx.tasker.stopping:
+                        return False
+                    scene = perception.detect_scene(self.ctx, img, only=(hint,))
             if (handle_story and tap_close and scene in (Scene.UNKNOWN, Scene.VICTORY)
                     and self.bond_result_observer is not None):
                 self.bond_result_observer(self.ctx, img)

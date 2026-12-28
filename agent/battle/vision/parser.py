@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Optional
-from battle.core.enums import CardColor, Scene
-from battle.core.models import ENEMY_SLOTS, is_enemy_slot
+from ..core.enums import CardColor, Scene
+from ..core.models import ENEMY_SLOTS, is_enemy_slot
 from .models import VisualCard, VisualDialog, VisualEnemy, VisualObservation, VisualServant
 
 class VisionParseError(ValueError):
@@ -12,9 +12,9 @@ class VisionParseError(ValueError):
 
 def parse_observation(raw_text: str, *, evidence_id: str = "") -> VisualObservation:
     data = _load(raw_text)
-    if data.get("schema_version", 1) != 1:
+    if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
         raise VisionParseError("unsupported schema_version")
-    return VisualObservation(
+    result = VisualObservation(
         scene=_scene(data.get("scene")),
         cards=tuple(_card(v) for v in _list(data, "cards")),
         servants=tuple(_servant(v) for v in _list(data, "servants")),
@@ -24,6 +24,11 @@ def parse_observation(raw_text: str, *, evidence_id: str = "") -> VisualObservat
         unknown_fields=_unknown(data.get("unknown_fields", [])),
         evidence_id=evidence_id or str(data.get("evidence_id", "")),
     )
+
+    for rows, key in ((result.cards, "ui_slot"), (result.servants, "slot"), (result.enemies, "slot")):
+        if len(rows) != len({getattr(row, key) for row in rows}):
+            raise VisionParseError("duplicate vision slot")
+    return result
 
 def _load(raw: str) -> dict[str, Any]:
     text = (raw or "").strip()
@@ -79,7 +84,7 @@ def _servant(value: Any) -> VisualServant:
     if not isinstance(skills, list) or len(skills) != 3:
         raise VisionParseError("servant.skill_available must contain 3 values")
     np_percent = value.get("np_percent")
-    if np_percent is not None and (not isinstance(np_percent, int) or not 0 <= np_percent <= 300):
+    if np_percent is not None and (type(np_percent) is not int or not 0 <= np_percent <= 300):
         raise VisionParseError("servant.np_percent must be in [0, 300]")
     return VisualServant(slot, _optional_bool(value.get("present"), "servant.present"), tuple(_optional_bool(v, "servant.skill_available") for v in skills), np_percent, _confidence(value.get("confidence", 0.0), "servant.confidence"))
 
@@ -90,7 +95,7 @@ def _enemy(value: Any) -> VisualEnemy:
     if not is_enemy_slot(slot):
         raise VisionParseError(f"enemy.slot must be an integer in [{ENEMY_SLOTS[0]}, {ENEMY_SLOTS[-1]}]")
     hp = value.get("hp_ratio")
-    if hp is not None and (not isinstance(hp, (int, float)) or not 0 <= hp <= 1):
+    if hp is not None and (type(hp) not in (int, float) or not 0 <= hp <= 1):
         raise VisionParseError("enemy.hp_ratio must be in [0, 1]")
     return VisualEnemy(slot, _optional_bool(value.get("alive"), "enemy.alive"), _optional_bool(value.get("targeted"), "enemy.targeted"), hp, _optional_string(value.get("break_state"), "enemy.break_state"), _confidence(value.get("confidence", 0.0), "enemy.confidence"))
 
@@ -100,12 +105,12 @@ def _dialog(value: Any) -> VisualDialog:
     return VisualDialog(value["kind"], _optional_string(value.get("text"), "dialog.text"), _bool(value.get("blocking", False), "dialog.blocking"), _confidence(value.get("confidence", 0.0), "dialog.confidence"))
 
 def _slot(value: Any, low: int, high: int, name: str) -> int:
-    if not isinstance(value, int) or not low <= value <= high:
+    if type(value) is not int or not low <= value <= high:
         raise VisionParseError(f"{name} must be an integer in [{low}, {high}]")
     return value
 
 def _confidence(value: Any, name: str) -> float:
-    if not isinstance(value, (int, float)) or not 0 <= value <= 1:
+    if type(value) not in (int, float) or not 0 <= value <= 1:
         raise VisionParseError(f"{name} must be in [0, 1]")
     return float(value)
 

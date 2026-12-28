@@ -7,6 +7,7 @@ import os
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
@@ -54,13 +55,20 @@ class ReplayVisionProvider:
 Urlopen = Callable[..., Any]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 class OpenAICompatibleVisionProvider:
     def __init__(self, endpoint: str, api_key: str, model: str, *, timeout_s: float = 30.0, urlopen: Optional[Urlopen] = None) -> None:
         self.endpoint = endpoint.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.timeout_s = timeout_s
-        self._urlopen = urlopen or urllib.request.urlopen
+        local = urlsplit(endpoint).hostname in ("localhost", "127.0.0.1", "::1")
+        proxy = urllib.request.ProxyHandler({}) if local else urllib.request.ProxyHandler()
+        self._urlopen = urlopen or urllib.request.build_opener(proxy, _NoRedirect()).open
 
     def analyze(self, request: VisionRequest) -> VisionResponse:
         started = time.monotonic()
@@ -69,7 +77,10 @@ class OpenAICompatibleVisionProvider:
             body = json.dumps(self._payload(request), ensure_ascii=False).encode("utf-8")
             http_request = urllib.request.Request(self.endpoint, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"}, method="POST")
             with self._urlopen(http_request, timeout=self.timeout_s) as response:
-                response_data = json.loads(response.read().decode("utf-8"))
+                raw = response.read(256 * 1024 + 1)
+                if len(raw) > 256 * 1024:
+                    raise ValueError("vision response too large")
+                response_data = json.loads(raw.decode("utf-8"))
             raw_text = _extract_content(response_data)
             observation = parse_observation(raw_text, evidence_id=request.evidence_id)
             return VisionResponse(raw_text, observation, model=self.model, latency_ms=_elapsed_ms(started), usage=_usage(response_data))
@@ -88,6 +99,13 @@ def create_provider(config: VisionConfig) -> VisionProvider:
         raise ValueError("vision endpoint is required when enabled")
     if not config.model:
         raise ValueError("vision model is required when enabled")
+    target = urlsplit(config.endpoint)
+    local = target.hostname in ("localhost", "127.0.0.1", "::1")
+    if (not target.hostname or target.username is not None or target.password is not None
+            or target.query or target.fragment or target.scheme not in ("http", "https")
+            or any(ch.isspace() or ch == chr(92) for ch in config.endpoint)
+            or (not local and (not config.allow_remote or target.scheme != "https"))):
+        raise ValueError("vision requires a local endpoint or explicit remote HTTPS opt-in")
     api_key = config.api_key or os.environ.get("MAAFGO_VISION_API_KEY", "local")
     return OpenAICompatibleVisionProvider(config.endpoint, api_key, config.model, timeout_s=config.timeout_s)
 
