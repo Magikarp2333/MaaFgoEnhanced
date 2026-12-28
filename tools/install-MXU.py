@@ -22,9 +22,16 @@ install_path = working_dir / Path("install-mxu")
 version = len(sys.argv) > 1 and sys.argv[1] or "v0.0.1"
 ENHANCED_DOCS = ("agent-mcp.md", "battle-state.md", "native-tactics.md", "card-fusion.md",
                  "np-fusion.md", "equip-fusion.md", "bond-forecast.md", "guarded-story.md", "enhancement-status.md",
-                 "farm.md", "farm-box.md", "farm-search.md", "box-ocr.md", "data-import.md",
+                 "weekly-vision.md", "farm.md", "farm-box.md", "farm-search.md", "box-ocr.md", "data-import.md",
                  "BBC配置转Chaldea本地队伍.md")
 ENHANCED_MODULES = (
+    *(f"mission_solver/{name}" for name in (
+        "__init__.py", "__main__.py", "data_loader.py", "matcher.py", "models.py", "solver.py",
+        "weekly.py", "master_missions_CN.json", "quest_enemies_CN.json", "free_index_CN.json",
+    )),
+    *(f"battle/vision/{name}.py" for name in (
+        "__init__", "config", "fallback", "models", "orchestrator", "parser", "prompts", "provider", "trigger",
+    )),
     "custom/story_bond.py",
     "battle_editor/data_import.py", "battle_editor/stat_import.py", "battle_editor/farm/login.py",
     "battle_editor/stat_fields.py", "battle_editor/login_provider.py",
