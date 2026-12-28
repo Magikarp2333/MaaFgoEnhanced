@@ -43,7 +43,7 @@ class ShotFramesTests(unittest.TestCase):
                          [(latest, MOVED_BOXES), (first, BOXES)])
         self.assertEqual(detector.detect.call_args_list, [call(first), call(latest)])
 
-    def test_friend_swipe_includes_capture_in_interval_but_keeps_minimum_gap(self):
+    def test_swipe_includes_capture_in_interval_but_keeps_minimum_gap(self):
         for duration, delay in ((.28, .22), (.05, .45), (.9, .20)):
             now = [0.0]
 
@@ -59,7 +59,7 @@ class ShotFramesTests(unittest.TestCase):
             with patch.object(support.time, "perf_counter", side_effect=lambda: now[0]), \
                  patch.object(support.time, "sleep", side_effect=sleep):
                 stats = support._SearchRound()
-                frames = self.action._shot_frames(None, detector, stats=stats, after_friend_swipe=True)
+                frames = self.action._shot_frames(None, detector, stats=stats, after_swipe=True)
             self.assertEqual(len(frames), 2)
             self.assertEqual(detector.detect.call_count, 2)
             self.assertAlmostEqual(stats.seconds["截图"], duration * 2)

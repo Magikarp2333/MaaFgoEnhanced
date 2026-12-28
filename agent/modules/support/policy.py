@@ -87,14 +87,15 @@ class CandidateChecks:
     def rejection(self, criteria: SupportCriteria, x: int, y: int) -> str | None:
         if not criteria.skip_servant and not self.servant(x, y):
             return "头像不符"
-        if not criteria.skip_servant and criteria.level > 0 and not self.level(x, y):
-            return "等级未通过"
+        # 先按当前行的图标和礼装筛选，淘汰的候选无需加载或执行等级 OCR。
         if not self.friend_and_tags(x, y):
             return "好友或标签未通过"
         if not self.equips(x, y):
             return "礼装未通过"
         if criteria.support_type == "grand" and not self.bond(x, y):
             return "羁绊未通过"
+        if not criteria.skip_servant and criteria.level > 0 and not self.level(x, y):
+            return "等级未通过"
         if criteria.fen_expect is not None and not self.star_map(x, y):
             return "分值未通过"
         if not criteria.skip_servant and criteria.np_level > 0 and not self.np(x, y):

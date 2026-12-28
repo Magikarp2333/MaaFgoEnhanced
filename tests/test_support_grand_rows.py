@@ -104,7 +104,7 @@ class GrandSupportRowsTests(unittest.TestCase):
             action, ctx = self.search([missed, missed], [normal, normal], [selected, selected],
                                       cn_grand_friend_only=True)
         self.assertEqual(ctx.entries, ["助战刷新"])
-        self.assertEqual([c.kwargs["after_friend_swipe"] for c in action._shot_frames.call_args_list],
+        self.assertEqual([c.kwargs["after_swipe"] for c in action._shot_frames.call_args_list],
                          [False, True, False])
         reports = [c.args[0] for c in support.mfaalog.diagnostic.call_args_list if "查找统计" in c.args[0]]
         self.assertEqual(len(reports), 2)

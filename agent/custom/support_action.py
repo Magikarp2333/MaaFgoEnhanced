@@ -87,7 +87,7 @@ LOW_CONF = 0.25
 BASE_W, BASE_H = 1280, 720
 # 识别完成后等待再截一帧复核: 动画/滚动未结束时同一段列表会给出漂移的框, 复核帧更稳定
 DETECT_RECHECK_DELAY = 0.5
-# 国服冠位好友滑动后已等列表稳定。两次请求至少间隔 0.5 秒，首帧返回后仍留出动效间隔。
+# 成功滑动后已等列表稳定。两次请求至少间隔 0.5 秒，首帧检测后仍留出动效间隔。
 MIN_RECHECK_GAP = 0.2
 
 # ---------------- 框内锚点(坐标系.txt, YOLO 框左上角=0,0) ----------------
@@ -541,7 +541,7 @@ class SupportAction(CustomAction):
             *self._point_to_screen(x2, y2), duration,
         ).wait().succeeded
 
-    def _shot_frames(self, controller, detector, *, stats=None, after_friend_swipe=False):
+    def _shot_frames(self, controller, detector, *, stats=None, after_swipe=False):
         """截图并检测助战条目，保留两次独立的取帧和检测。
 
         这一阶段除了两次截图没有别的动作, 两帧是同一屏, 所以两帧的坐标都可以直接
@@ -567,7 +567,7 @@ class SupportAction(CustomAction):
         if img is None:
             return []
         delay = DETECT_RECHECK_DELAY
-        if after_friend_swipe:
+        if after_swipe:
             delay = max(MIN_RECHECK_GAP, delay - (time.perf_counter() - start))
         waiting = time.perf_counter()
         time.sleep(delay)
@@ -1691,15 +1691,15 @@ class SupportAction(CustomAction):
                         if candidate_img is not img and self._match_view(candidate_img, bx, by, skill_dir) != "active":
                             stats.counts["技能视图未确认"] += 1
                             continue
-                        if not self._check_active_skills(candidate_img, bx, by, active):
-                            stats.counts["主动技能未通过"] += 1
-                            continue
                         if attach.get("require_merlin_plus") is True and str(servant_id) == "500800":
                             from merlin_skill_guard import upgraded_marker
                             if not upgraded_marker(candidate_img, bx, by):
                                 stats.counts["梅林强化未确认"] += 1
                                 mfaalog.info("[SupportAction] 未确认梅林二技能强化标志，跳过当前条目")
                                 continue
+                        if not self._check_active_skills(candidate_img, bx, by, active):
+                            stats.counts["主动技能未通过"] += 1
+                            continue
                     if passive_boxes:
                         passive_candidates.append((row, face_evidence))
                     else:
@@ -1757,7 +1757,7 @@ class SupportAction(CustomAction):
                     return CustomAction.RunResult(success=False)
                 stats.counts["页面"] += 1
                 frames = self._shot_frames(controller, detector, stats=stats,
-                                           after_friend_swipe=cn_friend and swipe_count > 0 and swipe_ok is True)
+                                           after_swipe=swipe_count > 0 and swipe_ok is True)
                 started = time.perf_counter()
                 page = try_match(frames)
                 stats.seconds["筛选与操作"] += time.perf_counter() - started

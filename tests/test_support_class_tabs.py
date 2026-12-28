@@ -95,6 +95,29 @@ class SupportClassTabActionTests(unittest.TestCase):
         self.action._ensure_skill_view.assert_not_called()
         self.action._check_active_skills.assert_not_called()
 
+    def test_normal_search_uses_shorter_recheck_only_after_successful_swipe(self):
+        self.context.attach["max_swipes_before_refresh"] = 2
+        self.action._swipe.side_effect = [False, True]
+        self.action._match_servant.side_effect = [False] * 6 + [True, True]
+        with patch.object(self.action, "_shot_frames", wraps=self.action._shot_frames) as shots:
+            self.assertTrue(self.run_search().success)
+        self.assertEqual([c.kwargs["after_swipe"] for c in shots.call_args_list], [False, False, True, False])
+        self.assertEqual(self.action._shot_base.call_count, 8)
+        self.assertEqual(self.context.entries, ["助战刷新"])
+
+    def test_merlin_upgrade_marker_precedes_skill_ocr_on_each_active_frame(self):
+        self.servant_map["500800"] = {"images": ["merlin.png"]}
+        self.context.attach.update(servant="500800", require_merlin_plus=True,
+                                   skill_active_1=10, skill_active_2=10, skill_active_3=10)
+        first, latest = object(), object()
+        self.action._shot_base.side_effect = [first, latest]
+        self.action._match_view = Mock(return_value="active")
+        guard = NS(upgraded_marker=Mock(side_effect=[False, True]))
+        with patch.dict(sys.modules, {"merlin_skill_guard": guard}):
+            self.assertTrue(self.run_search().success)
+        self.assertEqual(guard.upgraded_marker.call_args_list, [call(latest, 0, 180), call(first, 0, 180)])
+        self.action._check_active_skills.assert_called_once_with(first, 0, 180, [10, 10, 10])
+
     def test_chaldea_attach_selects_mix_and_preserves_all_friend_requirements(self):
         self.context.attach.update({FLAG: True, "chaldea_enabled": True, "chaldea_import_source": "fixture"})
         with patch.object(support, "fetch_share_data", return_value=(self.share(), None, None)), \

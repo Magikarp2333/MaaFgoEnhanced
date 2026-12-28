@@ -87,7 +87,18 @@ for name in sys.modules:
         calls.clear()
         specific = replace(request, class_name="剑士", level=90, np_level=1, support_type="grand")
         self.assertIsNone(replace(checks, equips=lambda x, y: True).rejection(specific, 3, 12))
-        self.assertEqual([name for name, _, _ in calls], ["servant", "level", "friend_and_tags", "bond", "star_map", "np"])
+        self.assertEqual([name for name, _, _ in calls], ["servant", "friend_and_tags", "bond", "level", "star_map", "np"])
+
+    def test_rejected_template_checks_skip_level_and_star_ocr(self):
+        request = replace(SupportCriteria.custom(any_servant()), class_name="剑士", level=100, support_type="grand")
+        checks = {field.name: lambda x, y: True for field in fields(CandidateChecks)}
+        checks["level"] = checks["star_map"] = lambda x, y: self.fail("不应读取淘汰行的数值")
+        for rejection in ("friend_and_tags", "equips", "bond"):
+            with self.subTest(rejection=rejection):
+                probes = CandidateChecks(**{**checks, rejection: lambda x, y: False})
+                self.assertIsNotNone(probes.rejection(request, 9, 20))
+        checks["level"] = lambda x, y: False
+        self.assertEqual(CandidateChecks(**checks).rejection(request, 9, 20), "等级未通过")
 
     def test_refresh_budget_only_applies_at_end_of_round_or_confirmed_normal_page(self):
         defaults = SearchPolicy.from_options({})
