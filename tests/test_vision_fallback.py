@@ -13,8 +13,8 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "agent/custom")]
-from battle.core.enums import CardColor, Scene
-from battle.core.models import BattleState, CommandCard, Confidence, NpCard
+from battle.core.enums import CardColor, PrimitiveKind, Scene
+from battle.core.models import BattlePlan, BattleState, CommandCard, Confidence, NpCard, PlannedCard, TurnPlan
 from battle.core.decider import RuleDecider
 from battle.core.policy import StrategyProfile
 from battle.runtime import runtime
@@ -69,17 +69,52 @@ class VisionFallbackTests(unittest.TestCase):
         self.assertEqual(output.cards[0].confidence.source, "vision")
         self.assertEqual(output.unknown_fields, ())
         self.assertEqual(output.np_cards, hand().np_cards)
-        self.read.assert_called_once()
+        self.assertEqual(self.read.call_count, 2)
         self.assertEqual(self.provider.calls,1)
         self.assist(output)
         self.assertEqual(self.provider.calls,1)
+
+    def test_runtime_skips_unnecessary_card_lookup(self):
+        ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False), run_recognition=Mock(return_value=None))
+        runner = runtime.AutoBattleRuntime(ctx, Mock(), RuleDecider(), StrategyProfile())
+        runner._observation_image = self.pixels
+        runner._observe = Mock(side_effect=[hand(), BattleState(Scene.VICTORY, Confidence(1), (), (), ())])
+        runner._wait_turn_settled = Mock(return_value=True)
+        runner._post_attack_returned_to_map = False
+        runner._execute_selection = Mock(return_value=True)
+        with patch("battle.vision.fallback.configured", return_value=self.bridge):
+            self.assertTrue(runner.run().ok)
+        self.assertEqual(runner._observe.call_count, 2)
+        self.assertEqual(self.provider.calls, 0)
+        runner._turn_index = 0
+        runner.decider.plan = BattlePlan((TurnPlan(np_order=(1, 2, 3)),))
+        unknown = replace(hand(), cards=tuple(replace(c, color=CardColor.UNKNOWN) for c in hand().cards))
+        self.assertFalse(runner._needs_card_fallback(unknown))
+
+    def test_planned_faces_need_help_only_if_the_plan_is_unresolved(self):
+        runner = runtime.AutoBattleRuntime(Mock(), Mock(), RuleDecider(), StrategyProfile())
+        runner._turn_index = 0
+        runner._opening_hand_pending = False
+        runner._tactical = None
+        any_red = PlannedCard(PrimitiveKind.SELECT_CARD, 0, CardColor.BUSTER)
+        second_red = replace(any_red, servant_slot=2)
+        state = hand()
+        state = replace(state, cards=tuple(replace(c, owner_slot=1) if c.ui_slot > 2 else c
+                                           for c in state.cards))
+        runner.decider.plan = BattlePlan((TurnPlan(card_sequence=(any_red, second_red)),))
+        self.assertFalse(runner._needs_card_fallback(state))
+        runner.decider.plan = BattlePlan((TurnPlan(card_sequence=(second_red, second_red)),))
+        self.assertTrue(runner._needs_card_fallback(state))
+        runner.decider.plan = BattlePlan((TurnPlan(np_order=(1,)),))
+        self.assertFalse(runner._needs_card_fallback(replace(state, cards=state.cards[:1])))
 
     def test_runtime_handoff_reobserves_before_decision(self):
         ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False), run_recognition=Mock(return_value=None))
         runner = runtime.AutoBattleRuntime(ctx, Mock(), RuleDecider(), StrategyProfile(),
                                            roster_servant_ids=("504600","704700","3300200",None,None,None))
         runner._observation_image = self.pixels
-        runner._observe = Mock(side_effect=[hand(), hand(), BattleState(Scene.VICTORY, Confidence(1), (), (), ())])
+        partial = replace(hand(), cards=tuple(replace(c, can_attack=c.ui_slot <= 3) for c in hand().cards))
+        runner._observe = Mock(side_effect=[partial, partial, partial, BattleState(Scene.VICTORY, Confidence(1), (), (), ())])
         runner._wait_turn_settled = Mock(return_value=True)
         runner._post_attack_returned_to_map = False
         runner._execute_selection = Mock(return_value=True)
@@ -87,7 +122,9 @@ class VisionFallbackTests(unittest.TestCase):
                 runner, "_decide", wraps=runner._decide) as decide:
             result = runner.run()
         self.assertTrue(result.ok, result.reason)
-        self.assertEqual(runner._observe.call_count,3)
+        self.assertEqual(runner._observe.call_count,4)
+        for read in runner._observe.call_args_list[1:3]:
+            self.assertTrue(read.kwargs["settled_cards"])
         self.assertEqual(decide.call_args.args[0].cards[0].confidence.source,"vision")
         self.assertEqual(self.provider.calls,1)
 
@@ -129,6 +166,21 @@ class VisionFallbackTests(unittest.TestCase):
                 self.bridge = Fallback(VisionOrchestrator(FakeVisionProvider(raw),self.config), self.log)
                 self.assertEqual(self.assist(), hand())
 
+    def test_native_retry_resolves_gap_before_request(self):
+        known = replace(hand().cards[0], color=CardColor.QUICK, confidence=Confidence(1))
+        resolved = replace(hand(), cards=(known, *hand().cards[1:]), unknown_fields=())
+        self.read.return_value = resolved, self.pixels
+        self.assertIs(self.assist(), resolved)
+        self.read.assert_called_once()
+        self.assertEqual(self.provider.calls, 0)
+
+    def test_only_persistent_gaps_are_sent(self):
+        two = replace(hand(), cards=(hand().cards[0], replace(hand().cards[1], color=CardColor.UNKNOWN),
+                                    *hand().cards[2:]))
+        self.provider.analyze = Mock(wraps=self.provider.analyze)
+        self.assist(two)
+        self.assertEqual(self.provider.analyze.call_args.args[0].requested_fields, ("card[1].color",))
+
     def test_never_use_stale_frame_or_restart_on_stop(self):
         self.read.return_value = hand(), np.zeros_like(self.pixels)
         self.assertEqual(self.assist(),hand())
@@ -136,7 +188,21 @@ class VisionFallbackTests(unittest.TestCase):
         self.read.return_value = changed, self.pixels
         self.assertIs(self.assist(turn=1),changed)
         self.assertEqual(self.assist(turn=2,stopped=True),hand())
-        self.assertEqual(self.provider.calls,2)
+        self.assertEqual(self.provider.calls,0)
+
+    def test_recheck_after_request_rejects_changed_frame(self):
+        self.read.side_effect = [(hand(), self.pixels), (hand(), np.zeros_like(self.pixels))]
+        self.assertEqual(self.assist(), hand())
+        self.assertEqual(self.provider.calls, 1)
+
+    def test_same_gap_is_not_retried_on_animation(self):
+        config = replace(self.config, max_calls_per_turn=2)
+        self.bridge = Fallback(VisionOrchestrator(self.provider, config), self.log)
+        self.assist()
+        self.pixels += 1
+        self.assist()
+        self.assertEqual(self.provider.calls, 1)
+        self.assertEqual(self.read.call_count, 2)
 
     def test_limits_and_fusion_conflict(self):
         self.assist(replace(hand(),unknown_fields=("card_fusion:retry",)))
@@ -152,6 +218,27 @@ class VisionFallbackTests(unittest.TestCase):
         self.assertTrue(self.bridge.disabled)
         self.assertEqual(self.assist(turn=1),hand())
         self.provider.analyze.assert_called_once()
+
+    def test_early_transport_failures_disable_remaining_battle(self):
+        from urllib.error import HTTPError, URLError
+        for error in (TimeoutError(), URLError(TimeoutError()), ConnectionError(),
+                      HTTPError("https://example.org", 504, "timeout", {}, None)):
+            with self.subTest(error=type(error)):
+                post = Mock(side_effect=error)
+                provider = OpenAICompatibleVisionProvider("https://example.org", "", "mock", urlopen=post)
+                self.bridge = Fallback(VisionOrchestrator(provider, self.config), self.log)
+                self.assertEqual(self.assist(), hand())
+                self.assertTrue(self.bridge.disabled)
+                self.assertEqual(self.assist(turn=1), hand())
+                post.assert_called_once()
+
+    def test_stable_scene_not_resent_for_tiny_pixel_changes(self):
+        config = replace(self.config, max_calls_per_turn=2)
+        self.bridge = Fallback(VisionOrchestrator(self.provider, config), self.log)
+        for elapsed, delta in ((0, 0), (1, 0), (3, 0), (4, 1)):
+            self.bridge.tracker._clock = lambda: elapsed
+            self.bridge.unknown_scene(self.pixels + delta, 0, lambda: False, time.monotonic() + 10)
+        self.assertEqual(self.provider.calls, 1)
 
     def test_stable_unknown_only_and_blocking_dialog(self):
         self.provider.response_text = response(scene="dialog",cards=[],dialogs=[

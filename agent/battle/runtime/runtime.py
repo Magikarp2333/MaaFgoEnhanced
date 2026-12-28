@@ -316,6 +316,43 @@ class AutoBattleRuntime:
             return self.decider.decide_turn(state, self._turn_index, self._extra.current)
         return self.decider.decide(state, turn_index=self._turn_index)
 
+    def _needs_card_fallback(self, state):
+        """不要为优化已够用的自由选卡请求模型，也不要试跑有状态的战术决策。"""
+        if self._opening_hand_pending:
+            opening = self.battle_policy.card.native_strategy.opening_hand
+            return self._opening_hand_matches(state, opening)[1] == "hand_identity_or_color_unknown"
+        if self._tactical or not isinstance(self.decider, RuleDecider):
+            return True
+        required = self._fixed_np_positions(state)
+        if len(required) == 3:
+            return False
+        if required:
+            _, missing, conflict = np_rules.inspect_required(
+                state, required.values(), self.roster_servant_ids,
+                canonical=canonical_servant_id, observed=self._np_observed)
+            if missing or conflict:  # 宝具核验失败只能由原生流程处理。
+                return False
+        turn = self._active_turn()
+        sequence = turn.card_sequence[:3] if turn else ()
+        np_count = len(required)
+        free_np = sum(p.kind is PrimitiveKind.SELECT_NP and p.any_servant for p in sequence)
+        if free_np or (turn is None and self.decider.card_policy.np_first):
+            available = sum(c.available and self._np_observed(c) for c in state.np_cards)
+            np_count = min(available, np_count + free_np) if turn else available
+        known = [c for c in state.cards if c.can_attack and c.color is not CardColor.UNKNOWN
+                 and c.confidence.passes(self.profile.min_card_confidence)]
+        if len(known) + np_count < 3:
+            return True
+        # 先匹配点名的卡，再满足任意从者的颜色要求，每张卡只能使用一次。
+        targets = [p for p in sequence if p.kind is PrimitiveKind.SELECT_CARD and p.color is not None]
+        for target in sorted(targets, key=lambda p: p.any_servant):
+            match = next((c for c in known if c.color is target.color
+                          and (target.any_servant or c.owner_slot == target.servant_slot)), None)
+            if match is None:
+                return True
+            known.remove(match)
+        return False
+
     def _should_read_skill_cooldowns(self) -> bool:
         """只有实际执行固定计划时跳过 CD；计划外及策略等待仍读取真实状态。"""
         return getattr(self, "_opening_hand_pending", False) or not self._has_active_plan()
@@ -550,11 +587,11 @@ class AutoBattleRuntime:
             vision = getattr(self, "_vision", None)
             if vision is not None and state.scene is Scene.COMMAND_SELECTION:
                 def fresh_cards():
-                    current = self._observe(settle_main=True)
+                    current = self._observe(settle_main=True, settled_cards=True)
                     return current, self._observation_image
 
                 state = vision.cards(state, self._observation_image, self.roster_servant_ids, turns,
-                                     lambda: self.ctx.tasker.stopping, fresh_cards)
+                                     lambda: self.ctx.tasker.stopping, fresh_cards, self._needs_card_fallback)
             if self.ctx.tasker.stopping:
                 return BattleResult.fail("stopped", turns)
             from .progress import observe
@@ -1126,7 +1163,8 @@ class AutoBattleRuntime:
         self._card_reference = card_ready.np_patches(main_image)
         return self.executor.open_command_cards()
 
-    def _observe(self, *, settle_main: bool = False, enemy_slots=None, verify_frontline: bool = False):
+    def _observe(self, *, settle_main: bool = False, enemy_slots=None, verify_frontline: bool = False,
+                 settled_cards: bool = False):
         mfaalog.diagnostic("[AutoBattle] _observe() -> post_screencap")
         reference, self._card_reference = self._card_reference, None
         previous_confirmation = self._scene_confirmation
@@ -1201,7 +1239,7 @@ class AutoBattleRuntime:
                 img = self.controller.post_screencap().wait().get()
                 if check_entry_tutorial and self._advance_entry_tutorial(img):
                     return BattleState(Scene.UNKNOWN, Confidence(0.0), (), (), ())
-        elif scene is Scene.COMMAND_SELECTION:
+        elif scene is Scene.COMMAND_SELECTION and not settled_cards:
             deadline = (confirmed_at if confirmed_at is not None else time.monotonic()) + _COMMAND_CARD_SETTLE_S
             if captured_at < deadline:
                 img, result = self._settle_command_cards(img, deadline, perception_args, frontline,

@@ -54,6 +54,7 @@ class Fallback:
         self.log = log
         self.tracker = VisionRuntimeTracker()
         self.disabled = False
+        self._attempted = set()
 
     def _ask(self, frame, state, context, fields, turn, stopped, deadline=None):
         if self.disabled or stopped() or not self.engine.has_budget(turn):
@@ -92,10 +93,16 @@ class Fallback:
         reply = replies[0]
         if reply.call.skipped:
             return None
-        if reply.conflicts or not reply.call.response or not reply.call.response.observation:
+        response = reply.call.response
+        if (reply.call.reason == "provider_exception"
+                or response and response.error in ("timeout", "connection", "http")):
+            self.disabled = True
+            self.log("[视觉兜底] 服务不可用或响应超时，本场不再请求。")
+            return None
+        if reply.conflicts or not response or not response.observation:
             self.log("[视觉兜底] 结果无效或与本地证据冲突，沿用原生识别。")
             return None
-        return reply.call.response.observation
+        return response.observation
 
     def unknown_scene(self, image, turn, stopped, deadline):
         if self.disabled or not self.engine.has_budget(turn) or stopped():
@@ -104,11 +111,16 @@ class Fallback:
         if frame is None:
             return None
         signature = (_thumbnail(frame) // 32).tobytes()
-        context = self.tracker.observe(Scene.UNKNOWN, signature).context
-        if not self.engine.trigger.evaluate(context).should_call:
+        tracked = self.tracker.observe(Scene.UNKNOWN, signature)
+        context = tracked.context
+        key = (turn, tracked.screenshot_id)
+        if key in self._attempted or not self.engine.trigger.evaluate(context).should_call:
             return None
         state = BattleState(Scene.UNKNOWN, Confidence(0), (), (), ())
+        previous = self.engine.total_calls
         obs = self._ask(frame, state, context, ("scene", "dialogs"), turn, stopped, deadline)
+        if self.engine.total_calls > previous:
+            self._attempted.add(key)
         if not obs or obs.confidence < self.engine.config.min_confidence:
             return None
         if any(d.blocking and d.confidence >= self.engine.config.min_confidence for d in obs.dialogs):
@@ -116,15 +128,12 @@ class Fallback:
             return Scene.DIALOG
         return obs.scene if obs.scene in (Scene.MAIN_BATTLE, Scene.COMMAND_SELECTION) else None
 
-    def cards(self, state, image, roster, turn, stopped, reread):
-        """Re-observe natively after a request. Only fill gaps present in both readings."""
-        if (self.disabled or len(state.cards) != 5 or state.scene is not Scene.COMMAND_SELECTION
-                or not self.engine.has_budget(turn)):
-            return state
-        if any(k.startswith(("identity:", "card_fusion:", "np[")) for k in state.unknown_fields):
-            return state
+    @staticmethod
+    def _missing(state, front):
+        if (len(state.cards) != 5 or state.scene is not Scene.COMMAND_SELECTION
+                or any(k.startswith(("identity:", "card_fusion:", "np[")) for k in state.unknown_fields)):
+            return ()
         fields = []
-        front = tuple(roster[:3])
         owners = len(front) == 3 and all(front) and len(set(front)) == 3
         for c in state.cards:
             if not c.can_attack:
@@ -133,16 +142,32 @@ class Fallback:
                 fields.append(f"card[{c.ui_slot}].color")
             if owners and c.owner_slot is None and c.owner_servant_id in front and not c.owner_is_support:
                 fields.append(f"card[{c.ui_slot}].owner_slot")
-        if not fields or stopped():
+        return tuple(fields)
+
+    def cards(self, state, image, roster, turn, stopped, reread, needs_help=None):
+        """Require a persistent local gap before sending, then verify again before applying."""
+        if self.disabled or stopped() or not self.engine.has_budget(turn):
+            return state
+        front = tuple(roster[:3])
+        pending = {key for key in self._missing(state, front) if (turn, key) not in self._attempted}
+        if not pending or (needs_help and not needs_help(state)):
+            return state
+        before = normalize_frame(image, copy=True)
+        if before is None:
+            return state
+        state, image = reread()
+        fields = tuple(key for key in self._missing(state, front) if key in pending)
+        if stopped() or not fields or (needs_help and not needs_help(state)):
             return state
         frame = normalize_frame(image, copy=True)
-        if frame is None:
+        if not _same_hand(before, frame):
             return state
-        context = SceneTriggerContext(state.scene, unknown_fields=tuple(fields))
+        context = SceneTriggerContext(state.scene, unknown_fields=fields)
         previous = self.engine.total_calls
-        obs = self._ask(frame, state, context, tuple(fields), turn, stopped)
+        obs = self._ask(frame, state, context, fields, turn, stopped)
         if stopped() or (not self.disabled and previous == self.engine.total_calls):
             return state
+        self._attempted.update((turn, key) for key in fields)
         fresh, current = reread()
         if (not obs or stopped() or fresh.scene is not state.scene or len(fresh.cards) != 5
                 or obs.scene not in (None, state.scene) or obs.dialogs
