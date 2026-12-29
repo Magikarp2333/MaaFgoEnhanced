@@ -1,6 +1,11 @@
 @echo off
 setlocal DisableDelayedExpansion
 chcp 65001 >nul
+rem Normal GUI sessions stay in Flutter, including when the local build is absent.
+if "%~1"=="" (
+    call "%~dp0打开增强控制台.cmd" --workshop
+    exit /b
+)
 set "EDITOR_PYTHON="
 set "EDITOR_OLD_PYTHON="
 

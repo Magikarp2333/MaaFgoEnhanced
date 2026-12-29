@@ -1,0 +1,826 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../session.dart';
+import '../widgets.dart';
+import 'fields.dart';
+import 'model.dart';
+import 'choices.dart';
+import 'panels.dart';
+import 'catalog.dart';
+import 'sequence.dart';
+
+const enemies = {
+  -1: '自动选择',
+  5: '第一排左',
+  4: '第一排中',
+  3: '第一排右',
+  2: '第二排左',
+  1: '第二排中',
+  0: '第二排右',
+  8: '奥尔加玛丽本体',
+  6: '奥尔加玛丽角 L',
+  7: '奥尔加玛丽角 R',
+};
+Map<int, Color> get colors => {
+  0: Color(0xff9064bc),
+  1: Color(0xff3073bc),
+  2: Color(0xffc94e4f),
+  3: good,
+  -1: muted,
+};
+
+class TurnBoard extends StatefulWidget {
+  const TurnBoard(this.model, this.apply, {super.key});
+  final WorkshopModel model;
+  final Apply apply;
+  @override
+  State<TurnBoard> createState() => _TurnBoardState();
+}
+
+class _TurnBoardState extends State<TurnBoard> {
+  int current = 0;
+  int extra = -1;
+  Json get root => widget.model.document;
+  int get end => turns(root)[current].end;
+  Json get doc => extra < 0
+      ? root
+      : {
+          ...root['actions'][end]['maaExtraTurns'][extra] as Json,
+          'team': root['team'],
+        };
+  List<Actor?> lineupAt(int index) =>
+      extra < 0 ? actorsAt(root, index) : branchActors(root, end, extra, index);
+  void updateActions(void Function(Json) fn) {
+    if (extra < 0) {
+      widget.apply(fn);
+      return;
+    }
+    widget.apply((d) {
+      final child = d['actions'][end]['maaExtraTurns'][extra] as Json;
+      final scoped = <String, dynamic>{...child, 'team': d['team']};
+      fn(scoped);
+      child['actions'] = scoped['actions'];
+      if (scoped.containsKey('delegate')) {
+        child['delegate'] = scoped['delegate'];
+      }
+    });
+  }
+
+  Catalog get cat => widget.model.catalog!;
+  String who(List<Actor?> actors, int i) =>
+      '${i + 1} · ${cat.member(actors[i]?.member)}';
+  void addTurn() {
+    widget.apply((d) {
+      final list = d['actions'] ??= <dynamic>[];
+      if (list.isNotEmpty && list.last['type'] != 'attack') {
+        list.add(automaticAttack());
+      }
+      resizeTactics(d, turns(d).length);
+      list.add(automaticAttack());
+      extra = -1;
+      current = turns(d).length - 1;
+    });
+  }
+
+  Future<void> skill(Span turn, {int? editing}) async {
+    final index = editing ?? turn.end;
+    final actors = lineupAt(index);
+    final old = editing == null ? null : doc['actions'][index] as Json;
+    final owners = {
+      for (int i = 0; i < 3; i++)
+        if (actors[i]?.id != null) i: who(actors, i),
+      if (masterId(doc) != null) -1: '御主',
+    };
+    if (owners.isEmpty) {
+      toast(context, '请先在编队页选择从者或御主礼装');
+      return;
+    }
+    int owner = old == null ? owners.keys.first : (old['svt'] ?? -1),
+        number = old?['skill'] ?? 0;
+    int ally = old?['options']?['playerTarget'] ?? -1,
+        enemy = old?['options']?['enemyTarget'] ?? -1;
+    final existing = old != null && swaps(doc, old) ? swapAt(doc, index) : null;
+    final front = {
+      for (int i = 0; i < 3; i++)
+        if (actors[i] != null) i: who(actors, i),
+    };
+    final bench = {
+      for (int i = 3; i < 6; i++)
+        if (actors[i] != null) i: who(actors, i),
+    };
+    int out = existing?[0] ?? front.keys.firstOrNull ?? -1,
+        into = existing == null
+            ? bench.keys.firstOrNull ?? -1
+            : existing[1] % 3 + 3;
+    bool retire = old?['type'] == 'retire';
+    final ok = await sheet<bool>(context, old == null ? '添加动作' : '修改动作', (
+      ctx,
+      update,
+    ) {
+      Json? info(int i) => owner < 0
+          ? cat.skill(null, i, master: masterId(doc))
+          : cat.skill(actors.elementAtOrNull(owner)?.member, i);
+      final swap =
+          owner == -1 && number == 2 && swapCodes.contains(masterId(doc));
+      final needsTarget = info(number)?['target'] == 'ally';
+      final ready =
+          owners.containsKey(owner) &&
+          (retire
+              ? owner >= 0 && bench.isNotEmpty
+              : swap
+              ? front.containsKey(out) && bench.containsKey(into)
+              : !needsTarget || front.containsKey(ally));
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          chooseField(
+            '执行者',
+            owner,
+            owners,
+            (v) => update(() {
+              owner = v;
+              number = 0;
+              ally = -1;
+              retire = false;
+            }),
+          ),
+          gap,
+          if (!retire) ...[
+            chooseField(
+              '技能',
+              number,
+              {
+                for (int i = 0; i < 3; i++)
+                  i: '技能 ${i + 1}   ${info(i)?['name'] ?? ''}',
+              },
+              (v) => update(() {
+                number = v;
+                ally = -1;
+              }),
+            ),
+            gap,
+            if (swap) ...[
+              if (front.isEmpty || bench.isEmpty)
+                Text('请先配置前排和候补从者。', style: caption)
+              else ...[
+                chooseField('换出前排', out, front, (v) => update(() => out = v)),
+                gap,
+                chooseField('换入候补', into, bench, (v) => update(() => into = v)),
+              ],
+            ] else ...[
+              chooseField(needsTarget ? '我方目标（必选）' : '我方目标', ally, {
+                -1: '不指定',
+                ...front,
+              }, (v) => update(() => ally = v)),
+              gap,
+              chooseField(
+                '敌方目标',
+                enemy,
+                enemies,
+                (v) => update(() => enemy = v),
+              ),
+            ],
+          ],
+          if (owner >= 0)
+            toggle('标记此处已退场', retire, (v) => update(() => retire = v)),
+          if (retire)
+            Text(
+              bench.isEmpty
+                  ? '没有可递补的候补成员'
+                  : '由 ${bench.values.first} 递补。此标记不主动触发退场。',
+              style: caption,
+            ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: footer(
+              ctx,
+              old == null ? '添加' : '应用',
+              ready ? () => Navigator.pop(ctx, true) : null,
+            ),
+          ),
+        ],
+      );
+    });
+    if (ok != true || !mounted) return;
+    final action = copyJson(old ?? {});
+    action['type'] = retire ? 'retire' : 'skill';
+    optional(action, 'svt', owner < 0 ? null : owner);
+    optional(action, 'actor', owner < 0 ? null : actors[owner]!.binding);
+    optional(action, 'skill', retire ? null : number);
+    final swap = swaps(doc, action);
+    if (retire) {
+      action.remove('options');
+    } else {
+      final opts = action['options'] ??= <String, dynamic>{};
+      optional(opts, 'playerTarget', ally < 0 || swap ? null : ally);
+      optional(opts, 'enemyTarget', enemy < 0 || swap ? null : enemy);
+      if (opts.isEmpty) action.remove('options');
+    }
+    updateActions((d) {
+      if (old != null) {
+        final original = d['actions'][index] as Json;
+        deleteStep(d, index);
+        if (old['svt'] == action['svt'] && old['skill'] == action['skill']) {
+          original
+            ..clear()
+            ..addAll(action);
+          insertStep(
+            d,
+            index,
+            original,
+            replacement: swap ? [out, into - 3] : null,
+          );
+          return;
+        }
+      }
+      insertStep(d, index, action, replacement: swap ? [out, into - 3] : null);
+    });
+  }
+
+  Future<void> pickCard(Span turn, int i) async {
+    final actors = lineupAt(turn.end);
+    final cards = rows(doc['actions'][turn.end]['attacks']);
+    final used = [
+      for (final (j, c) in cards.indexed)
+        if (j != i) c,
+    ];
+    final old = cards.elementAtOrNull(i);
+    int owner = old?['svt'] ?? -1;
+    int forced = old != null && old['isTD'] == false ? (old['card'] ?? -1) : -1;
+    List deck() => owner < 0
+        ? []
+        : cat.byId[actors.elementAtOrNull(owner)?.id]?['cards'] ?? [];
+    String? warning;
+    final result = await sheet<Json>(
+      context,
+      '第 ${i + 1} 张指令卡',
+      (ctx, update) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          chooseField(
+            '出卡从者',
+            owner,
+            {
+              -1: '任意从者',
+              for (int s = 0; s < 3; s++)
+                if (actors[s]?.id != null) s: who(actors, s),
+            },
+            (v) => update(() {
+              owner = v;
+              forced = -1;
+              warning = null;
+            }),
+          ),
+          gap,
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (deck().length == 5)
+                chooseField<int>('技能改色 · 指定牌组位置', forced, {
+                  -1: '自动匹配颜色',
+                  for (final (i, c) in deck().indexed)
+                    i: '第 ${i + 1} 张 · ${cardLabels[colorIndex(c)]}',
+                }, (v) => update(() => forced = v)),
+              for (final n in [0, 2, 1, 3, -1])
+                FilledButton(
+                  onPressed: () {
+                    try {
+                      if (n > 0 && forced >= 0 && owner >= 0) {
+                        if (used.any(
+                          (c) => c['svt'] == owner && c['card'] == forced,
+                        )) {
+                          throw const FormatException('已选择该牌组位置');
+                        }
+                        Navigator.pop(ctx, <String, dynamic>{
+                          'svt': owner,
+                          'isTD': false,
+                          'cardType': n,
+                          'card': forced,
+                          'actor': actors[owner]!.binding,
+                        });
+                      } else {
+                        Navigator.pop(
+                          ctx,
+                          cardFor(cat, actors, owner, n, used),
+                        );
+                      }
+                    } on FormatException catch (e) {
+                      update(() => warning = e.message);
+                    }
+                  },
+                  style: FilledButton.styleFrom(backgroundColor: colors[n]),
+                  child: Text(cardLabels[n]!),
+                ),
+            ],
+          ),
+          if (warning != null) ...[
+            gap,
+            Text(warning!, style: TextStyle(color: bad)),
+          ],
+          if (old != null) ...[
+            gap,
+            TextButton.icon(
+              icon: const Icon(Icons.clear_rounded),
+              label: const Text('移除这张卡，后续前移'),
+              onPressed: () => Navigator.pop(ctx, <String, dynamic>{}),
+            ),
+          ],
+        ],
+      ),
+    );
+    if (result != null && mounted) {
+      updateActions(
+        (d) =>
+            setCard(d['actions'][turn.end], i, result.isEmpty ? null : result),
+      );
+    }
+  }
+
+  Choices get choices => extra < 0
+      ? Choices(root, cat)
+      : Choices(doc, cat, root: root, end: end, extra: extra);
+
+  Widget step(int index, Span turn) {
+    final choice = choices.at(index);
+    final action = doc['actions'][index] as Json;
+    final actors = lineupAt(index);
+    final pos = action['svt'], target = action['options']?['playerTarget'];
+    final member = pos is int && pos >= 0
+        ? actors.elementAtOrNull(pos)?.member
+        : null;
+    final pair = swaps(doc, action) ? swapAt(doc, index) : null;
+    final retirement = action['type'] == 'retire';
+    final actor = pos is int
+        ? '${pos + 1} 号位 · ${cat.member(member)}${isSupport(member) ? '（助战）' : ''}'
+        : '御主';
+    final label = retirement
+        ? '退场'
+        : pair != null
+        ? '换人   ${pair[0] + 1} → ${pair[1] % 3 + 4}'
+        : action['skill'] is int
+        ? '技能 ${action['skill'] + 1}  ${cat.skill(member, action['skill'], master: pos == null ? masterId(doc) : null)?['name'] ?? ''}'
+        : '保留动作';
+    return Row(
+      children: [
+        Text('${index - turn.start + 1}', style: caption),
+        space,
+        if (pos == null)
+          mysticImage(cat.byMaster[masterId(doc)], size: 34)
+        else
+          Portrait(widget.model.workspace.api, member?['svtId'], size: 34),
+        space,
+        Expanded(
+          child: Tile(
+            padding: 4,
+            tap: retirement || action['type'] == 'skill'
+                ? () => skill(turn, editing: index)
+                : null,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  actor,
+                  style: strong,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  '$label${target is int ? '  →  ${target + 1} 号位' : ''}',
+                  style: caption,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (choice != null)
+                  TextButton.icon(
+                    icon: const Icon(Icons.tune, size: 16),
+                    label: Text(
+                      rows(choice.group['options'])
+                              .where((o) => o['value'] == choice.value)
+                              .firstOrNull?['label'] ??
+                          '选择效果',
+                    ),
+                    onPressed: () async {
+                      final value = await sheet<Object>(
+                        context,
+                        '特殊技能选项',
+                        (ctx, _) => stack([
+                          for (final o in rows(choice.group['options']))
+                            ListTile(
+                              title: Text(o['label']),
+                              selected: o['value'] == choice.value,
+                              onTap: () => Navigator.pop(ctx, o['value']),
+                            ),
+                          Text('其他未指定的同类技能会按默认效果补齐。', style: caption),
+                        ]),
+                      );
+                      if (value != null && mounted) {
+                        updateActions((d) => choices.choose(d, choice, value));
+                      }
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ),
+        PopupMenuButton<String>(
+          tooltip: '调整动作',
+          onSelected: (op) {
+            if (op == 'raw') {
+              reportDialog(context, '动作原始字段', action);
+              return;
+            }
+            if (op == 'copy') {
+              final pair = swaps(doc, action)
+                  ? swapAt(doc, index)?.cast<int>()
+                  : null;
+              updateActions((d) {
+                insertStep(
+                  d,
+                  index + 1,
+                  copyJson(action),
+                  replacement: pair == null ? null : List<int>.of(pair),
+                );
+                if (choice != null) {
+                  final field = choice.group['field'],
+                      queue = d['delegate']?[field] as List?;
+                  if (queue != null && choice.position < queue.length) {
+                    queue.insert(choice.position, choice.value);
+                  }
+                }
+              });
+              return;
+            }
+            if (op == 'edit') {
+              skill(turn, editing: index);
+              return;
+            }
+            updateActions((d) {
+              if (op == 'del') {
+                deleteStep(d, index);
+              } else {
+                moveStep(d, index, op == 'up' ? index - 1 : index + 1);
+              }
+            });
+          },
+          itemBuilder: (_) => [
+            if (retirement || action['type'] == 'skill')
+              const PopupMenuItem(value: 'edit', child: Text('修改动作')),
+            const PopupMenuItem(value: 'copy', child: Text('复制动作')),
+            const PopupMenuItem(value: 'raw', child: Text('查看字段')),
+            if (index > turn.start)
+              const PopupMenuItem(value: 'up', child: Text('上移')),
+            if (index < turn.end - 1)
+              const PopupMenuItem(value: 'down', child: Text('下移')),
+            PopupMenuItem(
+              value: 'del',
+              child: Text('删除动作', style: TextStyle(color: bad)),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget attacks(Span turn) {
+    final actors = lineupAt(turn.end);
+    final attack = doc['actions'][turn.end] as Json;
+    final cards = rows(attack['attacks']);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        flow([
+          Text('出卡顺序', style: heading),
+          if (cards.length >= 2)
+            for (int i = 1; i < cards.length; i++)
+              action(
+                '交换 $i / ${i + 1}',
+                () => updateActions((d) {
+                  final a = d['actions'][turn.end]['attacks'] as List;
+                  a.insert(i - 1, a.removeAt(i));
+                }),
+              ),
+          if (widget.model.native)
+            action(
+              '卡面预览',
+              () => previewCards(
+                context,
+                widget.model,
+                actors,
+                cards,
+                choices,
+                turn.end,
+              ),
+            ),
+        ]),
+        gap,
+        Row(
+          children: [
+            for (int i = 0; i < 3; i++) ...[
+              if (i != 0) const SizedBox(width: 6),
+              Expanded(
+                child: Builder(
+                  builder: (_) {
+                    final card = cards.elementAtOrNull(i);
+                    final c = cardColor(card), v = card?['svt'];
+                    final owner = v is int && v >= 0
+                        ? actors.elementAtOrNull(v)?.member
+                        : null;
+                    final color = colors[c] ?? muted;
+                    return Tile(
+                      tap: () => pickCard(turn, i),
+                      border: true,
+                      padding: 8,
+                      color: color.withValues(alpha: .06),
+                      child: Column(
+                        children: [
+                          Text('0${i + 1}', style: caption),
+                          const SizedBox(height: 8),
+                          if (owner != null)
+                            Portrait(
+                              widget.model.workspace.api,
+                              owner['svtId'],
+                              size: 38,
+                            )
+                          else
+                            SizedBox(
+                              height: 38,
+                              child: Icon(
+                                c == -1
+                                    ? Icons.add_rounded
+                                    : Icons.groups_outlined,
+                                color: color,
+                              ),
+                            ),
+                          const SizedBox(height: 8),
+                          Text(
+                            cardLabels[c] ?? '未知',
+                            style: strong.copyWith(color: color),
+                            textAlign: TextAlign.center,
+                          ),
+                          Text(
+                            c == -1
+                                ? '默认'
+                                : v == null
+                                ? '任意从者'
+                                : '${v + 1} 号位',
+                            style: caption,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ],
+        ),
+        gap,
+        chooseField<int>(
+          '攻击目标',
+          attack['options']?['enemyTarget'] ?? -1,
+          enemies,
+          (v) => updateActions((d) {
+            final action = d['actions'][turn.end];
+            final opts = action['options'] ??= <String, dynamic>{};
+            optional(opts, 'enemyTarget', v == -1 ? null : v);
+            if (opts.isEmpty) action.remove('options');
+          }),
+        ),
+        gap,
+        Text('留空时按补牌策略选卡，点击卡位可指定宝具或普通卡。', style: caption),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = turns(root);
+    current = current.clamp(0, list.isEmpty ? 0 : list.length - 1);
+    if (list.isEmpty) {
+      return Panel(
+        Column(
+          children: [
+            const Blank('尚未编排回合，当前使用通用自动战斗。', icon: Icons.layers_outlined),
+            FilledButton.icon(
+              onPressed: addTurn,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('添加第 1 回合'),
+            ),
+            gap,
+          ],
+        ),
+      );
+    }
+    final main = list[current];
+    final children = main.attack
+        ? rows(root['actions'][main.end]['maaExtraTurns'])
+        : <Json>[];
+    if (extra >= children.length) extra = -1;
+    final turn = extra < 0 ? main : turns(doc).single;
+    final actors = lineupAt(turn.end);
+    final skills = Panel(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text('动作顺序', style: heading)),
+              TextButton.icon(
+                onPressed: () => skill(turn),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('添加动作'),
+              ),
+            ],
+          ),
+          if (turn.start == turn.end)
+            const Blank('本回合直接出卡', icon: Icons.bolt_outlined),
+          for (int i = turn.start; i < turn.end; i++) ...[
+            step(i, turn),
+            const Divider(height: 15),
+          ],
+          Text('出卡前的前排', style: caption),
+          const SizedBox(height: 8),
+          for (int s = 0; s < 3; s++)
+            if (actors[s] != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  children: [
+                    Portrait(
+                      widget.model.workspace.api,
+                      actors[s]!.id,
+                      size: 26,
+                    ),
+                    space,
+                    Expanded(
+                      child: Text(
+                        who(actors, s),
+                        style: strong,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+        ],
+      ),
+    );
+    final cards = Panel(
+      turn.attack
+          ? attacks(turn)
+          : TextButton(
+              onPressed: () =>
+                  widget.apply((d) => d['actions'].add(automaticAttack())),
+              child: const Text('补充回合结束攻击'),
+            ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (int i = 0; i < list.length; i++)
+              ChoiceChip(
+                showCheckmark: false,
+                label: Text('第 ${i + 1} 回合'),
+                selected: current == i && extra < 0,
+                onSelected: (_) => setState(() {
+                  current = i;
+                  extra = -1;
+                }),
+              ),
+            TextButton.icon(
+              onPressed: addTurn,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('新增回合'),
+            ),
+            if (extra >= 0)
+              PopupMenuButton<int>(
+                tooltip: '复制或移动补刀',
+                icon: const Icon(Icons.more_horiz),
+                onSelected: (n) => widget.apply((d) {
+                  final items = d['actions'][end]['maaExtraTurns'] as List;
+                  if (n < 0) {
+                    items.insert(extra + 1, copyJson(items[extra]));
+                  } else {
+                    items.insert(n, items.removeAt(extra));
+                  }
+                }),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: -1, child: Text('复制补刀')),
+                  if (extra > 0)
+                    PopupMenuItem(value: extra - 1, child: const Text('补刀前移')),
+                  if (extra + 1 < children.length)
+                    PopupMenuItem(value: extra + 1, child: const Text('补刀后移')),
+                ],
+              ),
+            if (extra < 0 && main.attack)
+              PopupMenuButton<int>(
+                tooltip: '复制或移动回合',
+                icon: const Icon(Icons.more_horiz),
+                onSelected: (n) {
+                  widget.apply((d) {
+                    arrangeTurn(d, current, n, cat, duplicate: n < 0);
+                  });
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: -1, child: Text('复制回合')),
+                  if (current > 0)
+                    PopupMenuItem(
+                      value: current - 1,
+                      child: const Text('回合前移'),
+                    ),
+                  if (current + 1 < turns(root).length)
+                    PopupMenuItem(
+                      value: current + 1,
+                      child: const Text('回合后移'),
+                    ),
+                ],
+              ),
+            if (main.attack && root['delegate']?['maaTactics'] == null)
+              TextButton.icon(
+                onPressed: () => widget.apply((d) {
+                  final list = d['actions'][end]['maaExtraTurns'] ??=
+                      <dynamic>[];
+                  list.add(<String, dynamic>{
+                    'actions': [automaticAttack()],
+                  });
+                  extra = list.length - 1;
+                }),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('额外回合'),
+              ),
+            IconButton(
+              tooltip: extra < 0 ? '删除本回合' : '删除额外回合',
+              onPressed: () async {
+                if (await ask(
+                      context,
+                      '删除回合',
+                      extra < 0 ? '将移除本回合的全部动作、出卡和关联的额外回合。' : '仅删除选中的额外回合。',
+                      '删除',
+                    ) &&
+                    mounted) {
+                  widget.apply((d) {
+                    if (extra >= 0) {
+                      final attack = d['actions'][end];
+                      final list = attack['maaExtraTurns'] as List;
+                      list.removeAt(extra);
+                      if (list.isEmpty) attack.remove('maaExtraTurns');
+                      extra = -1;
+                      return;
+                    }
+                    if (turn.attack) {
+                      resizeTactics(d, list.length, remove: current);
+                    }
+                    for (
+                      int i = turn.attack ? turn.end : turn.end - 1;
+                      i >= turn.start;
+                      i--
+                    ) {
+                      deleteStep(d, i);
+                    }
+                  });
+                }
+              },
+              icon: const Icon(Icons.delete_outline_rounded),
+            ),
+          ],
+        ),
+        if (children.isNotEmpty) ...[
+          Wrap(
+            spacing: 8,
+            children: [
+              for (int j = 0; j < children.length; j++)
+                ChoiceChip(
+                  label: Text('第 ${current + 1} 回合 · 补刀 ${j + 1}'),
+                  selected: extra == j,
+                  onSelected: (_) => setState(() => extra = j),
+                ),
+            ],
+          ),
+          Text('仅在主回合未清场时使用。后续主回合按跳过补刀时的队伍预览。', style: caption),
+        ],
+        gap,
+        LayoutBuilder(
+          builder: (context, b) => b.maxWidth < 735
+              ? Column(children: [skills, gap, cards])
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: skills),
+                    const SizedBox(width: 16),
+                    Expanded(child: cards),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+}

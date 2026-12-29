@@ -1,0 +1,863 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../session.dart';
+import '../tasks.dart';
+import '../widgets.dart';
+import 'model.dart';
+import 'fields.dart';
+import 'box.dart';
+import 'panels.dart';
+
+Future<void> strategy(
+  BuildContext context,
+  WorkshopModel model,
+  Apply apply,
+) async {
+  final cfg = copyJson(
+    model.document['maaAdvancedStrategy'] ??
+        model.catalog!.defaults['newBattle']['maaAdvancedStrategy'] ??
+        {},
+  );
+  final opening = copyJson(
+    cfg['openingHand'] ??
+        {
+          'enabled': false,
+          'requiredColors': ['B', 'Q'],
+          'maxWaitTurns': 2,
+        },
+  );
+  String overrides = pretty(cfg['nativeStrategyOverrides'] ?? {}),
+      colors = (opening['requiredColors'] as List? ?? ['B', 'Q']).join(', '),
+      problem = '';
+  final ok = await sheet<bool>(
+    context,
+    '自动战斗策略',
+    (ctx, update) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        chooseField<String>('自动补牌', cfg['preset'] ?? 'balanced', const {
+          'balanced': '平衡 · 三色与勇猛链',
+          'mighty': '三色链',
+          'brave': '同一从者勇猛链',
+          'np': '蓝卡与 NP 回收',
+          'stars': '绿卡与打星',
+          'same_color': '同色连携',
+          'legacy': '沿用原策略',
+        }, (s) => update(() => cfg['preset'] = s)),
+        gap,
+        chooseField<String>('补牌顺序', cfg['fillPriority'] ?? 'servant', const {
+          'servant': '优先从者',
+          'chain': '优先连携',
+        }, (s) => update(() => cfg['fillPriority'] = s)),
+        gap,
+        digits('回合上限', cfg['maxTurns'] ?? 40, (n) => cfg['maxTurns'] = n),
+        toggle(
+          '允许自动释放从者技能',
+          cfg['autoServantSkills'] != false,
+          (v) => update(() => cfg['autoServantSkills'] = v),
+        ),
+        group('主攻手与开局等牌', [
+          chooseField<Object>('优先补牌', cfg['preferredAttacker'] ?? '', {
+            '': '跟随默认',
+            1: '前排 1',
+            2: '前排 2',
+            3: '前排 3',
+            if (cfg['preferredAttacker'] is String &&
+                cfg['preferredAttacker'] != '')
+              cfg['preferredAttacker']:
+                  model.catalog!.byId[int.tryParse(
+                    cfg['preferredAttacker'],
+                  )]?['name'] ??
+                  cfg['preferredAttacker'],
+          }, (v) => update(() => cfg['preferredAttacker'] = v)),
+          action('按从者指定主攻手', () async {
+            final s = await catalogPicker(ctx, model, EntryKind.servant);
+            if (s != null && ctx.mounted) {
+              update(() => cfg['preferredAttacker'] = '${s['id']}');
+            }
+          }),
+          toggle(
+            '开局等待关键牌',
+            opening['enabled'] == true,
+            (v) => update(() => opening['enabled'] = v),
+          ),
+          if (opening['enabled'] == true) ...[
+            action(
+              model.catalog!.byId[int.tryParse(
+                    '${opening['servantId']}',
+                  )]?['name'] ??
+                  '指定等牌从者',
+              () async {
+                final s = await catalogPicker(ctx, model, EntryKind.servant);
+                if (s != null && ctx.mounted) {
+                  update(() => opening['servantId'] = s['id']);
+                }
+              },
+            ),
+            if (opening['servantId'] != null)
+              action('清除等牌从者', () => update(() => opening['servantId'] = null)),
+            digits(
+              '前排号位',
+              opening['servantSlot'],
+              (n) => opening['servantSlot'] = n,
+            ),
+            line('牌色 B / A / Q，逗号分隔', colors, (v) => colors = v),
+            digits(
+              '等待上限（0–5）',
+              opening['maxWaitTurns'],
+              (n) => opening['maxWaitTurns'] = n,
+              width: 168,
+            ),
+          ],
+        ]),
+        group('原生策略微调', [
+          line('覆盖参数 JSON', overrides, (v) => overrides = v, lines: 4),
+        ]),
+        if (problem.isNotEmpty) Text(problem, style: TextStyle(color: bad)),
+        Align(
+          alignment: Alignment.centerRight,
+          child: footer(ctx, '应用', () {
+            try {
+              final params = jsonDecode(overrides);
+              final keys = colors.toUpperCase().trim().split(
+                RegExp(r'[\s,，、]+'),
+              );
+              if (params is! Json ||
+                  keys.length > 3 ||
+                  keys.any((k) => !['A', 'B', 'Q'].contains(k))) {
+                throw const FormatException('请检查牌色和覆盖参数');
+              }
+              cfg['openingHand'] = {...opening, 'requiredColors': keys};
+              cfg['nativeStrategyOverrides'] = params;
+              Navigator.pop(ctx, true);
+            } catch (e) {
+              update(() => problem = message(e));
+            }
+          }),
+        ),
+      ],
+    ),
+  );
+  if (ok == true && context.mounted) {
+    apply((doc) => doc['maaAdvancedStrategy'] = cfg);
+  }
+}
+
+List<int> rotationIds(String value, Catalog cat) {
+  final ids = <int>{};
+  final source = String.fromCharCodes(
+    value.runes.map((r) => r >= 0xff01 && r <= 0xff5e ? r - 0xfee0 : r),
+  );
+  for (final part
+      in source
+          .trim()
+          .replaceFirst(RegExp(r'^\['), '')
+          .replaceFirst(RegExp(r'\]$'), '')
+          .split(RegExp(r'[\s,、;|]+'))) {
+    if (part.isEmpty) continue;
+    final m = RegExp(
+      r'^(no\.?|#)?(\d+)$',
+      caseSensitive: false,
+    ).firstMatch(part);
+    final n = int.tryParse(m?[2] ?? '');
+    int? id;
+    if (n != null) {
+      if (m?[1] == null) id = cat.byId[n]?['id'];
+      id ??= cat.servants
+          .where((s) => s['collectionNo'] == n)
+          .firstOrNull?['id'];
+    }
+    if (id == null) throw FormatException('无法识别「$part」，已保留原名单');
+    ids.add(id);
+  }
+  if (ids.isEmpty) throw const FormatException('请填写从者 ID 或图鉴编号');
+  return ids.toList();
+}
+
+Future<void> rotation(
+  BuildContext context,
+  WorkshopModel model,
+  Apply apply,
+) async {
+  final cfg = copyJson(
+    model.document['maaBondRotation'] ??
+        {'enabled': true, 'replaceMax': true, 'replaceNine': false},
+  );
+  final ids = List<int>.from(cfg['servantIds'] ?? []);
+  final previous = <List<int>>[];
+  void remember() => previous.add(List.of(ids));
+  final slots = List<int>.from(cfg['slots'] ?? [1, 2, 3, 4, 5, 6]);
+  final cat = model.catalog!;
+  final ok = await sheet<bool>(context, '满绊换人', (ctx, update) {
+    final enabled = cfg['enabled'] == true;
+    final ready =
+        !enabled ||
+        ((cfg['replaceMax'] == true || cfg['replaceNine'] == true) &&
+            slots.isNotEmpty &&
+            ids.isNotEmpty);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        toggle('启用轮换', enabled, (v) => update(() => cfg['enabled'] = v)),
+        if (enabled) ...[
+          toggle(
+            '达到羁绊上限时换人',
+            cfg['replaceMax'] == true,
+            (v) => update(() => cfg['replaceMax'] = v),
+          ),
+          toggle(
+            '升到羁绊 9 时换人',
+            cfg['replaceNine'] == true,
+            (v) => update(() => cfg['replaceNine'] = v),
+          ),
+          Text('参与轮换的位置，助战自动跳过', style: caption),
+          Wrap(
+            spacing: 6,
+            children: [
+              for (int i = 1; i <= 6; i++)
+                FilterChip(
+                  label: Text('$i'),
+                  selected: slots.contains(i),
+                  onSelected: (v) => update(() {
+                    if (v) {
+                      slots.add(i);
+                    } else {
+                      slots.remove(i);
+                    }
+                  }),
+                ),
+            ],
+          ),
+          gap,
+          Text('按添加顺序选择替补，点名字可调整顺序。', style: strong),
+          flow([
+            action(
+              '复制名单',
+              ids.isEmpty ? null : () => copyText(ctx, ids.join(',')),
+            ),
+            action('粘贴名单', () async {
+              final text = await prompt(
+                ctx,
+                '粘贴替补名单',
+                '',
+                multiline: true,
+                note: '填写 ID 或 #图鉴编号，用逗号或换行分隔。确认后替换当前名单。',
+              );
+              if (!ctx.mounted || text == null) return;
+              try {
+                final list = rotationIds(text, cat);
+                update(() {
+                  remember();
+                  ids
+                    ..clear()
+                    ..addAll(list);
+                });
+              } catch (e) {
+                await reportDialog(ctx, '请核对名单', message(e));
+              }
+            }),
+            action(
+              '撤销名单修改',
+              previous.isEmpty
+                  ? null
+                  : () => update(() {
+                      ids
+                        ..clear()
+                        ..addAll(previous.removeLast());
+                    }),
+            ),
+          ]),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final id in ids)
+                InputChip(
+                  label: Text(cat.member({'svtId': id})),
+                  onPressed: () async {
+                    final i = ids.indexOf(id);
+                    final dest = await sheet<int>(
+                      ctx,
+                      '移动至第几位',
+                      (c, _) => flow([
+                        for (int j = 0; j < ids.length; j++)
+                          action('${j + 1}', () => Navigator.pop(c, j)),
+                      ]),
+                    );
+                    if (ctx.mounted && dest != null) {
+                      update(() {
+                        remember();
+                        ids.insert(dest, ids.removeAt(i));
+                      });
+                    }
+                  },
+                  onDeleted: () => update(() {
+                    remember();
+                    ids.remove(id);
+                  }),
+                ),
+              ActionChip(
+                avatar: const Icon(Icons.add_rounded),
+                label: const Text('添加候选'),
+                onPressed: () async {
+                  final row = await catalogPicker(
+                    ctx,
+                    model,
+                    EntryKind.servant,
+                  );
+                  if (row != null && ctx.mounted && !ids.contains(row['id'])) {
+                    update(() {
+                      remember();
+                      ids.add(row['id']);
+                    });
+                  }
+                },
+              ),
+            ],
+          ),
+          if (!ready) Text('请至少选择一个条件、一个位置与一名候选。', style: caption),
+        ],
+        Align(
+          alignment: Alignment.centerRight,
+          child: footer(
+            ctx,
+            '应用',
+            ready ? () => Navigator.pop(ctx, true) : null,
+          ),
+        ),
+      ],
+    );
+  });
+  if (ok == true && context.mounted) {
+    apply(
+      (d) => d['maaBondRotation'] = {...cfg, 'slots': slots, 'servantIds': ids},
+    );
+  }
+}
+
+Widget lineup(WorkshopModel model, Json data) {
+  final cat = model.catalog!;
+  return Column(
+    children: [
+      for (final (i, m) in members(data).indexed)
+        if (m != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              children: [
+                Text('${i + 1}', style: caption),
+                space,
+                Portrait(model.workspace.api, m['svtId'], size: 38),
+                space,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(cat.member(m), style: strong),
+                      Text(cat.equip(ceOf(m)), style: caption),
+                    ],
+                  ),
+                ),
+                if (isSupport(m)) Pill('助战', color: sea),
+              ],
+            ),
+          ),
+    ],
+  );
+}
+
+Future<void> bondPreview(
+  BuildContext context,
+  WorkshopModel model,
+  bool fill,
+  Apply apply,
+) async {
+  final options = <String, dynamic>{
+    'bondBase': 1200,
+    if (fill) 'excludeBondSlots': <int>[],
+    if (fill) ...{
+      'costLimit': model.limit,
+      'modifyEquips': false,
+      'preferFullEquips': false,
+      'preferOwnerBond': false,
+      'ownedServantsOnly': true,
+      'ownedEquipsOnly': true,
+      'confirmedMlbOnly': false,
+      'preferredRarity': 5,
+      'allowedClassKeys': <String>[],
+      'excludeServantIds': <int>[],
+      'excludeMaxBondServants': true,
+    } else ...{
+      'runs': 1,
+      'teaRuns': 0,
+      'frontBonus': true,
+      'useInventory': true,
+      'slots': <String, dynamic>{},
+      'teaMultiplier': 2,
+      'eventPercent': 0,
+    },
+  };
+  final party = members(model.document);
+  final ok = await sheet<bool>(
+    context,
+    fill ? '自动羁绊补位' : '羁绊预估',
+    (ctx, update) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            for (final key in options.keys)
+              if (options[key] is int &&
+                  !['reservedSupportSlot', 'currentCost'].contains(key))
+                digits(
+                  const {
+                    'bondBase': '基础羁绊',
+                    'preferredRarity': '优先星级',
+                    'costLimit': 'COST 上限',
+                    'runs': '周回场次',
+                    'teaRuns': '茶壶场次',
+                    'teaMultiplier': '茶壶倍率',
+                    'eventPercent': '活动加成 %',
+                  }[key]!,
+                  options[key],
+                  (n) => options[key] = n ?? 0,
+                  length: 6,
+                ),
+          ],
+        ),
+        gap,
+        if (fill) ...[
+          if (!party.any(isSupport))
+            chooseField<int>(
+              '预留助战',
+              options['reservedSupportSlot'] ?? -1,
+              {
+                -1: '不预留',
+                for (final (i, m) in party.indexed)
+                  if (m == null) i: '${i + 1} 号位',
+              },
+              (v) => update(
+                () =>
+                    optional(options, 'reservedSupportSlot', v < 0 ? null : v),
+              ),
+            ),
+          toggle(
+            '允许替换已选礼装',
+            options['modifyEquips'],
+            (v) => update(() => options['modifyEquips'] = v),
+          ),
+          toggle(
+            '排除已知满绊从者',
+            options['excludeMaxBondServants'],
+            (v) => update(() => options['excludeMaxBondServants'] = v),
+          ),
+        ],
+        if (!fill)
+          group('各位置与活动加成', [
+            for (final e in const {
+              'frontBonus': '前排加成',
+              'useInventory': '使用库存羁绊进度',
+            }.entries)
+              toggle(
+                e.value,
+                options[e.key],
+                (v) => update(() => options[e.key] = v),
+              ),
+            for (final (i, r) in party.indexed)
+              if (r != null && !isSupport(r)) ...[
+                Text('${i + 1} · ${model.catalog!.member(r)}', style: strong),
+                flow([
+                  for (final e in const {
+                    'remaining': '距上限',
+                    'to15': '距绊 15',
+                    'eventPercent': '活动 %',
+                  }.entries)
+                    digits(
+                      e.value,
+                      options['slots']['${i + 1}']?[e.key],
+                      (v) => optional(
+                        options['slots']['${i + 1}'] ??= <String, dynamic>{},
+                        e.key,
+                        v,
+                      ),
+                      length: 9,
+                    ),
+                ]),
+              ],
+          ]),
+        if (fill)
+          group('不计羁绊的号位', [
+            flow([
+              for (final (i, r) in party.indexed)
+                if (r != null && !isSupport(r))
+                  FilterChip(
+                    label: Text('${i + 1} · ${model.catalog!.member(r)}'),
+                    selected: options['excludeBondSlots'].contains(i),
+                    onSelected: (v) => update(() {
+                      if (v) {
+                        options['excludeBondSlots'].add(i);
+                      } else {
+                        options['excludeBondSlots'].remove(i);
+                      }
+                    }),
+                  ),
+            ]),
+          ]),
+        if (fill)
+          group('补位与礼装偏好', [
+            for (final e in const {
+              'preferFullEquips': '优先满礼装',
+              'preferOwnerBond': '优先自身羁绊收益',
+              'ownedServantsOnly': '只用持有从者',
+              'ownedEquipsOnly': '只用持有礼装',
+              'confirmedMlbOnly': '仅采用已确认满破的加成',
+            }.entries)
+              toggle(
+                e.value,
+                options[e.key],
+                (v) => update(() => options[e.key] = v),
+              ),
+            digits(
+              '当前 COST（手动）',
+              options['currentCost'],
+              (v) => optional(options, 'currentCost', v),
+              width: 180,
+            ),
+            Text('允许的职阶 · 留空不限', style: caption),
+            flow([
+              for (final k in {
+                for (final s in model.catalog!.servants)
+                  if (s['classKey'] != null) s['classKey']: s['className'],
+              }.entries)
+                FilterChip(
+                  label: Text(k.value ?? k.key),
+                  selected: options['allowedClassKeys'].contains(k.key),
+                  onSelected: (v) => update(() {
+                    if (v) {
+                      options['allowedClassKeys'].add(k.key);
+                    } else {
+                      options['allowedClassKeys'].remove(k.key);
+                    }
+                  }),
+                ),
+            ]),
+            flow([
+              action('排除从者', () async {
+                final s = await catalogPicker(ctx, model, EntryKind.servant);
+                if (s != null &&
+                    ctx.mounted &&
+                    !options['excludeServantIds'].contains(s['id'])) {
+                  update(() => options['excludeServantIds'].add(s['id']));
+                }
+              }),
+              for (final id in options['excludeServantIds'])
+                InputChip(
+                  label: Text(model.catalog!.byId[id]!['name']),
+                  onDeleted: () =>
+                      update(() => options['excludeServantIds'].remove(id)),
+                ),
+            ]),
+          ]),
+        Text('使用当前实例的本地 BOX 试算，不操作游戏。', style: caption),
+        Align(
+          alignment: Alignment.centerRight,
+          child: footer(ctx, '预览结果', () => Navigator.pop(ctx, true)),
+        ),
+      ],
+    ),
+  );
+  if (ok != true || !context.mounted) return;
+  final data = await model.workspace.call(fill ? 'autofill' : 'bond_forecast', {
+    'data': model.document,
+    'options': options,
+  });
+  if (!context.mounted) return;
+  final s = data['summary'];
+  final accept = await sheet<bool>(
+    context,
+    fill ? '补位预览' : '预计羁绊收益',
+    (ctx, _) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (fill) ...[
+          Text(
+            'COST  ${s['beforeCost']} → ${s['afterCost']}   ·   羁绊增量  ${s['gain']}',
+            style: strong,
+          ),
+          gap,
+          lineup(model, data['data']),
+        ] else ...[
+          Text(
+            '${s['runs']} 场   ·   有效 ${s['effective']}   ·   溢出 ${s['overflow']}',
+            style: strong,
+          ),
+          gap,
+          for (final m in rows(data['members']))
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Portrait(model.workspace.api, m['servantId']),
+              title: Text(m['name'], style: strong),
+              subtitle: Text('首场 ${m['firstRun']}   ·   溢出 ${m['overflow']}'),
+              trailing: Text('+${m['effective']}', style: strong),
+            ),
+        ],
+        group('羁绊计算明细', [
+          reportView({...data}..remove('data')),
+        ]),
+        for (final warning in data['warnings'] ?? [])
+          Text(warning, style: caption),
+        if (fill)
+          Align(
+            alignment: Alignment.centerRight,
+            child: footer(ctx, '应用到编队', () => Navigator.pop(ctx, true)),
+          ),
+      ],
+    ),
+  );
+  if (accept == true && context.mounted) {
+    apply((d) {
+      d
+        ..clear()
+        ..addAll(data['data']);
+      model.limit = options['costLimit'];
+    });
+  }
+}
+
+Future<Json?> farmTeam(
+  BuildContext context,
+  WorkshopModel model, {
+  Json? step,
+}) async {
+  final cfg = <String, dynamic>{
+    'costLimit': model.limit,
+    'count': step?['runs'] ?? 1,
+    'maxTrials': 24,
+    'offline': true,
+  };
+  Json? prepared;
+  int phase = step?['phase'] ?? 1, quest = step?['questId'] ?? 0;
+  Json? info;
+  void invalidate() {
+    info = null;
+    cfg.remove('jpEnemyHash');
+  }
+
+  final ok = await sheet<bool>(
+    context,
+    '自动配队 · 国服',
+    (ctx, update) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('从个人 BOX 搜索队伍，再用本机 Laplace 逐波试算。不会出击。', style: caption),
+        gap,
+        Wrap(
+          spacing: 10,
+          runSpacing: 14,
+          children: [
+            digits(
+              '关卡 ID',
+              quest == 0 ? null : quest,
+              (n) => update(() {
+                quest = n ?? 0;
+                invalidate();
+              }),
+              width: 172,
+              length: 10,
+            ),
+            digits(
+              '小节',
+              phase,
+              (n) => update(() {
+                phase = n ?? 0;
+                invalidate();
+              }),
+            ),
+            digits(
+              'COST 上限',
+              cfg['costLimit'],
+              (n) => cfg['costLimit'] = n ?? 0,
+            ),
+            digits('场次', cfg['count'], (n) => cfg['count'] = n ?? 0),
+            digits('试算上限', cfg['maxTrials'], (n) => cfg['maxTrials'] = n ?? 0),
+          ],
+        ),
+        toggle(
+          '仅用本地资料',
+          cfg['offline'],
+          (v) => update(() {
+            cfg['offline'] = v;
+            invalidate();
+          }),
+        ),
+        flow([
+          action(
+            model.catalog!.byId[cfg['attacker']]?['name'] ?? '指定主攻手',
+            () async {
+              final s = await catalogPicker(ctx, model, EntryKind.servant);
+              if (ctx.mounted && s != null) {
+                update(() => cfg['attacker'] = s['id']);
+              }
+            },
+          ),
+          if (cfg['attacker'] != null)
+            action('不限', () => update(() => cfg.remove('attacker'))),
+          if (model.native)
+            action('关卡资料', () async {
+              final key = (quest, phase, cfg['offline']);
+              try {
+                final response = await boxCall(model, 'quest', {
+                  'questId': quest,
+                  'phase': phase,
+                  'options': cfg,
+                });
+                if (ctx.mounted && key == (quest, phase, cfg['offline'])) {
+                  update(() => info = response);
+                }
+              } catch (e) {
+                if (ctx.mounted) await reportDialog(ctx, '查询失败', message(e));
+              }
+            }),
+          action('周常与轮换', () async {
+            prepared = await automation(ctx, cfg, quest, phase);
+            if (prepared != null && ctx.mounted) Navigator.pop(ctx, false);
+          }),
+          action(
+            model.catalog!.byMaster[cfg['mysticCodeId']]?['name'] ?? '指定御主礼装',
+            () async {
+              final code = await catalogPicker(ctx, model, EntryKind.master);
+              if (ctx.mounted && code != null) {
+                update(() => cfg['mysticCodeId'] = code['id']);
+              }
+            },
+          ),
+          if (cfg['mysticCodeId'] != null)
+            action('清除御主礼装', () => update(() => cfg.remove('mysticCodeId'))),
+          action('排除从者', () async {
+            final s = await catalogPicker(ctx, model, EntryKind.servant);
+            if (s != null && ctx.mounted) {
+              update(() {
+                final list = cfg['exclude'] ??= <int>[];
+                if (!list.contains(s['id'])) list.add(s['id']);
+              });
+            }
+          }),
+          for (final id in cfg['exclude'] ?? [])
+            InputChip(
+              label: Text(model.catalog!.byId[id]?['name'] ?? '#$id'),
+              onDeleted: () => update(() => cfg['exclude'].remove(id)),
+            ),
+        ]),
+        if (info != null) group('查看敌方数据', [reportView(info)], open: true),
+        if (info?['enemySource'] == 'JP')
+          toggle(
+            '确认使用日服敌方数据',
+            cfg['jpEnemyHash'] != null,
+            (v) => update(
+              () => optional(cfg, 'jpEnemyHash', v ? info!['enemyHash'] : null),
+            ),
+          ),
+        if (!cfg['offline']) Text('缺少资料时会联网查询 Atlas 公开数据。', style: caption),
+        Align(
+          alignment: Alignment.centerRight,
+          child: footer(ctx, '搜索队伍', () => Navigator.pop(ctx, true)),
+        ),
+      ],
+    ),
+  );
+  if (prepared != null) return prepared;
+  if (ok != true || !context.mounted) return null;
+  final w = model.workspace;
+  var result = await w.call('farm_search', {
+    'questId': quest,
+    'phase': phase,
+    'options': cfg,
+  });
+  final request = {'searchId': result['searchId']};
+  if (!context.mounted) {
+    await w.call('farm_cancel', request);
+    return null;
+  }
+  var closed = false;
+  final dialog = ValueNotifier<Json>(result);
+  final answer = showDialog<bool>(
+    barrierDismissible: false,
+    context: context,
+    builder: (ctx) => ValueListenableBuilder(
+      valueListenable: dialog,
+      builder: (_, value, _) => AlertDialog(
+        scrollable: true,
+        title: Text(value['status'] == 'ready' ? '试算结果' : '搜索队伍'),
+        content: SizedBox(
+          width: 432,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '试算 ${value['trials'] ?? 0} 次   ·   通过 ${value['passed'] ?? 0} 次',
+              ),
+              gap,
+              if (value['status'] == 'running')
+                const LinearProgressIndicator()
+              else if (value['status'] == 'ready') ...[
+                lineup(model, value['result']['data']),
+                group('试算与关卡详情', [
+                  reportView({...value['result'] as Json}..remove('data')),
+                ]),
+                Text(
+                  '预计有效羁绊  ${value['result']['summary']?['effective'] ?? '—'}',
+                  style: strong,
+                ),
+                Text('模拟通过后仍需核对实际助战和关卡。', style: caption),
+              ] else
+                Text(value['message'] ?? '未找到可用队伍'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(value['status'] == 'running' ? '取消搜索' : '关闭'),
+          ),
+          if (value['status'] == 'ready')
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('另存并打开'),
+            ),
+        ],
+      ),
+    ),
+  ).whenComplete(() => closed = true);
+  try {
+    while (result['status'] == 'running' && !closed) {
+      await Future.any([
+        Future<void>.delayed(const Duration(milliseconds: 900)),
+        answer,
+      ]);
+      if (!closed) {
+        try {
+          result = await w.call('farm_status', request);
+        } catch (e) {
+          dialog.value = {'status': 'failed', 'message': message(e)};
+          break;
+        }
+        dialog.value = result;
+      }
+    }
+    if (await answer == true) {
+      final saved = await w.call('farm_prepare', request);
+      await w.loadProjects();
+      return saved['request'];
+    }
+    return null;
+  } finally {
+    dialog.dispose();
+    if (result['status'] == 'running') await w.call('farm_cancel', request);
+  }
+}

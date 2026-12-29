@@ -31,6 +31,7 @@ class TeamSettings:
     base_url: str = field(default="", repr=False)
     mxu: MxuOptions | None = field(default=None, repr=False)
     problem: str | None = None
+    session_key: str = field(default="", repr=False, compare=False)
 
     def provider(self, thinking=None):
         if self.problem:
@@ -46,7 +47,7 @@ class TeamSettings:
         if url.hostname == "api.deepseek.com" and url.path.rstrip("/") != "/beta":
             raise EditorError("ai_team_model", "DeepSeek 工具调用需要 https://api.deepseek.com/beta。", 422)
         # The measured planner calls peaked at 21.825 s without thinking and 59.658 s with it.
-        return OpenAICompatProvider(self.base_url, self.model, self.mxu.api_key, thinking=enabled,
+        return OpenAICompatProvider(self.base_url, self.model, self.session_key or self.mxu.api_key, thinking=enabled,
                                     timeout_s=60 if enabled else 22, reasoning_effort=level if enabled else None)
 
     def status(self) -> dict:

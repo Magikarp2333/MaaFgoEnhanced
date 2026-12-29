@@ -52,15 +52,9 @@ def _has_ai_team():
     return find_spec(f"{__package__}.ai_team") is not None
 
 
-class EditorHTTPServer(ThreadingHTTPServer):
-    # Closing the service waits for already accepted saves; their atomic writes finish.
-    daemon_threads = False
-    block_on_close = True
-    # POSIX needs SO_REUSEADDR to restart while closed HTTP sockets are in
-    # TIME_WAIT. Keep Windows' existing bind behavior; never enable SO_REUSEPORT.
-    allow_reuse_address = os.name != "nt"
-
-    def __init__(self, root: str | Path, port: int = DEFAULT_PORT, *, owner_pid: int | None = None, owner_created: float | None = None, idle_timeout: float = 3600, require_project_binding: bool = False):
+class EditorServices:
+    """Per-installation business logic shared by the native and web interfaces."""
+    def __init__(self, root: str | Path, *, owner_pid: int | None = None, owner_created: float | None = None, idle_timeout: float = 3600, require_project_binding: bool = False):
         if owner_pid is not None and owner_created is None:
             raise ValueError("MXU 宿主必须同时提供 PID 与进程创建时间")
         self.storage = BattleStorage(root)
@@ -97,13 +91,6 @@ class EditorHTTPServer(ThreadingHTTPServer):
         self._card_renderer_lock = threading.Lock()
         self._screenshot_worker = ScreenshotWorker(self.root)
         self._stopping = threading.Event()
-        candidates = (self.root / "web/battle-editor/dist", self.root / "assets/web/battle-editor",
-                      self.root / "web/battle-editor")
-        self.static_root = next((directory for directory in candidates if (directory / "index.html").is_file() and not (directory / "src").is_dir()), None)
-        if self.static_root is None:
-            raise FileNotFoundError("编队编辑器静态产物缺失；请构建前端或重新安装完整资源包，不能直接托管 Vite 源码页面")
-        within(self.static_root, self.root)
-        super().__init__(("127.0.0.1", port), EditorHandler)
 
     def health(self) -> dict:
         return {"service": SERVICE_NAME, "protocolVersion": PROTOCOL_VERSION,
@@ -120,13 +107,11 @@ class EditorHTTPServer(ThreadingHTTPServer):
                 self._card_renderer = NpCardRenderer(self.root)
         return self._card_renderer.render(request)
 
-    def server_close(self):
+    def close_services(self):
+        self._stopping.set()
         if self._box_panel and self._box_panel.search:
             self._box_panel.search.status(cancel=True)
-        try:
-            super().server_close()
-        finally:
-            self._screenshot_worker.close()
+        self._screenshot_worker.close()
 
     def _data_signature(self):
         """Detect changes made by the Maa scanner or an external support pack install."""
@@ -334,40 +319,6 @@ print(json.dumps(response, ensure_ascii=False, allow_nan=False))
         finally:
             self._bond_planning.release()
 
-    def stop(self):
-        if not self._stopping.is_set():
-            self._stopping.set()
-            threading.Thread(target=self.shutdown, name="battle-editor-shutdown", daemon=True).start()
-
-    LIFECYCLE_POLL = 1  # seconds between existing owner/idle checks
-
-    def monitor(self):
-        """PID and creation time survive Agent restarts without following a reused PID."""
-        while not self._stopping.wait(self.LIFECYCLE_POLL):
-            if self.owner_pid is not None:
-                try:
-                    import psutil
-                    process = psutil.Process(self.owner_pid)
-                    alive = process.is_running() and abs(process.create_time() - self.owner_created) <= 0.02 and process.exe() == self.owner_executable
-                    if process.status() == psutil.STATUS_ZOMBIE:
-                        alive = False
-                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                    alive = False
-                if not alive:
-                    logger.info("MXU 宿主已退出，停止编队编辑服务")
-                    self.stop()
-            elif time.monotonic() - self.last_activity >= self.idle_timeout:
-                logger.info("独立模式空闲超时，停止编队编辑服务")
-                self.stop()
-
-    def serve_forever(self, poll_interval=0.25):
-        watcher = threading.Thread(target=self.monitor, name="battle-editor-lifecycle", daemon=True)
-        watcher.start()
-        try:
-            super().serve_forever(poll_interval=poll_interval)
-        finally:
-            self._stopping.set()
-
     def import_source(self, source) -> dict:
         return self.import_chaldea(self.root, self.storage, self.validate, source)
 
@@ -451,6 +402,65 @@ json.dump({'data': data, 'questId': qid, 'teamId': tid}, sys.stdout, ensure_asci
         result = decode_json(proc.stdout.encode("utf-8"))
         return result | {"source": source, "validation": validate(result["data"])}
 
+
+class EditorHTTPServer(EditorServices, ThreadingHTTPServer):
+    # Closing the service waits for already accepted saves; their atomic writes finish.
+    daemon_threads = False
+    block_on_close = True
+    # POSIX needs SO_REUSEADDR to restart while closed HTTP sockets are in
+    # TIME_WAIT. Keep Windows' existing bind behavior; never enable SO_REUSEPORT.
+    allow_reuse_address = os.name != "nt"
+
+    def __init__(self, root: str | Path, port: int = DEFAULT_PORT, *, owner_pid: int | None = None, owner_created: float | None = None, idle_timeout: float = 3600, require_project_binding: bool = False):
+        EditorServices.__init__(self, root, owner_pid=owner_pid, owner_created=owner_created,
+                                idle_timeout=idle_timeout, require_project_binding=require_project_binding)
+        candidates = (self.root / "web/battle-editor/dist", self.root / "assets/web/battle-editor",
+                      self.root / "web/battle-editor")
+        self.static_root = next((directory for directory in candidates if (directory / "index.html").is_file() and not (directory / "src").is_dir()), None)
+        if self.static_root is None:
+            raise FileNotFoundError("编队编辑器静态产物缺失；请构建前端或重新安装完整资源包，不能直接托管 Vite 源码页面")
+        within(self.static_root, self.root)
+        ThreadingHTTPServer.__init__(self, ("127.0.0.1", port), EditorHandler)
+
+    def server_close(self):
+        try:
+            super().server_close()
+        finally:
+            self.close_services()
+
+    def stop(self):
+        if not self._stopping.is_set():
+            self._stopping.set()
+            threading.Thread(target=self.shutdown, name="battle-editor-shutdown", daemon=True).start()
+
+    LIFECYCLE_POLL = 1  # seconds between existing owner/idle checks
+
+    def monitor(self):
+        """PID and creation time survive Agent restarts without following a reused PID."""
+        while not self._stopping.wait(self.LIFECYCLE_POLL):
+            if self.owner_pid is not None:
+                try:
+                    import psutil
+                    process = psutil.Process(self.owner_pid)
+                    alive = process.is_running() and abs(process.create_time() - self.owner_created) <= 0.02 and process.exe() == self.owner_executable
+                    if process.status() == psutil.STATUS_ZOMBIE:
+                        alive = False
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                    alive = False
+                if not alive:
+                    logger.info("MXU 宿主已退出，停止编队编辑服务")
+                    self.stop()
+            elif time.monotonic() - self.last_activity >= self.idle_timeout:
+                logger.info("独立模式空闲超时，停止编队编辑服务")
+                self.stop()
+
+    def serve_forever(self, poll_interval=0.25):
+        watcher = threading.Thread(target=self.monitor, name="battle-editor-lifecycle", daemon=True)
+        watcher.start()
+        try:
+            super().serve_forever(poll_interval=poll_interval)
+        finally:
+            self._stopping.set()
 
 class EditorHandler(BaseHTTPRequestHandler):
     server: EditorHTTPServer

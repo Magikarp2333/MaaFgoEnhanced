@@ -1,0 +1,294 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'jobs.dart';
+import 'library.dart';
+import 'session.dart';
+import 'tasks.dart';
+import 'widgets.dart';
+import 'workshop/model.dart';
+import 'workshop/settings.dart';
+import 'workshop/panels.dart';
+import 'workshop/fields.dart';
+
+String policySummary(Json policy) {
+  final parts = <String>[];
+  for (final e in (policy['refills'] as Json? ?? {}).entries) {
+    if (e.value != 0) parts.add('${labels[e.key] ?? e.key} × ${e.value}');
+  }
+  if ((policy['seals'] ?? 0) > 0) parts.add('令咒 × ${policy['seals']}');
+  for (final e in (policy['flameLimits'] as Json? ?? {}).entries) {
+    if (e.value != 0) parts.add('${e.key} 号位梦火 × ${e.value}');
+  }
+  if (parts.isEmpty) parts.add('仅用自然 AP');
+  if ((policy['recovery'] as Map? ?? {}).isNotEmpty) parts.add('异常恢复已开启');
+  for (final e in (policy['drops'] as Json? ?? {}).entries) {
+    parts.add('掉落 ${e.key} × ${e.value} 时停止');
+  }
+  return parts.join('   ·   ');
+}
+
+/// Per-run limits are always explicit, even if a saved authorization
+/// is later increased. The server independently rechecks the policy.
+Json checkLimits(Json policy, Json limits) {
+  for (final field in ['refills', 'flameLimits']) {
+    final values = limits[field] as Json;
+    for (final e in values.entries) {
+      if (e.value is! int ||
+          e.value < 0 ||
+          e.value > (policy[field]?[e.key] ?? 0)) {
+        throw FormatException('${labels[e.key] ?? '${e.key} 号位'}超过授权额度');
+      }
+    }
+  }
+  if (limits['seals'] < 0 || limits['seals'] > (policy['seals'] ?? 0)) {
+    throw const FormatException('令咒超过授权额度');
+  }
+  if (limits['disableRecovery'] != true && policy['recovery'] == null) {
+    throw const FormatException('请先配置异常恢复');
+  }
+  for (final e in (limits['drops'] as Json? ?? {}).entries) {
+    if (e.value is! int ||
+        e.value <= 0 ||
+        e.value > (policy['drops']?[e.key] ?? 9999)) {
+      throw const FormatException('掉落目标不能超过已授权值');
+    }
+  }
+  return copyJson(limits);
+}
+
+class Resources extends StatefulWidget {
+  const Resources(this.w, this.onUse, {super.key});
+  final Workspace w;
+  final VoidCallback onUse;
+  @override
+  State<Resources> createState() => _ResourcesState();
+}
+
+class _ResourcesState extends State<Resources> {
+  Workspace get w => widget.w;
+  Json? item, inspection;
+  Json limits = safeLimits();
+  bool busy = false;
+  String? error;
+  @override
+  void initState() {
+    super.initState();
+    item = w.selected;
+    if (item != null) load(item!);
+  }
+
+  Future<void> load(Json row, {bool edit = false}) async {
+    if (busy) return;
+    setState(() {
+      item = row;
+      busy = true;
+      error = null;
+      inspection = null;
+    });
+    try {
+      final m = WorkshopModel(w);
+      if (edit) {
+        await m.loadCatalog();
+        await m.open(row['name']);
+        if (!mounted) return;
+        if (m.hash != row['hash']) throw const FormatException('方案已修改，请刷新方案库');
+        await policy(context, m);
+        w.clearLimits();
+      }
+      inspection = await m.tool('inspect', {
+        'name': row['name'],
+        'expectedHash': row['hash'],
+      });
+      limits = copyJson(w.limitsFor(row) ?? safeLimits());
+    } catch (e) {
+      error = message(e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> choose() async {
+    final row = await pickProject(context, w);
+    if (mounted && row != null) await load(row);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final info = inspection;
+    final valid = info?['binding'] == 'current';
+    final Json policy = valid ? info!['policy'] ?? {} : {};
+    final Json drops = limits['drops'] ??= <String, dynamic>{};
+    final canEdit = !busy && item != null && w.api is WorkshopGateway;
+    return ListView(
+      children: [
+        Panel(
+          stack([
+            Row(
+              children: [
+                Expanded(child: Text('同关周回额度', style: heading)),
+                Pill('默认仅自然 AP', color: sea),
+              ],
+            ),
+            Text('每个方案独立授权。这里可以收紧下一次周回的用量，启动前仍需核对预检结果。', style: caption),
+            flow([
+              action(
+                item == null ? '选择方案' : titleOf(item!),
+                busy ? null : choose,
+                icon: Icons.folder_open_rounded,
+              ),
+              if (item != null) ...[
+                action(
+                  '编辑本机授权',
+                  canEdit ? () => load(item!, edit: true) : null,
+                  icon: Icons.tune_rounded,
+                ),
+                IconButton(
+                  tooltip: '重新读取',
+                  onPressed: busy ? null : () => load(item!),
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
+            ]),
+            if (busy) const LinearProgressIndicator(),
+            if (error != null) Text(error!, style: TextStyle(color: bad)),
+            if (info != null) ...[
+              Text(
+                valid
+                    ? '已绑定当前版本  ·  ${policySummary(policy)}'
+                    : info['binding'] == 'stale'
+                    ? '方案已更新，原授权已失效'
+                    : '当前方案没有有效授权',
+                style: strong,
+              ),
+              if ((info['blockers'] as List? ?? []).isNotEmpty)
+                Text(
+                  info['blockers'].join('\n'),
+                  style: TextStyle(color: amber),
+                ),
+              if ((info['templates'] as List? ?? []).isNotEmpty)
+                group('识别模板检查', [reportView(info['templates'])]),
+            ],
+          ]),
+        ),
+        if (info != null) ...[
+          gap,
+          Panel(
+            KeyedSubtree(
+              key: ObjectKey(limits),
+              child: stack([
+                Text('本次任务', style: heading),
+                if (valid)
+                  Text('数量留空即为 0。补体按已授权的优先级执行，不能突破库存底线。', style: caption),
+                for (final key in ['refills', 'flameLimits'])
+                  if ((policy[key] as Map? ?? {}).isNotEmpty) ...[
+                    Text(key == 'refills' ? '补充 AP' : '使用梦火', style: strong),
+                    flow([
+                      for (final e in (policy[key] as Json).entries)
+                        if (e.value > 0)
+                          digits(
+                            '${key == 'refills' ? labels[e.key] ?? e.key : '${e.key} 号位'}  /  ${e.value}',
+                            limits[key][e.key],
+                            (v) => optional(limits[key], e.key, v),
+                            width: 160,
+                            length: 4,
+                          ),
+                    ]),
+                    if (key == 'refills' &&
+                        (policy['refillReserves'] as Map? ?? {}).isNotEmpty)
+                      Text(
+                        '保留  ${[for (final e in (policy['refillReserves'] as Json).entries) '${labels[e.key] ?? e.key} × ${e.value}'].join('、')}',
+                        style: caption,
+                      ),
+                    if (key == 'flameLimits') reportView(policy['flames']),
+                  ],
+                if ((policy['seals'] ?? 0) > 0)
+                  digits(
+                    '令咒 / ${policy['seals']}',
+                    limits['seals'],
+                    (v) => limits['seals'] = v ?? 0,
+                  ),
+                if (policy['recovery'] != null)
+                  toggle(
+                    '允许按已保存的设置恢复游戏',
+                    limits['disableRecovery'] != true,
+                    (v) => setState(() => limits['disableRecovery'] = !v),
+                  ),
+                group('掉落停止目标', [
+                  Text('保留原方案的掉落目标，可额外添加或提前停止。', style: caption),
+                  for (final k in {
+                    ...(policy['drops'] as Json? ?? {}).keys,
+                    ...drops.keys,
+                  })
+                    Row(
+                      key: ValueKey(k),
+                      children: [
+                        Expanded(child: Text(k)),
+                        digits(
+                          '数量',
+                          drops[k] ?? policy['drops']?[k],
+                          (v) => optional(drops, k, v),
+                          length: 4,
+                        ),
+                        if (policy['drops']?[k] == null)
+                          IconButton(
+                            onPressed: () => setState(() => drops.remove(k)),
+                            icon: const Icon(Icons.close),
+                          ),
+                      ],
+                    ),
+                  action('添加图标', () async {
+                    final k = await prompt(
+                      context,
+                      '掉落图标名',
+                      '',
+                      note: '填写本地掉落模板名称，不含 .png 后缀',
+                    );
+                    if (k != null && mounted) {
+                      setState(() => drops.putIfAbsent(k, () => 1));
+                    }
+                  }),
+                ]),
+                flow([
+                  FilledButton.icon(
+                    icon: const Icon(Icons.arrow_forward_rounded),
+                    onPressed: () {
+                      try {
+                        w.setLimits(item!, checkLimits(policy, limits));
+                        w.draft
+                          ..task = Task.battle
+                          ..project = item!['name']
+                          ..automatic = false
+                          ..useCurrent = false;
+                        widget.onUse();
+                      } catch (e) {
+                        toast(context, message(e));
+                      }
+                    },
+                    label: const Text('带入任务中心'),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      w.clearLimits();
+                      setState(() => limits = safeLimits());
+                    },
+                    child: const Text('恢复仅自然 AP'),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+        ],
+        gap,
+        Panel(
+          stack([
+            Text('额度何时生效', style: strong),
+            Text(
+              '带入任务中心只影响这份方案当前版本的下一次同关周回。任务提交后清除本次选择。自动配队的验证作业会按后端规则关闭额外消耗。',
+              style: caption,
+            ),
+          ]),
+        ),
+      ],
+    );
+  }
+}

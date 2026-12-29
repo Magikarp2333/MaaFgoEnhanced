@@ -90,6 +90,33 @@ WRITES = {"create_project", "update_project", "favorite", "save_draft", "reset_w
           "plan_mxu_tasks", "write_plan", "optimize_bond"}
 
 
+# UI hints for the union of native job options. These are presentation data
+# only. Every request still goes through build_job and its individual checks.
+def job_forms():
+    farm = [*LIMITS, "maxAP", "rotation", "offline", "exclude", "jpEnemyHashes"]
+    return {
+        "battle": {"title": "同关周回", "project": "required",
+                   "fields": ["count", "automatic", "useCurrentTeam", "stopOnBondMax",
+                              "supportRefreshInterval", "spectrumAlpha", "limits"]},
+        "formation": {"title": "仅编队", "project": "required",
+                      "fields": ["autoEquip", "substituteSupport"]},
+        "weekly": {"title": "御主周常", "cn": True, "required": ["count", "maxAP"],
+                   "fields": [*farm, "weeklyStrategy", "maxWarId", "questIds"]},
+        "farm_rotate": {"title": "满绊轮换", "cn": True, "required": ["count", "maxAP", "questId"],
+                        "fields": ["questId", "phase", *farm]},
+        "story": {"title": "推进主线", "cn": True, "fields": ["count", "bondHandling"]},
+        "strengthening": {"title": "强化关卡", "cn": True, "fields": ["count", "bondHandling"]},
+        "inventory": {"title": "扫描 BOX", "fields": ["importScope", "boxStage", "pageLimit",
+                                                   "detailLimit", "scope", "bondOnly"]},
+        "project": {"title": "组合任务", "required": ["tasks"], "fields": ["tasks", "confirmRisks"]},
+        "tower": {"title": "爬塔", "project": "optional", "required": ["limit"], "fields": ["limit"]},
+        "ooku": {"title": "大奥", "project": "optional", "required": ["limit"], "fields": ["limit", "skip"]},
+        "chocolate": {"title": "巧克力兑换", "required": ["limit"], "fields": ["limit", "side", "ten", "skip"]},
+        "mine": {"title": "挖矿", "required": ["limit"],
+                 "fields": ["limit", "oneClick", "items", "bonuses", "probe", "resets"]},
+    }
+
+
 def job_options_schema(draft):
     props = {k: {"type": "boolean"} for k in ("automatic", "useCurrentTeam", "stopOnBondMax", "autoEquip", "substituteSupport", "bondOnly",
                                               "skip", "ten", "oneClick", "probe")}
@@ -164,6 +191,7 @@ def project_tools(draft, request):
             props["fusion"].update(properties={k: {"type": "boolean"} for k in ("cards", "np", "equip")},
                                   additionalProperties=False, description="仅本次运行。普通卡与宝具仅限国服。")
             props["options"] = job_options_schema(draft)
+            props["options"]["x-job-forms"] = job_forms()
         if key == "start":
             props["count"].update(minimum=1, maximum=999)
         if key == "job_history":

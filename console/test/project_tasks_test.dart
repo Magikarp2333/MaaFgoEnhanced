@@ -1,0 +1,464 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:maafgo_enhanced/project_schema.dart';
+import 'package:maafgo_enhanced/project_tasks.dart';
+import 'package:maafgo_enhanced/session.dart';
+import 'package:maafgo_enhanced/tasks.dart';
+import 'package:maafgo_enhanced/widgets.dart';
+
+class _Catalog implements Gateway {
+  final calls = <Json>[];
+  final tasks = <Json>[
+    {
+      'name': '未发布任务',
+      'available': true,
+      'options': ['类型'],
+      'description': '示例',
+    },
+    {'name': '日服限定', 'available': false, 'options': []},
+    {'name': '__MXU_SLEEP__', 'label': '倒计时', 'builtin': true},
+    {'name': '__MXU_NOTIFY__', 'label': '系统通知', 'builtin': true},
+    {'name': '__MXU_KILLPROC__', 'label': '结束进程', 'builtin': true},
+    {'name': '__MXU_POWER__', 'label': '电脑操作', 'builtin': true},
+    {
+      'name': projectEditor,
+      'available': true,
+      'options': [editorOption],
+    },
+    for (int i = 0; i < 50; i++)
+      {'name': '新任务$i', 'options': [], 'available': true},
+  ];
+  final options = <String, Json>{
+    '类型': {
+      'type': 'select',
+      'default': 'a',
+      'cases': [
+        {'name': 'a', 'label': '默认模式'},
+        {
+          'name': 'b',
+          'label': '自定义模式',
+          'option': ['二级开关', '候选列表'],
+        },
+      ],
+    },
+    '二级开关': {
+      'type': 'switch',
+      'default': 'No',
+      'cases': [
+        {
+          'name': 'Yes',
+          'option': ['输入组', '本机文件'],
+        },
+        {'name': 'No'},
+      ],
+    },
+    '输入组': {
+      'type': 'input',
+      'default': {'a': '3', 'b': '5'},
+      'cases': [
+        {
+          'name': 'a',
+          'label': '行动次数',
+          'pipeline_type': 'int',
+          'verify': r'^[1-9]\d*$',
+        },
+        {'name': 'b', 'label': '角色编号', 'pipeline_type': 'int'},
+      ],
+    },
+    '本机文件': {
+      'type': 'scan_select',
+      'default': '',
+      'cases': [
+        {'name': '预设.json'},
+      ],
+    },
+    '候选列表': {
+      'type': 'checkbox',
+      'default': [],
+      'cases': [
+        for (int i = 0; i <= 100; i++) {'name': '编号 $i'},
+      ],
+    },
+    editorOption: {
+      'type': 'select',
+      'default': 'open',
+      'cases': [
+        {'name': 'open'},
+        {'name': 'stop'},
+      ],
+    },
+    '强化从者-全从者列表': {
+      'type': 'select',
+      'default': '甲',
+      'cases': [
+        {'name': '甲'},
+        {'name': '乙'},
+      ],
+    },
+  };
+  final builtins = <String, List<Json>>{
+    '__MXU_SLEEP__': [
+      {
+        'type': 'input',
+        'name': '__MXU_SLEEP_OPTION__',
+        'description': '等待秒数',
+        'default': 5,
+        'fields': ['sleep_time'],
+      },
+    ],
+    '__MXU_NOTIFY__': [
+      {
+        'type': 'input',
+        'name': '__MXU_NOTIFY_OPTION__',
+        'description': '本机系统通知',
+        'default': {'title': '通知', 'body': ''},
+        'fields': ['title', 'body'],
+      },
+    ],
+    '__MXU_KILLPROC__': [
+      {
+        'type': 'switch',
+        'name': 'self',
+        'default': true,
+        'description': '结束当前队列',
+        'fields': ['self'],
+      },
+      {
+        'type': 'select',
+        'name': 'program',
+        'default': null,
+        'description': '许可程序',
+        'fields': ['program'],
+        'cases': [
+          {'name': '预设程序'},
+        ],
+      },
+    ],
+    '__MXU_POWER__': [
+      {
+        'name': 'power',
+        'type': 'select',
+        'default': null,
+        'fields': ['action'],
+        'allowed': ['mute'],
+        'description': '允许的操作',
+        'cases': [
+          {'name': 'mute'},
+          {'name': 'shutdown'},
+        ],
+      },
+    ],
+  };
+  @override
+  Future<Json> call(String name, Json args) async {
+    expect(name, 'inspect_mxu_task');
+    expect(args['instance_id'], 'native');
+    expect(args['page_size'], 50);
+    calls.add(args);
+    final spec = options[args['option']];
+    final list = spec == null
+        ? builtins[args['task']] ?? tasks
+        : rows(spec['cases']);
+    final page = args['page'] as int;
+    return {
+      'instance': args['instance'],
+      'mode': 'native',
+      'total': list.length,
+      'page': page,
+      if (spec != null)
+        'option': <String, dynamic>{
+          'name': args['option'],
+          'type': spec['type'],
+          'default': spec['default'],
+        },
+      'items': list.skip((page - 1) * 50).take(50).toList(),
+    };
+  }
+
+  @override
+  Future<void> close() async {}
+  @override
+  Future<Json> catalog(Json _) async =>
+      throw StateError('unexpected collection request');
+  @override
+  String? portrait(int id, bool equip) => null;
+}
+
+class _Bundled extends _Catalog implements WorkshopGateway {
+  bool fail = false;
+  @override
+  Future<Json> workshop(Json device, String method, Json args) async {
+    expect(method, 'projectMetadata');
+    if (fail) throw const FormatException('旧版服务');
+    return {
+      'task': args['task'],
+      'roots': ['新增开关'],
+      'fields': {
+        '新增开关': <String, dynamic>{
+          'option': <String, dynamic>{
+            'name': '新增开关',
+            'type': 'switch',
+            'default': 'Yes',
+          },
+          'items': [
+            {
+              'name': 'Yes',
+              'option': ['本机文件'],
+            },
+            {'name': 'No'},
+          ],
+        },
+      },
+    };
+  }
+}
+
+Future<void> _click(WidgetTester t, String label) async {
+  final f = find.text(label).last;
+  await t.ensureVisible(f);
+  await t.tap(f);
+  await t.pumpAndSettle();
+}
+
+void main() {
+  late _Catalog api;
+  late ProjectCatalog catalog;
+  late Workspace workspace;
+  setUp(() {
+    api = _Catalog();
+    workspace = Workspace(api, true, {'instance': 'profile-a', 'layer': 'cn'});
+    catalog = ProjectCatalog(workspace);
+  });
+  test(
+    'catalogue follows live edges and pagination, strips inactive branches',
+    () async {
+      final all = await catalog.tasks();
+      expect(all.last['name'], '新任务49');
+      final form = ProjectForm(catalog, all.first);
+      await form.resolve();
+      expect(form.fields.map((f) => f.key), ['类型']);
+      form.values['类型'] = 'b';
+      await form.resolve();
+      expect(form.fields.last.cases.length, 101);
+      expect(form.fields.map((e) => e.key), ['类型', '二级开关', '候选列表']);
+      form.values.addAll({
+        '二级开关': 'Yes',
+        '候选列表': ['编号 100'],
+        '本机文件': '预设.json',
+        '输入组': {'a': 'x', 'b': '6'},
+      });
+      await form.resolve();
+      expect(form.issues().keys, ['输入组']);
+      form.values['输入组']['a'] = '2';
+      final step = form.save();
+      expect(step['options']['输入组']['b'], '6');
+      expect(step['options']['候选列表'], ['编号 100']);
+      form.values['类型'] = 'a';
+      await form.resolve();
+      expect(form.save()['options'], {'类型': 'a'});
+      expect(api.calls.every((a) => a['instance'] == 'profile-a'), true);
+    },
+  );
+  test('sensitive default target must be explicit and omitted permissions stay blocked', () async {
+    final f = ProjectForm(catalog, {
+      'name': '强化从者',
+      'options': ['强化从者-全从者列表'],
+    });
+    await f.resolve();
+    expect(f.save, throwsFormatException);
+    f.values['强化从者-全从者列表'] = '乙';
+    expect(f.save()['options'], {'强化从者-全从者列表': '乙'});
+    final power = ProjectForm(catalog, api.tasks[5]);
+    await power.resolve();
+    power.values['power'] = 'shutdown';
+    expect(power.save, throwsFormatException);
+    power.values['power'] = 'mute';
+    expect(power.save()['options'], {'power': 'mute'});
+    final kill = ProjectForm(catalog, api.tasks[4]);
+    await kill.resolve();
+    expect(kill.fields.length, 1);
+    kill.values['self'] = false;
+    await kill.resolve();
+    expect(kill.fields.length, 2);
+    expect(kill.save, throwsFormatException);
+    kill.values['program'] = '预设程序';
+    kill.values['self'] = true;
+    await kill.resolve();
+    expect(kill.save()['options'].containsKey('program'), false);
+  });
+  test(
+    'project preview is detached and never includes saved authorization',
+    () {
+      final steps = <Json>[
+        {
+          'name': '未发布任务',
+          'options': {'类型': 'a'},
+          'confirmRisks': ['sell'],
+          'planId': 'old',
+        },
+      ];
+      final preview = projectRequest(steps, api.tasks);
+      steps.first['options']['类型'] = 'b';
+      expect(preview, {
+        'kind': 'project',
+        'options': {
+          'tasks': [
+            {
+              'name': '未发布任务',
+              'options': {'类型': 'a'},
+            },
+          ],
+        },
+      });
+      expect(
+        () => projectRequest([
+          {'name': '日服限定', 'options': {}},
+        ], api.tasks),
+        throwsFormatException,
+      );
+      expect(
+        () => projectRequest([
+          {'name': projectEditor, 'options': {}},
+        ], api.tasks),
+        throwsFormatException,
+      );
+      expect(
+        () => projectRequest(List.filled(101, steps.first), api.tasks),
+        throwsFormatException,
+      );
+    },
+  );
+  test(
+    'bundled fields use live file scans and fall back to the native inspector',
+    () async {
+      final backend = _Bundled();
+      final directory = ProjectCatalog(
+        Workspace(backend, true, {'instance': 'new', 'layer': 'cn'}),
+      );
+      final form = ProjectForm(directory, backend.tasks.first);
+      await form.resolve();
+      expect(form.fields.map((f) => f.key), ['新增开关', '本机文件']);
+      expect(backend.calls.single['option'], '本机文件');
+      backend.fail = true;
+      final fallback = ProjectForm(directory, backend.tasks.first);
+      await fallback.resolve();
+      expect(fallback.fields.single.key, '类型');
+    },
+  );
+  testWidgets(
+    'level-up mode remains explicit and custom levels expand dynamically',
+    (t) async {
+      const mode = '从者技能强化模式';
+      api.tasks.insert(0, {
+        'name': '技能升级',
+        'options': [mode],
+      });
+      api.options[mode] = {
+        'type': 'select',
+        'default': 'all',
+        'cases': [
+          {'name': 'all', 'label': '强化全部技能到满级'},
+          {
+            'name': 'custom',
+            'label': '强化指定技能到指定级',
+            'option': ['技能1等级', '技能2等级', '技能3等级'],
+          },
+        ],
+      };
+      for (final i in [1, 2, 3]) {
+        api.options['技能$i等级'] = {
+          'type': 'select',
+          'default': '1',
+          'cases': [
+            for (int j = 1; j <= 10; j++) {'name': '$j'},
+          ],
+        };
+      }
+      await t.pumpWidget(
+        MaterialApp(
+          theme: consoleTheme(),
+          home: Scaffold(body: ProjectTasks(workspace, preview: (_) async {})),
+        ),
+      );
+      await t.pumpAndSettle();
+      await _click(t, '技能升级');
+      await _click(t, '加入组合');
+      expect(workspace.projectDraft, isEmpty);
+      await t.tap(find.byType(DropdownButtonFormField<String>).first);
+      await t.pumpAndSettle();
+      await _click(t, '强化指定技能到指定级');
+      for (final i in [1, 2, 3]) {
+        expect(find.text('技能$i等级'), findsOneWidget);
+      }
+      await _click(t, '加入组合');
+      expect(workspace.projectDraft.single['options'], {mode: 'custom'});
+    },
+  );
+  for (final width in [360.0, 1180.0]) {
+    testWidgets('compose, clone, reorder, edit and preview at $width', (
+      t,
+    ) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 780);
+      addTearDown(t.view.reset);
+      Json? request;
+      var workshop = false;
+      await t.pumpWidget(
+        MaterialApp(
+          theme: consoleTheme(),
+          home: Scaffold(
+            body: ProjectTasks(
+              workspace,
+              preview: (r) async {
+                request = r;
+              },
+              openWorkshop: () {
+                workshop = true;
+              },
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await _click(t, '未发布任务');
+      await _click(t, '默认模式');
+      await _click(t, '自定义模式');
+      await _click(t, '二级开关');
+      expect(find.text('行动次数'), findsOneWidget);
+      await _click(t, '选择（可多选）');
+      await t.enterText(find.byType(TextField).last, '100');
+      await t.pumpAndSettle();
+      await _click(t, '编号 100');
+      await _click(t, '应用选择');
+      await _click(t, '加入组合');
+      expect(workspace.projectDraft.first['options']['候选列表'], ['编号 100']);
+      if (width < 730) await _click(t, '任务库');
+      await _click(t, '倒计时');
+      await t.enterText(find.byType(TextFormField).last, '20');
+      await _click(t, '加入组合');
+      expect(workspace.projectDraft.length, 2);
+      await t.tap(find.byTooltip('操作第 2 步'));
+      await t.pumpAndSettle();
+      await _click(t, '上移');
+      await t.tap(find.byTooltip('操作第 1 步'));
+      await t.pumpAndSettle();
+      await _click(t, '复制步骤');
+      await t.tap(find.byTooltip('操作第 1 步'));
+      await t.pumpAndSettle();
+      await _click(t, '修改参数');
+      await t.enterText(find.byType(TextFormField).last, '7');
+      await _click(t, '保存更改');
+      await _click(t, '预检组合');
+      final steps = rows(request!['options']['tasks']);
+      expect(steps.length, 3);
+      expect(steps[0]['options']['__MXU_SLEEP_OPTION__'], '7');
+      expect(steps[1]['options']['__MXU_SLEEP_OPTION__'], '20');
+      if (width < 730) await _click(t, '任务库');
+      await _click(t, '编队工坊');
+      await _click(t, '进入工坊');
+      expect(workshop, true);
+      expect(workspace.projectDraft.length, 3);
+      expect(t.takeException(), isNull);
+    });
+  }
+}

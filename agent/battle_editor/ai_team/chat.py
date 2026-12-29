@@ -248,7 +248,7 @@ def _record_event(turn, event, data):
 
 def chat_events(root, conversation_id, message, *, connected, catalog=None, cost_limit=None, plan=EMPTY_PLAN,
                 bond_team=None, bond_planner=None, team_import=None, thinking=None, check_preview=None, stream=False,
-                resume_preview=True):
+                resume_preview=True, session_settings=None):
     """Yield (event, data) to the SSE handler. Closing the generator also closes its turn.
 
     thinking overrides the MXU thinking level for this request; None keeps the MXU setting.
@@ -258,7 +258,7 @@ def chat_events(root, conversation_id, message, *, connected, catalog=None, cost
         if not isinstance(message, str) or not message.strip():
             raise EditorError("ai_team_message", "请输入组队需求。")
         plan = plan_summary(plan)
-        settings = load_settings(root)
+        settings = session_settings or load_settings(root)
         if settings.problem:
             raise EditorError("ai_team_model", settings.problem, 422)
         if thinking is not None:
