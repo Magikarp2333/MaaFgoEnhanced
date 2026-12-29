@@ -292,6 +292,8 @@ class AutoBattleRepeatAction(CustomAction):
                     "enabled": True, "next": ["进本-点击上一次关卡"],
                     "timeout": 12000, "on_error": [],
                 }
+            if same_quest and not (raid_guard or check_inventory or inner_param.get("farm_strict")):
+                repeat.repeat_pacing(round_override, reenter=check_party and not is_first)
             if presets:
                 preset = presets[i]
                 source = {"chaldea_import_source": str(preset)}

@@ -162,6 +162,34 @@ def finale_inventory_routes(node_data, *, raid_guard=False) -> dict:
     return routes
 
 
+def repeat_pacing(override, *, reenter=False):
+    """只改本场的空转延时，不触碰结算观察、已有后继、点击次数或资源额度。"""
+    for name in (
+        "执行战斗结束_不回主界面", "执行战斗结束_连续出击继续",
+        "结束战斗_不回主界面", "结束战斗_连续出击继续",
+        "结算-关闭后返回复核", "结算-关闭后返回复核_继续",
+        "可能已经结束战斗_不回主界面", "进本流程",
+        "原生战斗-校验茶壶", "执行手动编队检查",
+    ):
+        # round_override 浅拷贝了公共配置，不能将某一场的修改带往后续场次。
+        override[name] = {"pre_delay": 0, "post_delay": 0, **override.get(name, {})}
+    if not reenter:
+        return
+    # 逐场核队仍由「上次执行」重进，不能走会跳过编队页的直接连续出击。
+    # 确认弹窗包含持续动效，保留原 500ms 缓冲，之后尽快转交正向模板。
+    override["点击关卡"].update(pre_delay=0, post_delay=0)
+    override["原生自动战斗调度"].update(pre_delay=0, post_delay=0)
+    for name in ("执行进本", "进本-队伍确认"):
+        override[name] = {"pre_delay": 0, "post_delay": 0, **override.get(name, {})}
+    override["进本-点击上一次关卡"] = {
+        "post_wait_freezes": {"time": 200, "timeout": 900, "rate_limit": 100},
+    }
+    # 已完成过的同关重进不盲点加载画面；保留已识别剧情、助战、断线和补体检查。
+    override["进本-盲点跳过剧情"] = {"enabled": False}
+    override["进本-点击任务开始"] = {"post_delay": 400}
+    override["执行手动编队检查"]["attach"] = {"repeat_recheck": True}
+
+
 def continuous_entry_override(node_data, *, check_inventory=False) -> dict:
     """仅在后续场次调整共享关卡节点，沿用当前任务选定的助战方式。"""
     support = support_node(node_data)

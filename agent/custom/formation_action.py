@@ -2781,6 +2781,29 @@ class AutoFormationFromChaldea(CustomAction):
 class ValidateFormationFromChaldea(AutoFormationFromChaldea):
     """核对当前编队；仅在从者相同而位置不同时执行换位。"""
 
+    trial_grand_slot_repair_enabled = False
+
+    def _ready_repeat_party(self):
+        """同关重进时用两次新截图证明队伍已加载；疑似空位、错位仍走原等待。"""
+        if (not self._cn_copy_list or len(self.expected) != 6 or
+                sum(s["kind"] == "LOCAL" for s in self.expected) != 5 or
+                any(self._needs_copy_review(s) for s in self.expected)):
+            return None
+        for attempt in range(2):
+            if attempt:
+                time.sleep(SLOT_LAYOUT_VERIFY_INTERVAL_SECONDS)
+            if self.context.tasker.stopping:
+                return None
+            layout = self._confirmation_slots(self._shot())
+            if not layout or self._first_mismatch(layout) is not None:
+                return None
+            # 未指定助战时 Chaldea 用 EMPTY 占位，仍要求正向识别到助战标记。
+            if any(slot["kind"] != ("LOCAL" if want["kind"] == "LOCAL" else "SUPPORT")
+                   for slot, want in zip(layout, self.expected)):
+                return None
+        mfaalog.info("[手动编队] 同关重进两帧已确认五名自有从者及助战位")
+        return layout
+
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         entered_at = time.monotonic()
         self._release_run_images()
@@ -2833,9 +2856,14 @@ class ValidateFormationFromChaldea(AutoFormationFromChaldea):
                 self._fail("not_on_formation_page: 未稳定识别到编队确认页或编辑页")
                 return CustomAction.RunResult(success=False)
 
-            if page_state == "confirm" and not self._wait_initial_load(entered_at):
-                return CustomAction.RunResult(success=False)
-            current = self._detect_slots_stable()
+            current = None
+            if (page_state == "confirm" and update and rotation is None
+                    and attach.get("repeat_recheck") is True):
+                current = self._ready_repeat_party()
+            if current is None:
+                if page_state == "confirm" and not self._wait_initial_load(entered_at):
+                    return CustomAction.RunResult(success=False)
+                current = self._detect_slots_stable()
             if current is None:
                 return CustomAction.RunResult(success=False)
             self._log_layout("手动检查初始", current)

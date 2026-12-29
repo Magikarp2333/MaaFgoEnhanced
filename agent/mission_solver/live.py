@@ -10,7 +10,7 @@ def _clean(text):
     return re.sub(r"[^0-9a-z\u3400-\u9fff]", "", unicodedata.normalize("NFKC", text).lower())
 
 
-def read_rows(goals, words, *, required=None):
+def read_rows(goals, words, *, required=None, weekly_panel=False, counter_matches=None, retry_rows=None):
     """Require both the mission text and its own counter, never rely on list order."""
     labels = {g["id"]: _clean(re.split(r"[（(]", g["description"])[0]) for g in goals}
     rows, counters = [], []
@@ -18,6 +18,10 @@ def read_rows(goals, words, *, required=None):
         if word["score"] < .80:
             continue
         x, y, w, h = word["box"]
+        # 1280×720 CN list. Keep the reward column, narrator and 0/7 header
+        # out of wrapped descriptions and progress counters.
+        if weekly_panel and not (588 <= x < 1000 and 237 <= y < 710):
+            continue
         text = unicodedata.normalize("NFKC", word["text"]).strip()
         matches = list(re.finditer(r"(?<!\d)(\d{1,4})\s*/\s*(\d{1,4})(?!\d)", text))
         if len(matches) == 1:
@@ -46,8 +50,11 @@ def read_rows(goals, words, *, required=None):
             break
     readings = {}
     for cy, pair in counters:
+        # On the CN panel a short label can match on the first line,
+        # with the counter 80–84 px below it. Consecutive cards are ~156 px apart.
+        gap = 96 if weekly_panel else 70
         nearby = sorted((max(0, top-cy, cy-bottom), key)
-                        for key, (top, bottom) in found.items() if top-25 <= cy <= bottom+70)
+                        for key, (top, bottom) in found.items() if top-25 <= cy <= bottom+gap)
         if not nearby or (len(nearby) > 1 and nearby[1][0]-nearby[0][0] < 15):
             continue
         key = nearby[0][1]
@@ -57,10 +64,41 @@ def read_rows(goals, words, *, required=None):
         total = next(g["count"] for g in goals if g["id"] == key)
         if pair and (pair[1] != total or pair[0] > total):
             raise ValueError("周常计数与任务描述不一致")
+        if counter_matches and not counter_matches(key, cy, pair[0] if pair else total, total):
+            continue
         left = total - pair[0] if pair else 0
         if readings.setdefault(key, left) != left:
             raise ValueError("同一任务的读数冲突")
+    if weekly_panel and retry_rows is not None:
+        # The narrator overlaps the leading digit below y=510. A clipped
+        # fraction such as "/15" has no counter box, so use the title anchor.
+        for key, (top, _) in found.items():
+            if top >= 428 and key not in readings and (required is None or key in required):
+                retry_rows[key] = top
     return readings
+
+
+def shared_progress(goals, confirmed, required):
+    """Use only confirmed counters from the same weekly condition, never list order."""
+    result = dict(confirmed)
+    for source in goals:
+        detail = source.get("detailId")
+        key = source["id"]
+        if type(detail) is not int or detail <= 0 or key not in confirmed:
+            continue
+        current = source["count"] - confirmed[key]
+        for goal in goals:
+            target = goal["id"]
+            if target not in required or goal.get("detailId") != detail:
+                continue
+            # A completed bar is a lower bound. 15/15 cannot tell us how
+            # far 30 went, but a visible 2/15 also proves 2/30 on a locked card.
+            if confirmed[key] == 0 and goal["count"] > current:
+                continue
+            left = max(0, goal["count"] - current)
+            if result.setdefault(target, left) != left:
+                raise ValueError("同一周常条件的累计进度冲突")
+    return {key: value for key, value in result.items() if key in required}
 
 
 def validate_reading(goals, remaining, previous=None):

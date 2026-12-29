@@ -75,6 +75,37 @@ class Readings(unittest.TestCase):
                 self.assertEqual(entry, "章节导航")
                 self.assertEqual(overrides[-1][select]["next"], ["关卡选择-确认进入助战界面"])
 
+    def test_bordeaux_punctuation_alias_requires_exact_id_target_and_unique_title(self):
+        qid = 93000110
+        index = dict(id=qid, warId=101, name="美酒，干杯", phase=3, ap=7,
+                     openedAt=0, closedAt=2147483647)
+        case = dict(name="美酒干杯", pipeline_override={
+            "地图坐标导航": {"attach": {"quests": "波尔多"}},
+            "关卡选择": {"template": "map/Orleans/美酒干杯.png"}})
+        cases = [case]
+        rows = [index]
+        with patch.object(routes, "_load_json", return_value=rows), patch.object(
+                routes.json, "loads", return_value={"option": {
+                    title: {"cases": cases} for title in ("冬木", "奥尔良")}}):
+            def available():
+                return routes.available(ROOT, DAY, [qid], max_war=101)
+
+            stage = available()[qid]
+            self.assertEqual(stage["name"], "美酒，干杯")
+            self.assertEqual(stage["optionName"], "美酒干杯")
+            cases.append(dict(case, name=index["name"]))
+            self.assertNotIn(qid, available())
+            cases.pop()
+            rows.append(dict(index, id=93000111, name=case["name"]))
+            self.assertNotIn(qid, available())
+            rows.pop()
+            with patch.dict(case["pipeline_override"]["关卡选择"], template="map/Orleans/其他.png"):
+                self.assertNotIn(qid, available())
+            with patch.dict(case["pipeline_override"]["地图坐标导航"]["attach"], quests="马赛"):
+                self.assertNotIn(qid, available())
+            qid = index["id"] = 93000111
+            self.assertNotIn(qid, available())
+
     def test_ambiguous_support_and_mismatched_evidence_block_rotation(self):
         own = [dict(svtId=i, supportType="none") for i in (1, 2, 4, 5, 6)]
         data = dict(team=dict(onFieldSvts=own[:2]+[dict(svtId=3, supportType="friend")], backupSvts=own[2:]))

@@ -55,6 +55,9 @@ from platform_waits import is_android, platform_timeout
 
 # 选完卡后等攻击动画结束（部分长演出可能超过 60s，留足余量）
 _ANIMATION_TIMEOUT_S = 120.0
+# 仅在出卡回执齐全时降低任务完成和剧情兜底的检查频率。普攻通常更短。
+_NP_OCR_INTERVAL_S = 3.0
+_FACE_OCR_INTERVAL_S = 2.0
 # 已进入战斗后，意外 UNKNOWN 的最大等待。
 _UNKNOWN_TIMEOUT_S = 30.0
 # 两次选卡之间留出卡牌选中态的渲染时间。
@@ -97,6 +100,7 @@ _ENEMY_TARGET_READY_TIMEOUT_S = platform_timeout(5.0, 20.0)   # 动画收尾后�
 _SPECIAL_SKILL_GROUP_BY_ROOT = {group.root: group for group in SPECIAL_SKILL_GROUPS}
 
 _TERMINAL_OR_MAIN = (Scene.MAIN_BATTLE, Scene.VICTORY, Scene.DEFEAT)
+_ATTACK_SCENES = (Scene.COMMAND_SELECTION, *_TERMINAL_OR_MAIN)
 _KNOWN_SCENES = (Scene.MAIN_BATTLE, Scene.COMMAND_SELECTION, Scene.ORDER_CHANGE, Scene.VICTORY, Scene.DEFEAT)
 _SWAP_SKILL_RETURN_SCENES = (Scene.ORDER_CHANGE, Scene.MAIN_BATTLE)
 
@@ -191,6 +195,7 @@ class AutoBattleRuntime:
     # 最近的主界面截图和同帧已读出的状态。技能返回时仅保存截图，按需核对施法者。
     _skill_frontline_observation: tuple[BattleState | None, object | None] = (None, None)
     _wait_counts: Counter[str] | None = None
+    _submitted_attack: PrimitiveKind | None = None
 
     def __init__(self, context, controller, decider: Decider, profile: StrategyProfile,
                  battle_policy: BattlePolicy | None = None, *,
@@ -318,6 +323,11 @@ class AutoBattleRuntime:
             return self._tactical.decide(state)
         if self._extra and self._extra.current is not None:
             return self.decider.decide_turn(state, self._turn_index, self._extra.current)
+        easy = getattr(self, "easy_free", None)
+        if easy is not None and self.decider.plan is None and not self.farm_strict:
+            action = easy.decide(self, state)
+            if action is not None:
+                return action
         return self.decider.decide(state, turn_index=self._turn_index)
 
     def _needs_card_fallback(self, state):
@@ -529,7 +539,8 @@ class AutoBattleRuntime:
                 f"[AutoBattle] wait_stats skill_waits={counts['skill_waits']} skill_frames={counts['skill_frames']} "
                 f"skill_full_checks={counts['skill_full_checks']} overlay_checks={counts['overlay_checks']} "
                 f"new_cd={counts['new_cd']} fast_casts={counts['fast_casts']} recoveries={counts['recoveries']} "
-                f"terminal_reuse={counts['terminal_reuse']}"
+                f"terminal_reuse={counts['terminal_reuse']} np_light_frames={counts['np_light_frames']} "
+                f"face_light_frames={counts['face_light_frames']}"
             )
 
     def _unobstructed(self, state):
@@ -757,6 +768,8 @@ class AutoBattleRuntime:
 
                 if not self._execute_skills(action):
                     return BattleResult.fail("skill_execution_failed", turns)
+                if action.rationale_tag == "easy_free:rechecked" and action.servant_skills:
+                    self.easy_free.confirm_skill(self, action.servant_skills[0])
                 farm_prepared = turns
 
                 mfaalog.info("[AutoBattle] MAIN_BATTLE -> opening command cards (click attack)")
@@ -872,6 +885,24 @@ class AutoBattleRuntime:
                 mfaalog.info(f"[AutoBattle] Decided Action: {action}")
                 
                 verdict = validate_card_action(action, state, self.profile)
+                # 后续补位可能通过二次校验；保留首次结果以识别未确认的手牌。
+                confirmed_hand = verdict.ok and not glare_slots and not reselecting
+                easy = getattr(self, "easy_free", None)
+                if (confirmed_hand and action.rationale_tag == "easy_free:preview"
+                        and easy is not None and easy.proposal is not None
+                        and easy.returned != turns and easy.turn == turns
+                        and not waiting_action and not self.farm_strict and not self._tactical
+                        and self.decider.plan is None and not required_positions and not fill_np_slot):
+                    # No cards have been submitted. Reuse the opening-hand return
+                    # node once, then let the normal loop re-read HP, actors and CD.
+                    if self.ctx.tasker.stopping:
+                        return BattleResult.fail("stopped", turns)
+                    easy.returned = turns
+                    back = self.ctx.run_task("战斗_选卡返回主界面")
+                    if not (back and back.status.succeeded and self._wait_until(
+                            (Scene.MAIN_BATTLE,), _OPEN_CARDS_TIMEOUT_S)):
+                        return BattleResult.fail("easy_free_return_unconfirmed", turns)
+                    continue
                 if not verdict.ok and (verdict.fatal or self.farm_strict):
                     mfaalog.info(f"[AutoBattle] Card action rejected: {verdict.reason}")
                     return BattleResult.fail(
@@ -911,6 +942,8 @@ class AutoBattleRuntime:
                 if not self._execute_selection(action):
                     mfaalog.info("[AutoBattle] Execution failed (confirmation error).")
                     return BattleResult.fail("selection_confirm_failed", turns)
+                if not confirmed_hand and self._submitted_attack is PrimitiveKind.SELECT_CARD:
+                    self._submitted_attack = None
                 mfaalog.info("[AutoBattle] Picks executed, waiting for attack animation to settle...")
                 # 选完第 3 张自动发动 -> 等动画结束
                 if not self._wait_turn_settled():
@@ -1779,6 +1812,7 @@ class AutoBattleRuntime:
         mfaalog.info(f"[AutoBattle] action: {action}")
 
     def _execute_selection(self, action) -> bool:
+        self._submitted_attack = None
         picks = self._normalize_picks_for_execution(
             action.picks,
             blocked_face_slots={card.ui_slot for card in self._selection_cards if not card.can_attack},
@@ -1808,6 +1842,11 @@ class AutoBattleRuntime:
                 return False
             if index < len(picks) - 1:
                 time.sleep(_PICK_DELAY_S)
+        if any(p.kind is PrimitiveKind.SELECT_NP for p in picks):
+            self._submitted_attack = PrimitiveKind.SELECT_NP
+        elif picks == tuple(action.picks):
+            # 只有原选卡完整、合法且三次提交均成功的普攻才降频。补位手仍按原频率复核。
+            self._submitted_attack = PrimitiveKind.SELECT_CARD
         return True
 
     def _normalize_picks_for_execution(self, picks, *, blocked_face_slots=()) -> tuple[CardPick, ...]:
@@ -2830,6 +2869,12 @@ class AutoBattleRuntime:
         # 短等待超时交回技能子流程补查。长等待只在超过快速返回时限后扩大一次范围。
         full_check_at = started_at + _PLANNED_SKILL_RETURN_TIMEOUT_S
         story_seen = False
+        attack = None
+        if scenes is _TERMINAL_OR_MAIN and handle_story and retry_download:
+            attack, self._submitted_attack = self._submitted_attack, None
+        np_wait = attack is PrimitiveKind.SELECT_NP
+        ocr_interval = _NP_OCR_INTERVAL_S if np_wait else _FACE_OCR_INTERVAL_S
+        next_attack_ocr = started_at
         map_since = None
         command_selection_since = None
         command_selection_observations = 0
@@ -2856,7 +2901,13 @@ class AutoBattleRuntime:
                 continue
             # 普通出卡后优先查右下角。连续两次未识别到场景或接近超时时，全屏查找异位按钮。
             local_only = local_victory and local_misses < 2 and time.monotonic() + 1.5 < deadline
-            if skill_wait:
+            light_frame = (attack is not None and not story_seen and not reconnect.attempts
+                           and time.monotonic() < min(next_attack_ocr, deadline - 1.5))
+            if light_frame:
+                # 始终使用当前帧，保留选卡残留检查、完整胜负节点以及下方的断网和弹窗保护。
+                self._count_wait("np_light_frames" if np_wait else "face_light_frames")
+                scene = perception.detect_scene(self.ctx, img, only=_ATTACK_SCENES)
+            elif skill_wait:
                 self._count_wait("skill_frames")
                 if now < full_check_at:
                     # 换人技能先查菜单，不能把背景中的攻击按钮当作菜单已关闭。
@@ -2958,6 +3009,7 @@ class AutoBattleRuntime:
                 mfaalog.diagnostic(f"[AutoBattle] _wait_until() matched scene={scene.name}")
                 return True
             if command_selection_timeout_s is not None and scene is Scene.COMMAND_SELECTION:
+                next_attack_ocr = started_at
                 now = time.monotonic()
                 if command_selection_since is None:
                     command_selection_since = now
@@ -2976,7 +3028,7 @@ class AutoBattleRuntime:
                 continue
             command_selection_since = None
             command_selection_observations = 0
-            if handle_story and scene is Scene.UNKNOWN:
+            if handle_story and scene is Scene.UNKNOWN and not light_frame:
                 handled = self._handle_post_attack_story(img)
                 if handled is False:
                     return False
@@ -2985,6 +3037,7 @@ class AutoBattleRuntime:
                     map_since = None
                     time.sleep(0.5)
                     continue
+                next_attack_ocr = now + ocr_interval
             if handle_story and story_seen:
                 # 剧情后有些关卡直接返回地图。两种独立底栏特征均命中且
                 # 稳定 3 秒才交回调度；短暂露出地图不能算完成。
@@ -3000,7 +3053,8 @@ class AutoBattleRuntime:
                 else:
                     map_since = None
             # 仅查过局部时暂不盲点，避免漏过异位的「下一步」。剧情由前面的分支处理。
-            if tap_close and not story_seen and not local_only and not (reconnect and reconnect.attempts):
+            if (tap_close and not light_frame and not story_seen and not local_only
+                    and not (reconnect and reconnect.attempts)):
                 self.executor.tap_top_right_close()
             if skill_wait and scenes == (Scene.MAIN_BATTLE,):
                 # 仅在未命中主界面时抵扣本帧开销。首帧前的动画等待、返回后的

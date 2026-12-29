@@ -14,9 +14,26 @@ from box_scan_action import ROOT, ScanBox
 from box_tour import SORT, Tour
 from interlude_recognition import _ocr_items
 from mission_solver.data_loader import weekly_entry
-from mission_solver.live import read_rows, validate_reading
+from mission_solver.live import read_rows, shared_progress, validate_reading
 from resource_package import resolve_resource_package
 import mfaalog
+
+
+def _weekly_bar_matches(image, cy, current, total):
+    """Veto contradictory OCR only. Never derive a value from the progress bar."""
+    # In a normalized CN card the upper half of the bar is clear of the
+    # counter glyphs. Ignore unclassified columns (text, overlays, highlights).
+    y = round(cy)
+    strip = image[y-16:y-7, 607:963, :3].astype("int16")
+    b, g, r = strip.transpose(2, 0, 1)
+    green = ((g > 135) & (g > b+42) & (g > r+45)).sum(axis=0) >= 4
+    gray = ((g > 45) & (g < 150) & (abs(b-g) < 15) & (abs(r-g) < 15)).sum(axis=0) >= 4
+    if (green | gray).mean() < .70:
+        return True
+    boundary = round(len(green) * current / total)
+    # Small fills have a minimum width. Only reject substantial disagreement
+    # on either side of the expected transition, allowing for that offset.
+    return green[boundary:].sum() <= 30 and gray[:boundary].sum() <= 30
 
 
 class LogTour(Tour):
@@ -31,12 +48,48 @@ class LogTour(Tour):
             return None
         return self.words(image, (0, 0, 1280, 245), r"(每周任务|本周任务|周常任务|每周|周常|周任务|周限定任务)")
 
+    def _filter(self, image):
+        # All tabs are labelled even when inactive. Require the blue selected
+        # weekly tab and the filter text inside its own button, left of 统一领取.
+        blue, _, red = image[120:158, 728:818, :3].mean(axis=(0, 1))
+        if blue < red + 45:
+            return None
+        rec = self.s.context.run_recognition_direct("OCR", JOCR(roi=(704, 101, 398, 138), threshold=.78), image)
+        labels = []
+        weekly = False
+        for word in _ocr_items(rec):
+            x, y, w, h = word["box"]
+            if word["score"] < .80:
+                continue
+            text = re.sub(r"\s", "", word["text"])
+            if 711 < x+w/2 < 844 and 105 < y+h/2 < 173 and text == "周常":
+                weekly = True
+            if 951 < x+w/2 < 1091 and 188 < y+h/2 < 236 and text in ("全部", "进行中", "已达成"):
+                labels.append(text)
+        return labels[0] if weekly and len(labels) == 1 else None
+
+    def _show_all(self):
+        transitions = {"进行中": "已达成", "已达成": "全部"}
+        expected = None
+        for _ in range(3):
+            current = self.wait(self._filter, "未确认周常筛选")
+            if ((expected and current != expected) or self._filter(self.s._frame()) != current):
+                raise ValueError("周常筛选状态已变化，保留现场")
+            if current == "全部":
+                return
+            expected = transitions[current]
+            self.tap(1020, 212)
+        raise ValueError("未切换至全部周常")
+
     def _page(self, goals, required):
         image = self.s._frame()
-        if not self.tab(image):
-            raise ValueError("周常页签已消失")
-        rec = self.s.context.run_recognition_direct("OCR", JOCR(roi=(0, 100, 1280, 590), threshold=.78), image)
-        return read_rows(goals, _ocr_items(rec), required=required)
+        if self._filter(image) != "全部":
+            raise ValueError("未确认全部周常，保留现场")
+        self._panel = image[250:680:4, 665:1000:4, :3].astype("int16")
+        rec = self.s.context.run_recognition_direct("OCR", JOCR(roi=(588, 239, 499, 474), threshold=.78), image)
+        return read_rows(goals, _ocr_items(rec), required=required, weekly_panel=True,
+                         counter_matches=lambda key, cy, n, total: _weekly_bar_matches(image, cy, n, total),
+                         retry_rows=getattr(self, "_retry_rows", None))
 
     def weekly(self, goals, mission_ids=None):
         ids = {g["id"] for g in goals}
@@ -45,9 +98,14 @@ class LogTour(Tour):
             raise ValueError("周常核对范围与当周任务不符")
         self.guarded(self._icon, (529, 666), "终端的御主任务入口")
         self.guarded(self.tab, None, "每周任务页签")
+        self._show_all()
         remaining = {}
+        previous = self._panel = None
+        reverse = False
+        repositioned = set()
         # Walk both directions as the game can retain the last scroll offset.
         for step in range(14):
+            self._retry_rows = {}
             first = self._page(goals, required)
             time.sleep(.28)
             second = self._page(goals, required)
@@ -55,16 +113,36 @@ class LogTour(Tour):
                 if key in second:
                     if second[key] != value or remaining.setdefault(key, value) != value:
                         raise ValueError("两帧或跨页周常读数不一致")
-            if len(remaining) == len(required):
+            resolved = shared_progress(goals, remaining, required)
+            if len(resolved) == len(required):
                 break
+            # Revisit a covered row above the help text once. Do not commit
+            # estimates or count one frame twice, even after a short swipe.
+            covered = [(y, key) for key, y in self._retry_rows.items()
+                       if key not in resolved and key not in repositioned]
+            if covered and step < 13:
+                top, key = min(covered)
+                repositioned.add(key)
+                shift = min(230, max(115, round((top - 300) * .85)))
+                self.s._move(655, 520, 655, 520-shift)
+                previous = None
+                continue
+            # Compare only the list body, excluding the animated help area.
+            # A stationary list changes direction once, never implies completion.
+            if previous is not None and abs(previous - self._panel).mean() < 2:
+                if reverse:
+                    break
+                reverse = True
+            previous = self._panel
             if step < 13:
-                start, end = (520, 275) if step < 5 else (275, 520)
+                reverse = reverse or step >= 5
+                start, end = (275, 520) if reverse else (520, 275)
                 self.s._move(655, start, 655, end)
-        validate_reading([g for g in goals if g["id"] in required], remaining)
+        validate_reading([g for g in goals if g["id"] in required], resolved)
         self.guarded(lambda im: self.tab(im) and self.s._marker("主线-列表后退", im),
                      (90, 40), "御主任务返回按钮")
         self.wait(self.at_home, "未从周常页返回终端", 12)
-        return remaining
+        return resolved
 
 
 @AgentServer.custom_action("farm_route_checkpoint")

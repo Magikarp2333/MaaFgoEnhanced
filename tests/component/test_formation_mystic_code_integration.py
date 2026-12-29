@@ -352,6 +352,60 @@ class FormationMysticCodeIntegrationTests(unittest.TestCase):
                 self.ensure.assert_called_once_with(action, 210, allow_change=not manual, confirmed_frame=None)
                 self.assertIsNone(action.expected_mystic_code_id)
 
+    def _repeat_party(self):
+        action = self.action(manual=True)
+        self.context.get_node_data.return_value["attach"]["repeat_recheck"] = True
+        action._formation_update = (97533, "repeat", 2)
+        action._cn_copy_list = True
+        action.sx = action.sy = 1.0
+        self.current[:] = [dict(kind="LOCAL", svt_id=i+100100) for i in range(5)] + [
+            dict(kind="SUPPORT", svt_id=None)]
+        self.expected[:] = [dict(item, slot=i) for i, item in enumerate(self.current)]
+        self.expected[-1].update(kind="EMPTY")
+        action._first_mismatch = f.AutoFormationFromChaldea._first_mismatch.__get__(action)
+        action._wait_initial_load = Mock(return_value=True)
+        action._shot = Mock(side_effect=[object(), object()])
+        action._confirmation_slots = Mock(return_value=self.current)
+        self.patch("SLOT_LAYOUT_VERIFY_INTERVAL_SECONDS", new=0)
+        return action
+
+    def test_repeat_two_fresh_confirmations_still_check_master_and_manual_constraints(self):
+        action = self._repeat_party()
+        self.assertTrue(self.run_action(action))
+        self.assertEqual(action._shot.call_count, 2)
+        action._wait_initial_load.assert_not_called()
+        action._detect_slots_stable.assert_not_called()
+        action._manual_identities_match.assert_called_once()
+        self.assertEqual(self.events, [("mystic", 210, False), "publish"])
+
+    def test_repeat_transient_slot_wrong_identity_or_unmarked_support_waits(self):
+        for bad in (None, dict(kind="LOCAL", svt_id=100701), dict(kind="OTHER", svt_id=None)):
+            with self.subTest(bad=bad):
+                action = self._repeat_party()
+                second = list(self.current)
+                if bad is None:
+                    second = None
+                elif bad["kind"] == "LOCAL":
+                    second[0] = bad
+                else:
+                    second[-1] = bad
+                action._confirmation_slots.side_effect = [self.current, second]
+                self.assertTrue(self.run_action(action))
+                action._wait_initial_load.assert_called_once()
+                action._detect_slots_stable.assert_called_once()
+
+    def test_repeat_copy_constraint_or_edit_screen_does_not_use_early_observation(self):
+        for page in ("confirm", "edit"):
+            with self.subTest(page=page):
+                action = self._repeat_party()
+                action._wait_for_formation_page.return_value = page
+                if page == "confirm":
+                    self.expected[0]["copy_spec"] = (70, 4, None)
+                action._save_manual_formation = Mock(return_value=True)
+                self.assertTrue(self.run_action(action))
+                action._shot.assert_not_called()
+                action._detect_slots_stable.assert_called_once()
+
     def test_manual_ready_formation_checks_without_changing_or_saving(self):
         action = self.action(manual=True)
         self.assertTrue(self.run_action(action))

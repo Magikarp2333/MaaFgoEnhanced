@@ -379,10 +379,16 @@ class RotationTests(unittest.TestCase):
         calls = self.ctx.run_task.call_args_list
         self.assertEqual([c.args[0] for c in calls], ["原生自动战斗调度"] * 3)
         self.assertNotIn("点击关卡", calls[0].kwargs["pipeline_override"])
+        self.assertNotIn("进本-点击上一次关卡", calls[0].kwargs["pipeline_override"])
         for call in calls[1:]:
             settings = call.kwargs["pipeline_override"]
             self.assertEqual(settings["点击关卡"]["next"], ["进本-点击上一次关卡"])
             self.assertNotIn("连续出击-进本轮询", settings)
+            self.assertTrue(settings["执行手动编队检查"]["attach"]["repeat_recheck"])
+            self.assertFalse(settings["进本-盲点跳过剧情"]["enabled"])
+            self.assertNotIn("next", settings["进本-点击上一次关卡"])
+            self.assertNotIn("结算-羁绊满停止", settings)
+            self.assertEqual(settings["结算-关闭后返回复核"]["pre_delay"], 0)
 
     def test_guard_receipt_blocks_next_round_even_when_remote_task_succeeded(self):
         self.nodes[repeat_action._NODE_REPEAT] = {"attach": {"raid_qp_guard": True}}

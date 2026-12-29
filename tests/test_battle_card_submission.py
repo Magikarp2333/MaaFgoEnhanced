@@ -28,6 +28,31 @@ class CardSubmissionTests(unittest.TestCase):
         runtime._handle_post_attack_story = Mock(return_value=None)
         return runtime
 
+    def test_only_an_initially_valid_face_hand_enters_reduced_ocr(self):
+        for first, confidence, expected in (
+                (PrimitiveKind.SELECT_CARD, 1, PrimitiveKind.SELECT_CARD),
+                (PrimitiveKind.SELECT_NP, 1, None),
+                (PrimitiveKind.SELECT_CARD, .1, None)):
+            with self.subTest(first=first, confidence=confidence):
+                runtime = self.runtime()
+                runtime.executor.select_card = Mock(return_value=True)
+                runtime.ctx.run_task = Mock(return_value=None)
+                state = BattleState(Scene.COMMAND_SELECTION, Confidence(1), tuple(
+                    CommandCard(i, CardColor.BUSTER, None, Confidence(confidence))
+                    for i in range(1, 6)), (), ())
+                runtime._observe = Mock(side_effect=[state, BattleState(Scene.VICTORY, Confidence(1), (), (), ())])
+                runtime._decide = Mock(return_value=BattleAction(None, (
+                    CardPick(first, 1), CardPick(PrimitiveKind.SELECT_CARD, 2),
+                    CardPick(PrimitiveKind.SELECT_CARD, 3))))
+                seen = []
+                runtime._wait_turn_settled = lambda: seen.append(runtime._submitted_attack) or True
+                runtime._post_attack_returned_to_map = False
+                with patch("battle.runtime.runtime.time.sleep"):
+                    result = runtime.run()
+                self.assertTrue(result.ok, result.reason)
+                self.assertEqual(seen, [expected])
+                self.assertEqual(runtime.executor.select_card.call_count, 3)
+
     def test_ordinary_victory_checks_corner_then_periodically_falls_back_before_blind_clicks(self):
         victory = {"recognition": {"type": "TemplateMatch", "param": {
             "template": ["battle/下一步.png"], "threshold": [.8], "roi": [0, 0, 0, 0]}}}

@@ -46,13 +46,29 @@ def available(root, day, allow=None, max_war=0):
                 continue
             if sum(q["name"] == row["name"] for q in rows) != 1:
                 continue
-            choices = [c["pipeline_override"] for c in cases if c["name"] == row["name"]]
-            if len(choices) != 1 or not choices[0].get("关卡选择", {}).get("template"):
+            # Bordeaux has a comma in the CN index but not in the shipped MXU option.
+            # Never normalize arbitrary quest titles or accept an ambiguous match.
+            titles = {row["name"]}
+            if war == 101 and row["id"] == 93000110 and row["name"] == "美酒，干杯":
+                titles.add("美酒干杯")
+                if any(q["id"] != row["id"] and q["name"] in titles for q in rows):
+                    continue
+            matches = [c for c in cases if c["name"] in titles]
+            if len(matches) != 1:
                 continue
-            if not choices[0].get("地图坐标导航", {}).get("attach", {}).get("quests"):
+            option = matches[0]
+            nodes = option["pipeline_override"]
+            target = nodes.get("地图坐标导航", {}).get("attach", {}).get("quests")
+            title = nodes.get("关卡选择", {}).get("template")
+            if not target or not title:
+                continue
+            if option["name"] != row["name"] and (
+                    target != "波尔多" or title != "map/Orleans/美酒干杯.png"):
                 continue
             result[row["id"]] = dict(questId=row["id"], name=row["name"], phase=row["phase"],
                                      warId=war, chapter=chapter, ap=row["ap"])
+            if option["name"] != row["name"]:
+                result[row["id"]]["optionName"] = option["name"]
     for kind in ("ember", "training"):
         q = daily(day, kind)
         if (base / (GATE + ".json")).is_file() and (allow is None or q["questId"] in allow):
@@ -77,6 +93,6 @@ def navigation(root, stage):
     chapter = stage["chapter"]
     return "章节导航", [
         options(root, "chapter", "chapter", chapter),
-        options(root, "quests/" + chapter, chapter, stage["name"]),
+        options(root, "quests/" + chapter, chapter, stage.get("optionName", stage["name"])),
         {"关卡选择": {"next": ["关卡选择-确认进入助战界面"], "on_error": []}},
     ], "关卡选择"

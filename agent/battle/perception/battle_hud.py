@@ -361,6 +361,52 @@ def _enemies(ctx, image, *, remaining=None, cache=None):
     return rows, target
 
 
+def easy_free_wave(ctx, image, cache, *, max_wave=3, include_target=False):
+    """Verify only this CN main frame. Reuse exact-pixel digit hits, never a saved HUD."""
+    if hasattr(image, "to_numpy"):
+        image = image.to_numpy()
+    if (not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3)
+            or image.dtype != np.uint8 or ctx.tasker.stopping or config.card_region(ctx) != "CN"):
+        return None
+    cache = cache.setdefault(("CN", Scene.MAIN_BATTLE), {}) if cache is not None else None
+    wave = _read_digits(cache, image, (875, 8, 66, 32), lambda: read_battle_wave(ctx, image))
+    if not wave or wave[1] != 3 or wave[0] not in (1, 2, 3) or wave[0] > max_wave:
+        return None
+    area = (876, 43, 100, 34)
+    remaining = _read_digits(cache, image, area, lambda: _counter(ctx, image, area, _REMAINING))
+    if remaining not in (1, 2, 3):
+        return None
+    rows, target = _enemies(ctx, image, remaining=remaining, cache=cache)
+    if (target is None or len(rows) != remaining
+            or any(row["layout"] != "single" or not row["hp"] for row in rows)):
+        return None
+    health = {row["slot"]: row["hp"] for row in rows}
+    return (wave[0], health, target) if include_target else (wave[0], health)
+
+
+def easy_free_charge(ctx, image, cache, slot):
+    """Read one gauge on a verified CN main frame, sharing the progress HUD cache."""
+    if hasattr(image, "to_numpy"):
+        image = image.to_numpy()
+    if (type(slot) is not int or slot not in (1, 2, 3) or ctx.tasker.stopping
+            or not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3)):
+        return None
+    cache = cache.setdefault(("CN", Scene.MAIN_BATTLE), {}) if cache is not None else None
+    return _charge(ctx, image, cache, _FRONTLINE_X[slot-1])[0]
+
+
+def _charge(ctx, image, cache, x):
+    return _read_digits(cache, image, (222+x, 647, 75, 39),
+                        lambda: _np_reading(ctx, image, (225+x, 654, 69, 28)))
+
+
+def easy_free_party_health(ctx, image, cache):
+    if hasattr(image, "to_numpy"):
+        image = image.to_numpy()
+    cache = cache.setdefault(("CN", Scene.MAIN_BATTLE), {}) if cache is not None else None
+    return tuple(_hp(ctx, image, (198+x, 618, 96, 29), cache) for x in _FRONTLINE_X)
+
+
 def _unknown(row, path=""):
     """Paths use stable one-based slot/skill IDs, not positions in sparse lists."""
     if isinstance(row, dict):
@@ -408,8 +454,7 @@ def read_hud(ctx, image, state, *, cache=None):
         skills = _skills(image, ((x+cx, 580) for cx in (74, 162, 250)), templates,
                          reasons, f"servants[{slot}].skills", skipped)
         # Both confirmation windows and all punctuation retries must still be identical.
-        np_value, reason = _read_digits(cache, image, (222+x, 647, 75, 39),
-                                        lambda: _np_reading(ctx, image, (225+x, 654, 69, 28)))
+        np_value, reason = _charge(ctx, image, cache, x)
         if reason:
             reasons[f"servants[{slot}].npPercent"] = reason
         result["servants"].append({

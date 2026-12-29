@@ -340,6 +340,9 @@ class AutoBattleAction(CustomAction):
             runtime.bond_result_observer = save_visible_bond_max
             if strict:
                 runtime.farm_strict = True
+            elif plan is None and trial_config is None and not (formation_reset or support_fallback):
+                from battle.runtime.easy_free import for_battle
+                runtime.easy_free = for_battle(param, share, context)
             result = runtime.run()
             preset_active = (trial_config is not None or (
                 isinstance(plan, BattlePlan) and bool(plan.turns) and runtime._has_active_plan()))
