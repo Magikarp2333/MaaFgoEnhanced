@@ -34,6 +34,8 @@ MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化�
 
 历史截图曾用于调试，结果只代表这批样本。选卡计时不含取帧、网络和动画，不能直接换算成周回提速。[测试方法与局限](docs/enhancement-status.md#历史样本回放) · [原版对照 CSV](docs/benchmarks/v2.0.68-hands.csv) · [普通卡融合 CSV](docs/benchmarks/face-card-fusion.csv) · [礼装复核](docs/equip-fusion.md)
 
+**自由本周回**　[双模拟器实测](docs/live-easy-free-20261229.md)共 5 场，全部通关。18 手普攻的任务完成和剧情跳过识别实际调用 356 次，按相同画面估算旧逻辑会调用 720 次，减少 **50.56%**。冬木 XF 仍多打了两回合。后续加入的[伤害估计与按需补技能](docs/easy-free-damage.md)已经过离线回放，实战耗时待复测。
+
 ## 快速开始
 
 在 Windows 上准备 Git、Python 3.12 和 Node.js 22。用 PowerShell 执行以下命令即可打开本地编辑器。查看界面、编辑草稿和配置战术无需连接模拟器。若只想了解代码结构，可以直接看[14 个业务模块](docs/module-foundations.md)。
