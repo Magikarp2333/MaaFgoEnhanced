@@ -28,7 +28,7 @@ if ! .venv/bin/python -c 'import sys; sys.exit(sys.version_info[:2] != (3,12) or
     echo "当前 .venv 不是有效的 Python 3.12 虚拟环境，请先移走旧环境并重试。" >&2
     exit 1
 fi
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -IB desktop/mac/opencv.py
 .venv/bin/python tools/configure.py
 laplace_source="${MAAFGO_LAPLACE_SOURCE:-../fgomaa}"
 if [[ -n "${MAAFGO_LAPLACE_SOURCE:-}" || -f "$laplace_source/runtime/laplace/manifest.json" ]]; then

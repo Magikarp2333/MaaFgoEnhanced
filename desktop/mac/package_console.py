@@ -9,7 +9,7 @@ import sys
 import tarfile
 import tempfile
 
-from desktop.mac import build_console
+from desktop.mac import build_console, opencv
 
 FOLDER = "MaaFgo Enhanced"
 ARTIFACT = "MaaFgoEnhanced-macOS-arm64.dmg"
@@ -44,7 +44,7 @@ def bundle_python(root, archive):
     (runtime / "python3").symlink_to("bin/python3.12")
     original = set(executable.parent.iterdir())
     run(executable, "-I", "-B", "-m", "pip", "install", "--disable-pip-version-check",
-        "--no-compile", "--only-binary=:all:", "-r", root / "requirements.txt")
+        "--no-compile", "--only-binary=:all:", opencv.wheel(), "-r", root / "requirements.txt")
     # pip generates optional CLI scripts (f2py, etc.) with absolute shebangs.
     for script in set(executable.parent.iterdir()) - original:
         script.unlink()
@@ -95,7 +95,7 @@ def build(work, *, offline=False):
         raise RuntimeError("Use an Apple Silicon macOS runner and native Python")
     root = work / "stage"
     build_console.assemble(offline=offline)
-    # The OpenCV arm64 wheel requires macOS 15. Local source builds keep their own target.
+    # Keep the published minimum separate from the local source build target.
     build_console.package(destination=root, minimum_macos="15.0")
     bundle_python(root, work / "python.tar.gz")
     output = work / "output"
@@ -111,6 +111,7 @@ def build(work, *, offline=False):
         "-srcfolder", source, dmg)
     run("codesign", "--sign", "-", "--timestamp=none", dmg)
     install_image(dmg, work)
+    opencv.verify(work / "installed/python/python3")
     (output / f"{ARTIFACT}.sha256").write_text(f"{sha256(dmg)}  {ARTIFACT}\n", encoding="ascii")
 
 

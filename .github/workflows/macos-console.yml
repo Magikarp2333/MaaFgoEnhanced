@@ -23,6 +23,11 @@ jobs:
         with:
           python-version: '3.12'
           architecture: arm64
+      - name: Cache the image-only OpenCV wheel
+        uses: actions/cache@v5
+        with:
+          path: build/mac/opencv
+          key: macos-15-arm64-cp312-opencv-${{ hashFiles('desktop/mac/opencv.py') }}
 
       - name: Bootstrap the pinned Apple Silicon Flutter SDK
         run: |
@@ -49,6 +54,9 @@ jobs:
           builder="$(command -v python)"
           export PATH=/usr/bin:/bin:/usr/sbin:/sbin
           "$builder" tools/verify_console.py --root "$RUNNER_TEMP/mfe/installed"
+          "$RUNNER_TEMP/mfe/installed/python/python3" -B -m unittest \
+            tests.test_battle_editor_share_image.ShareImageRecognitionTests.test_real_png_and_recompressed_scaled_jpeg_roundtrip \
+            tests.test_bb_dubai_np_recognition.BbDubaiNpRecognitionTests.test_real_attack_and_defense_np_identify_without_lowering_gates
 
       - name: Launch the installed Flutter app on hosts with Metal
         run: |

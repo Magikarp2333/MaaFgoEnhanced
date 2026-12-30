@@ -16,6 +16,8 @@ Mac 与 Windows 共用 Flutter 界面、编队工坊、任务资源和 Python Ag
 2. 准备 Flutter SDK。[构建脚本](../desktop/mac/build_console.py)依次查找 `FLUTTER_ROOT`、`PATH` 中的 `flutter` 和相邻的 `../.chaldea-tools/flutter`。若 Finder 找不到 SDK，在项目根目录运行 `FLUTTER_ROOT="/实际路径/flutter" ./安装Mac环境.command`。
 3. 默认双击 **`安装Mac环境.command`** 即可创建 `.venv` 并构建控制台。首次安装需要网络。已有 Dart 包缓存时可运行 `./安装Mac环境.command --offline`，仅 Dart 依赖解析离线，Python 安装仍可能联网。
 
+首次从源码安装时，脚本会从 PyPI 校验并编译 Mac 专用的 OpenCV，之后复用 `build/mac/opencv/` 中的缓存。控制台使用 ADB 截图，Python 端只构建图像处理和二维码识别所需的模块，避免与 MaaFramework 重复注册摄像头类 `CaptureDelegate`。已有源码环境请重新运行安装脚本。若只更新 Python 依赖，可在项目根目录执行 `.venv/bin/python -IB desktop/mac/opencv.py`。DMG 已包含编译好的版本。
+
 **请将应用留在项目根目录。** 本地构建使用临时签名，未公证。应用需要同目录的 `.venv`、`console/`、`agent/`、`assets/` 和 `config/`。可把应用拖到 Dock 作为快捷方式。
 
 ## 连接模拟器
