@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from threading import RLock
 
-from .box_scan import _atomic, inventory_lock, load, rules, valid
+from .box_scan import inventory_lock, load, rules, save_report, valid
 from .box_accounts import current, data_root
 from . import data_import
 from .farm.box import load_box, read_snapshot, _apply_overrides, normalize_box
@@ -147,8 +147,8 @@ class BoxManagement:
             normalize_box(_apply_overrides(base, patch, "CN"))
             path.parent.mkdir(exist_ok=True, parents=True)
             if path.exists():
-                _atomic(path.with_suffix(".json.bak"), path.read_bytes())
-            _atomic(path, json.dumps(patch, ensure_ascii=False, indent=2).encode())
+                save_report(path.with_suffix(".json.bak"), path.read_bytes())
+            save_report(path, json.dumps(patch, ensure_ascii=False, indent=2).encode())
         return self._display()
 
     def call(self, action, args):

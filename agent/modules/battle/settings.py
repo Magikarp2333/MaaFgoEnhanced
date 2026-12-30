@@ -5,13 +5,13 @@ import re
 
 if __package__ and __package__.endswith(".modules.battle"):
     from ...battle.core.advanced_strategy import (
-        ADVANCED_STRATEGY_FIELD, advanced_strategy_to_param, validate_advanced_strategy,
+        ADVANCED_STRATEGY_FIELD, advanced_strategy_to_param, merge_strategy, validate_advanced_strategy,
     )
     from ...battle.core.models import CONTINUOUS_FORMATION_SOURCE
     from ...battle.data.chaldea_roster import formation_members
 else:
     from battle.core.advanced_strategy import (
-        ADVANCED_STRATEGY_FIELD, advanced_strategy_to_param, validate_advanced_strategy,
+        ADVANCED_STRATEGY_FIELD, advanced_strategy_to_param, merge_strategy, validate_advanced_strategy,
     )
     from battle.core.models import CONTINUOUS_FORMATION_SOURCE
     from battle.data.chaldea_roster import formation_members
@@ -113,8 +113,8 @@ def manual_strategy(attach: dict) -> dict:
         if key != "native_strategy":
             result["card_policy"][key] = copy.deepcopy(value)
     preset_native = preset_card.get("native_strategy", {})
-    result["card_policy"]["native_strategy"] = _deep_merge(
-        _deep_merge(advanced_strategy_to_param()["card_policy"]["native_strategy"], preset_native),
+    result["card_policy"]["native_strategy"] = merge_strategy(
+        merge_strategy(advanced_strategy_to_param()["card_policy"]["native_strategy"], preset_native),
         {**copy.deepcopy(overrides), "opening_hand": result["card_policy"]["native_strategy"]["opening_hand"]},
     )
     if "fillPriority" in config:
@@ -130,16 +130,6 @@ def manual_strategy(attach: dict) -> dict:
             native.update(preferred_slots=[], preferred_servant_ids=[preferred])
         else:
             raise ValueError("主输出偏好无法识别。请在「高级策略 → 手动 → 主输出偏好」重新选择前排位置或从者。")
-    return result
-
-
-def _deep_merge(base, override):
-    result = copy.deepcopy(base)
-    for key, value in override.items():
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _deep_merge(result[key], value)
-        else:
-            result[key] = copy.deepcopy(value)
     return result
 
 
@@ -192,16 +182,16 @@ def battle_params(node_data, node_name: str, param: dict, share_data: dict | Non
 
     allowed = {key: value for key, value in config.items()
                if key in {"strategy_profile", "max_turns", "card_policy", "skill_policy"}}
-    result = _deep_merge(param, allowed)
+    result = merge_strategy(param, allowed)
     # 选项各写入平级 attach 键，避免多个选项覆盖同一个嵌套配置对象。
     if "native_battle_max_turns" in attach:
         result["max_turns"] = attach["native_battle_max_turns"]
     if "native_battle_card_policy" in attach:
         if not isinstance(attach["native_battle_card_policy"], dict):
             raise ValueError("补牌预设必须为 JSON 对象")
-        result = _deep_merge(result, {"card_policy": attach["native_battle_card_policy"]})
+        result = merge_strategy(result, {"card_policy": attach["native_battle_card_policy"]})
     if "native_battle_auto_servant_skills" in attach:
-        result = _deep_merge(result, {"skill_policy": {
+        result = merge_strategy(result, {"skill_policy": {
             "auto_servant_skills": attach["native_battle_auto_servant_skills"],
         }})
     overrides = attach.get("native_strategy_overrides", {})
@@ -213,7 +203,7 @@ def battle_params(node_data, node_name: str, param: dict, share_data: dict | Non
     if not isinstance(overrides, dict):
         raise ValueError("补牌策略微调必须为 JSON 对象")
     if overrides:
-        result = _deep_merge(result, {"card_policy": {"native_strategy": overrides}})
+        result = merge_strategy(result, {"card_policy": {"native_strategy": overrides}})
     # 独立UI开关/预算最后应用；微调仍可编辑目标从者与所需卡色。
     opening_override = {}
     if "native_battle_opening_hand_enabled" in attach:
@@ -221,7 +211,7 @@ def battle_params(node_data, node_name: str, param: dict, share_data: dict | Non
     if "native_battle_opening_hand_max_wait_turns" in attach:
         opening_override["max_wait_turns"] = attach["native_battle_opening_hand_max_wait_turns"]
     if opening_override:
-        result = _deep_merge(result, {"card_policy": {"native_strategy": {
+        result = merge_strategy(result, {"card_policy": {"native_strategy": {
             "opening_hand": opening_override,
         }}})
     return result

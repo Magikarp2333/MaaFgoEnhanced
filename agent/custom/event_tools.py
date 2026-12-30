@@ -5,7 +5,7 @@ import cv2
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 
-from modules.events import EventPlan, EventState, MODES, Step, cell, mine_target
+from modules.events import EventState, MODES, Step, cell, mine_target
 from battle.core.tactics import require
 from battle.perception.tactical import template
 from battle.runtime.progress import publish, wait_if_paused

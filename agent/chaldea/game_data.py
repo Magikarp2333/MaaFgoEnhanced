@@ -21,8 +21,6 @@ ATLAS_API = "https://api.atlasacademy.io"
 # 缓存
 _servant_name_cache: Dict[int, str] = {}
 _equip_name_cache: Dict[int, str] = {}
-_bbc_servant_sn_cache: Dict[int, str] = {}  # svtId -> SN 映射
-_cache_loaded: bool = False
 _cache_load_attempted: bool = False
 
 
@@ -36,8 +34,8 @@ def _ensure_cache_loaded() -> None:
     2. Atlas Academy API (网络备用，30秒超时)
     3. 全部失败 → 使用 fallback 名称 "从者_{svtId}"（BBC 无法识别助战）
     """
-    global _cache_loaded, _cache_load_attempted
-    if _cache_loaded or _cache_load_attempted:
+    global _cache_load_attempted
+    if _cache_load_attempted:
         return
     _cache_load_attempted = True
 
@@ -90,7 +88,6 @@ def _ensure_cache_loaded() -> None:
             logger.warning(f"[Chaldea] 本地礼装数据库加载失败: {e}")
 
     if local_servant_ok:
-        _cache_loaded = True
         return
 
     # ---- 第二级: Atlas Academy API (需要网络) ----
@@ -111,9 +108,6 @@ def _ensure_cache_loaded() -> None:
             name = svt.get("name")
             if svt_id is not None and name:
                 _servant_name_cache[svt_id] = name
-                collection_no = svt.get("collectionNo")
-                if collection_no:
-                    _bbc_servant_sn_cache[svt_id] = str(collection_no).zfill(3) + "00"
         logger.info(f"[Chaldea] 从者名称缓存加载完成: {len(_servant_name_cache)} 条")
         atlas_ok = True
     except Exception as e:
@@ -133,13 +127,8 @@ def _ensure_cache_loaded() -> None:
     except Exception as e:
         logger.warning(f"[Chaldea] Atlas API 礼装名称加载失败: {e}")
 
-    if atlas_ok:
-        _cache_loaded = True
-        return
-
-    # ---- 第三级: 全部失败 ----
-    logger.warning("[Chaldea] 所有名称数据源均失败，将使用 fallback 名称（从者_{svtId}）")
-    _cache_loaded = True
+    if not atlas_ok:
+        logger.warning("[Chaldea] 所有名称数据源均失败，将使用 fallback 名称（从者_{svtId}）")
 
 
 def get_servant_name(svt_id: Optional[int]) -> str:

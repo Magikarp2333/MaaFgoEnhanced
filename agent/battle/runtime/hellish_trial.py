@@ -87,14 +87,11 @@ from dataclasses import dataclass
 import mfaalog
 
 from ..core.decider import RuleDecider
-from ..core.enums import CardColor, PrimitiveKind, Scene
-from ..core.models import BattleAction, BattleState, CardPick, ServantSkillAction
+from ..core.enums import Scene
+from ..core.models import BattleAction, BattleState, CardPick
 from ..data.servant_identity import _servant_lookup, servant_name
 from ..perception import perception
-from ..strategies.hellish_trial import (
-    DEFAULT_NP_INFO, SELF_CLEANSE_FINISHER_COLORS, NpInfo, NpRole, TrialProgress,
-    confirm_submission, propose_cards,
-)
+from ..strategies.hellish_trial import NpRole, propose_cards
 from .runtime import AutoBattleRuntime, BattleResult
 
 
@@ -104,10 +101,8 @@ else:
     from modules.battle import trial
 
 
-TRIAL_PROFILE = trial.TRIAL_PROFILE
 PHASE_NODE = trial.PHASE_NODE
 CLASS_PHASES = trial.CLASS_PHASES
-FINISHER_FACE_CLASSES = trial.FINISHER_FACE_CLASSES
 TrialStrategyError = trial.TrialStrategyError
 TrialStrategyConfig = trial.TrialStrategyConfig
 trial_config_from_source = trial.trial_config_from_source

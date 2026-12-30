@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 
 import 'library.dart';
@@ -8,7 +6,6 @@ import 'session.dart';
 import 'tasks.dart';
 import 'widgets.dart';
 import 'workshop/fields.dart';
-import 'workshop/model.dart';
 import 'workshop/panels.dart';
 
 typedef PreviewJob = Future<void> Function(Json request);
@@ -161,13 +158,6 @@ class JobDirectory {
     };
   }
 }
-
-Json safeLimits() => {
-  'refills': <String, int>{},
-  'flameLimits': <String, int>{},
-  'seals': 0,
-  'disableRecovery': true,
-};
 
 Json jobRequest(Workspace w, String kind, Json options, {Json? project}) {
   final dir = JobDirectory(w);
@@ -568,14 +558,4 @@ class _QueuePanelState extends State<QueuePanel> {
       );
     },
   );
-}
-
-String compactValue(dynamic value) {
-  if (value is Json || value is List) return jsonEncode(value);
-  return switch (value) {
-    true => '是',
-    false => '否',
-    null => '未指定',
-    _ => '$value',
-  };
 }

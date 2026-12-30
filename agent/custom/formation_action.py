@@ -265,6 +265,8 @@ EQUIP_SWIPE_SETTLE_SECONDS = 0.5
 EQUIP_MATCH_STABILITY_INTERVAL_SECONDS = 0.5
 EQUIP_MATCH_STABILITY_MAX_CHECKS = 3
 EQUIP_MATCH_CENTER_DELTA_PX = 6
+# 真机空礼装槽受从者卡边缘、选中框与背景渐变影响，饱和像素比例可到 0.270。
+# 同时限制灰度标准差，避免把正常礼装仅凭颜色偏淡判为空槽。
 EMPTY_EQUIP_STD_MAX = 35.0
 EMPTY_EQUIP_SATURATED_RATIO_MAX = 0.30
 EQUIP_SLOT_VERIFY_TIMEOUT_SECONDS = platform_timeout(6.0, 20.0)
@@ -277,10 +279,6 @@ MAX_REORDER_OPS = 12
 MAX_FIND_SERVANT_ROUNDS = 80
 MAX_SERVANT_SELECT_ATTEMPTS = 3
 MAX_FIND_EQUIP_ROUNDS = 30
-SWIPE_LIST_BEGIN = (600, 560)
-SWIPE_LIST_END = (600, 200)
-# 从者与礼装仓库的“复位到顶部 / 单次下滑 / 等待”均维护在自动编队 pipeline
-# 中；此处保留的坐标仅供礼装筛选弹层中的满破选项查找使用。
 # 概念礼装显示在编队卡片下部。该纵坐标由 1280 x 720 编队截图标定，横向
 # 则始终取对应从者槽中心，避免点到从者头像而进入错误的选择页。
 EQUIP_SLOT_CLICK_Y = 477
@@ -2474,6 +2472,7 @@ class AutoFormationFromChaldea(CustomAction):
         return any(edge(mid, -1) and edge(mid, 1) for mid in range(92, 98))
 
     def _wait_for_empty_equip_slot(self, slot_index):
+        """持续等待指定礼装位呈现为空，容忍返回动画与旧缓存帧。"""
         return self._wait_for(
             lambda: self._is_empty_equip_slot(self._shot(), slot_index),
             EQUIP_SLOT_VERIFY_TIMEOUT_SECONDS,
@@ -2746,77 +2745,48 @@ class AutoFormationFromChaldea(CustomAction):
             if release_state == "failed":
                 return False
 
-            state = "满破" if expected.get("equip_limit_break") else "不限满破"
+            require_mlb = bool(expected.get("equip_limit_break"))
+            state = "满破" if require_mlb else "不限满破"
             mfaalog.info(
                 f"[自动编队] 替换槽位{index + 1}礼装为 {equip['name']}({equip_id})，筛选={state}"
             )
-            result = self._select_equip_for_slot(index, equip, bool(expected.get("equip_limit_break")))
+            result = self._select_equip_for_slot(index, equip, require_mlb)
             if self.farm_strict and result != "selected":
                 if source_index is not None:
                     self._restore_relocated_equip(source_index, index, equip)
                 return self._fail(f"自动配队未能装备第{index + 1}位要求的礼装 {equip_id}，停止出击")
+
+            # 只有明确未找到满破礼装时才按用户选项放宽一次，复核与恢复共用同一流程。
+            fallback = (result == "not_found" and require_mlb
+                        and self.equip_missing_policy == "allow_non_limit_break")
+            if fallback:
+                mfaalog.warning(
+                    f"[自动编队] 槽位{index + 1}未找到满破 {equip['name']}({equip_id})，"
+                    "按选项改为查找非满破版本"
+                )
+                result = self._select_equip_for_slot(index, equip, False)
+            if result == "selected":
+                verified, score = self._wait_for_equip_replace_verify(index, equip_id)
+                if not verified:
+                    return self._fail(f"equip_replace_verify_failed: 槽位{index + 1}")
+                mfaalog.diagnostic(
+                    f"[自动编队] 槽位{index + 1}礼装{'非满破兜底' if fallback else ''}复核通过："
+                    f"{score:.4f}/{EQUIP_TEAM_THRESHOLD:.2f}"
+                )
+                correct_slots.add(index)
+                continue
+            if source_index is not None and not self._restore_relocated_equip(
+                source_index, index, equip
+            ):
+                return False
             if result == "grand":
-                if source_index is not None and not self._restore_relocated_equip(
-                    source_index, index, equip
-                ):
-                    return False
                 expected["grand_svt"] = True
                 mfaalog.info(
                     f"[自动编队] 槽位{index + 1}出现冠位礼装弹窗，"
                     "已关闭弹窗并将礼装视为满足"
                 )
                 continue
-            if result == "selected":
-                verified, score = self._wait_for_equip_replace_verify(index, equip_id)
-                if verified:
-                    mfaalog.diagnostic(
-                        f"[自动编队] 槽位{index + 1}礼装复核通过："
-                        f"{score:.4f}/{EQUIP_TEAM_THRESHOLD:.2f}"
-                    )
-                    correct_slots.add(index)
-                    continue
-                return self._fail(f"equip_replace_verify_failed: 槽位{index + 1}")
-
-            # 筛选后找不到指定礼装是可恢复状态：回到编队页，记录原因，并依照
-            # 用户选项尝试不限制满破的兜底搜索。
             if result != "not_found":
-                if source_index is not None:
-                    self._restore_relocated_equip(source_index, index, equip)
-                return False
-            if expected.get("equip_limit_break") and self.equip_missing_policy == "allow_non_limit_break":
-                mfaalog.warning(
-                    f"[自动编队] 槽位{index + 1}未找到满破 {equip['name']}({equip_id})，"
-                    "按选项改为查找非满破版本"
-                )
-                result = self._select_equip_for_slot(index, equip, False)
-                if result == "grand":
-                    if source_index is not None and not self._restore_relocated_equip(
-                        source_index, index, equip
-                    ):
-                        return False
-                    expected["grand_svt"] = True
-                    mfaalog.info(
-                        f"[自动编队] 槽位{index + 1}出现冠位礼装弹窗，"
-                        "已关闭弹窗并将礼装视为满足"
-                    )
-                    continue
-                if result == "selected":
-                    verified, score = self._wait_for_equip_replace_verify(index, equip_id)
-                    if verified:
-                        mfaalog.diagnostic(
-                            f"[自动编队] 槽位{index + 1}礼装非满破兜底复核通过："
-                            f"{score:.4f}/{EQUIP_TEAM_THRESHOLD:.2f}"
-                        )
-                        correct_slots.add(index)
-                        continue
-                    return self._fail(f"equip_replace_verify_failed: 槽位{index + 1}")
-                if result != "not_found":
-                    if source_index is not None:
-                        self._restore_relocated_equip(source_index, index, equip)
-                    return False
-            if source_index is not None and not self._restore_relocated_equip(
-                source_index, index, equip
-            ):
                 return False
             mfaalog.warning(
                 f"[自动编队] 槽位{index + 1}仓库未找到礼装 "

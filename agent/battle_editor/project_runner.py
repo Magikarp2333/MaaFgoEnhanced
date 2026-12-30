@@ -1,6 +1,5 @@
 """Run one prevalidated task list under NativeRunner's existing installation/device lease."""
 from contextlib import contextmanager, ExitStack
-import json
 from pathlib import Path
 
 from . import local_runner, run_history
@@ -9,41 +8,16 @@ from .project_host import execute_host
 
 @contextmanager
 def _session(runner, plan):
-    from maa.agent_client import AgentClient
-    from maa.resource import Resource
-    from maa.tasker import Tasker
-    from maa.toolkit import Toolkit
-
-    Toolkit.init_option(runner.root)
-    Tasker.set_log_dir(str(runner.root / "debug"))
-    tasker, resource, client = Tasker(), Resource(), AgentClient.create_tcp(0)
-    process = None
+    session = local_runner.AgentSession(runner.root)
     try:
-        ctrl = runner.checked_controller()
-        if not ctrl.post_connection().wait().succeeded:
-            raise RuntimeError("设备连接失败")
-        for layer in ("base", runner.layer):
-            if not resource.post_bundle(local_runner.resources(runner.root) / "resource" / layer).wait().succeeded:
-                raise RuntimeError(f"资源包加载失败 {layer}")
-        nodes = set(resource.node_list)
-        for step in plan.steps:
-            if step.host is None and step.entry not in nodes:
-                raise ValueError(f"安装中缺少「{step.name}」入口")
-        if not tasker.bind(resource, ctrl) or not client.bind(resource) or not client.register_sink(resource, ctrl, tasker):
-            raise RuntimeError("MaaFramework 绑定失败")
-        process = local_runner.start_agent(runner.root, client, runner.temp.name, plan.fusion,
-                                           project_device=runner.device)
-        client.set_timeout(30000)
-        if not client.connect():
-            raise RuntimeError("原生 Agent 未连接")
-        client.set_timeout(86_400_000)
+        tasker = session.connect(runner, plan, queued=True)
         with runner.lock:
             runner.tasker = tasker
         yield tasker
     finally:
         with runner.lock:
             runner.tasker = None
-        local_runner._shutdown_agent(client, process)
+        session.close()
 
 
 def _checkpoint(runner):
@@ -83,7 +57,7 @@ def run_queue(runner, plan):
                 for file in ("progress.json", "policy.json"):
                     (folder / file).unlink(missing_ok=True)
                 if step.policy:
-                    (folder / "policy.json").write_text(json.dumps(step.policy), "utf8")
+                    local_runner.write_policy(folder, step.policy)
                 _checkpoint(runner)
             if step.host is not None:
                 execute_host(runner, step.name, step.host)

@@ -28,7 +28,6 @@ PREFIX = "素材兑换-"
 DIRECT = exchange.DIRECT
 QUANTITY = exchange.QUANTITY
 TOP = exchange.TOP
-BOTTOM = exchange.BOTTOM
 ExchangeError = exchange.ExchangeError
 
 

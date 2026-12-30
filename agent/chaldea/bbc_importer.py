@@ -12,16 +12,18 @@ import json
 import re
 from pathlib import Path
 
-from .servant_types import MYSTIC_CODE_ID_TO_BBC_SN, ORDER_CHANGE_MYSTIC_CODE_IDS
+from .servant_types import MYSTIC_CODE_ID_TO_BBC_SN
 
 
 # The offline editor also loads this converter in a private package.
 try:
     from core.paths import instance_root, program_root
+    from battle.data.chaldea_roster import ORDER_CHANGE_IDS
 except ModuleNotFoundError as exc:
     if exc.name != "core":
         raise
     from agent.core.paths import instance_root, program_root
+    from agent.battle.data.chaldea_roster import ORDER_CHANGE_IDS
 
 
 ROOT = instance_root()
@@ -217,7 +219,7 @@ def _skill_action(raw: object, mystic_code_id: int | None, swaps: list[list[int]
     number = raw
     if isinstance(raw, list):
         if len(raw) == 3 and raw[0] == 12 and all(type(n) is int for n in raw[1:]):
-            if mystic_code_id not in ORDER_CHANGE_MYSTIC_CODE_IDS:
+            if mystic_code_id not in ORDER_CHANGE_IDS:
                 raise BbcImportError(f"{location}: 配置了换人，但魔术礼装不是换人服")
             a, b = raw[1:]
             front, back = (a, b) if 1 <= a <= 3 and 4 <= b <= 6 else (b, a)
@@ -234,7 +236,7 @@ def _skill_action(raw: object, mystic_code_id: int | None, swaps: list[list[int]
         raise BbcImportError(f"{location}: 不支持的 BBC 技能 {raw}")
     if number >= 10 and mystic_code_id is None:
         raise BbcImportError(f"{location}: 使用了御主技能，但没有指定御主礼装 master_equip")
-    if number == 12 and mystic_code_id in ORDER_CHANGE_MYSTIC_CODE_IDS:
+    if number == 12 and mystic_code_id in ORDER_CHANGE_IDS:
         raise BbcImportError(f"{location}: 换人技能缺少首发和候补槽位")
     action = {
         "type": "skill",

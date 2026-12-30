@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "console"))
@@ -12,6 +14,27 @@ from modules.jobs.tools import KINDS, job_forms, job_options_schema, project_too
 
 
 class GuiContract(unittest.TestCase):
+    def test_project_metadata_shares_safe_defaults_without_private_fields(self):
+        from project_catalog import metadata
+
+        catalog = SimpleNamespace(tasks={"日常战斗": {"option": ["吃苹果", "connect_method", "files"]}}, options={
+            "吃苹果": {"default": "gold", "cases": [{"name": "none", "option": ["limit", "secret", "jp"]}]},
+            "limit": {"type": "input", "inputs": [{"name": "count", "default": "1"}]},
+            "secret": {"type": "input", "inputs": [{"name": "key", "password": True, "default": "hidden"}]},
+            "jp": {"resource": ["JP"], "cases": [{"name": "hidden", "option": ["unreachable"]}]},
+            "connect_method": {"cases": [{"name": "hidden"}]},
+            "files": {"type": "scan_select"},
+        })
+        with patch("project_catalog.source", return_value=(catalog, {"name": "CN"})):
+            fields = metadata(ROOT, "cn", "日常战斗")["fields"]
+        self.assertEqual(set(fields), {"吃苹果", "limit", "secret", "jp"})
+        self.assertEqual(fields["吃苹果"]["option"]["default"], "none")
+        self.assertEqual(fields["limit"]["option"]["default"], "1")
+        for key in ("secret", "jp"):
+            self.assertFalse(fields[key]["option"]["available"])
+            self.assertNotIn("default", fields[key]["option"])
+            self.assertEqual(fields[key]["items"], [])
+
     def test_job_metadata_covers_the_backend(self):
         metadata = job_forms()
         self.assertEqual(set(KINDS), set(metadata))

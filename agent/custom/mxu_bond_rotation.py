@@ -11,7 +11,6 @@ from modules.bond import options
 
 flame_slots = options.flame_slots
 with_party = options.with_party
-_disabled = options._disabled
 
 
 @lru_cache(maxsize=1)

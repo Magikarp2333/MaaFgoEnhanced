@@ -11,13 +11,7 @@ import 'workshop/model.dart';
 enum CollectionMode { inventory, picker, corrections }
 
 const _classes = {
-  'saber': '剑',
-  'archer': '弓',
-  'lancer': '枪',
-  'rider': '骑',
-  'caster': '术',
-  'assassin': '杀',
-  'berserker': '狂',
+  ...standardClassLabels,
   'shielder': '盾',
   'ruler': '尺',
   'avenger': '仇',

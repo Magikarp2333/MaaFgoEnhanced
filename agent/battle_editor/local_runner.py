@@ -12,7 +12,7 @@ import time
 import uuid
 
 from .adb_identity import valid_avd_binding, verify_avd
-from .storage import battle_name, program_root, worker_environment
+from .storage import atomic_write, battle_name, program_root, worker_environment
 from .instance_lock import acquire, occupancy
 from . import run_history
 
@@ -20,6 +20,18 @@ from . import run_history
 def resources(root):
     root = program_root(root)
     return root / "assets" if (root / "assets/resource/base").is_dir() else root
+
+
+def write_policy(folder, snapshot):
+    """Publish the complete preview snapshot for the child agent to verify."""
+    atomic_write(Path(folder) / "policy.json", json.dumps(snapshot).encode("utf-8"), prefix=".policy-")
+
+
+def load_bundles(runner, resource):
+    base = resources(runner.root) / "resource"
+    for layer in ("base", runner.layer):
+        if not resource.post_bundle(base / layer).wait().succeeded:
+            raise RuntimeError(f"资源包加载失败 {layer}")
 
 
 def options(root, name, group, case):
@@ -109,6 +121,46 @@ def _shutdown_agent(client, process):
                     process.wait(timeout=5)
             finally:
                 process.stdin.close()
+
+
+class AgentSession:
+    """Keep all native handles alive until the runner disconnects under its lease."""
+
+    def __init__(self, root):
+        from maa.agent_client import AgentClient
+        from maa.resource import Resource
+        from maa.tasker import Tasker
+        from maa.toolkit import Toolkit
+
+        Toolkit.init_option(root)
+        Tasker.set_log_dir(str(root / "debug"))
+        self.tasker, self.resource, self.client = Tasker(), Resource(), AgentClient.create_tcp(0)
+        self.process = None
+
+    def connect(self, runner, plan, *, queued=False):
+        self.controller = runner.checked_controller()
+        if not self.controller.post_connection().wait().succeeded:
+            raise RuntimeError("设备连接失败")
+        load_bundles(runner, self.resource)
+        if queued:
+            nodes = set(self.resource.node_list)
+            for step in plan.steps:
+                if step.host is None and step.entry not in nodes:
+                    raise ValueError(f"安装中缺少「{step.name}」入口")
+        if not self.tasker.bind(self.resource, self.controller) or not self.client.bind(self.resource):
+            raise RuntimeError("MaaFramework 绑定失败")
+        if not self.client.register_sink(self.resource, self.controller, self.tasker):
+            raise RuntimeError("MaaFramework 绑定失败" if queued else "事件注册失败")
+        self.process = start_agent(runner.root, self.client, runner.temp.name, plan.fusion,
+                                   project_device=runner.device if queued else None)
+        self.client.set_timeout(30000)
+        if not self.client.connect() or (not queued and plan.action not in self.client.custom_action_list):
+            raise RuntimeError("原生 Agent 未连接" if queued else f"原生 Agent 未注册 {plan.action}")
+        self.client.set_timeout(86_400_000)
+        return self.tasker
+
+    def close(self):
+        _shutdown_agent(self.client, self.process)
 
 
 CAPTURES = ("Default", "EmulatorExtras", "Encode", "EncodeToFileAndPull", "RawWithGzip",
@@ -253,7 +305,7 @@ class NativeRunner:
                 self.temp = tempfile.TemporaryDirectory(prefix="maafgo-run-")
                 self.stop.clear()
                 if plan.snapshot:
-                    (Path(self.temp.name) / "policy.json").write_text(json.dumps(plan.snapshot), "utf-8")
+                    write_policy(self.temp.name, plan.snapshot)
                 self.info = {"status": "starting", "runId": uuid.uuid4().hex, "kind": plan.kind,
                              "project": plan.name, "hash": plan.hash, "startedAt": time.time(),
                              "requested": plan.count}
@@ -299,35 +351,15 @@ class NativeRunner:
                 with self.lock:
                     self.info.update(status="stopped" if self.stop.is_set() else "failed", reason=str(exc))
             return
-        process = client = None
+        session = None
         try:
-            from maa.agent_client import AgentClient
-            from maa.resource import Resource
-            from maa.tasker import Tasker
-            from maa.toolkit import Toolkit
             from .storage import BattleStorage
-            Toolkit.init_option(self.root)
-            Tasker.set_log_dir(str(self.root / "debug"))
-            tasker, resource, client = Tasker(), Resource(), AgentClient.create_tcp(0)
+            session = AgentSession(self.root)
             override = plan.override.copy()
             override.update(options(self.root, "资源包类型", "资源包类型-" + self.layer, self.layer))
             if "equip" in plan.fusion:
                 override["资源包配置"]["attach"]["equip_fusion"] = plan.fusion["equip"]
-            ctrl = self.checked_controller()
-            if not ctrl.post_connection().wait().succeeded:
-                raise RuntimeError("设备连接失败")
-            for layer in ("base", self.layer):
-                if not resource.post_bundle(resources(self.root) / "resource" / layer).wait().succeeded:
-                    raise RuntimeError(f"资源包加载失败 {layer}")
-            if not tasker.bind(resource, ctrl) or not client.bind(resource):
-                raise RuntimeError("MaaFramework 绑定失败")
-            if not client.register_sink(resource, ctrl, tasker):
-                raise RuntimeError("事件注册失败")
-            process = start_agent(self.root, client, self.temp.name, plan.fusion)
-            client.set_timeout(30000)
-            if not client.connect() or plan.action not in client.custom_action_list:
-                raise RuntimeError(f"原生 Agent 未注册 {plan.action}")
-            client.set_timeout(86_400_000)
+            tasker = session.connect(self, plan)
             with self.lock:
                 if self.stop.is_set():
                     self.info.update(status="stopped")
@@ -353,7 +385,8 @@ class NativeRunner:
                 self.tasker = None
                 self.info.update(endedAt=time.time())
             try:
-                _shutdown_agent(client, process)
+                if session is not None:
+                    session.close()
             except Exception as exc:
                 with self.lock:
                     self.info["cleanupWarning"] = f"Agent 清理异常，请核查本次任务进程 ({type(exc).__name__})"

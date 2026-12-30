@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+# 御主技能三为换人的礼装。原生战斗、工坊和 BBC 转换共用。
+ORDER_CHANGE_IDS = (20, 210, 440)
 SUPPORT_TYPES = {"friend", "fixed", "npc"}
 SUPPORT_STAR_MAP_FIELDS = {"starMapLevel": "星图等级", "grandStarMapLevel": "冠位星图等级"}
 SUPPORT_STAR_MAP_MAX_LEVEL = 9999

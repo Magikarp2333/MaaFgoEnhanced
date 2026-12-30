@@ -43,6 +43,32 @@ def allowed(definition, resource):
         not definition.get("controller") or "安卓设备" in definition["controller"])
 
 
+def option_field(key, spec, *, available, include_default=True):
+    """Expose project defaults in the same shape accepted by the job compiler."""
+    field = {"name": key, "label": spec.get("label", key),
+             "type": spec.get("type", "select"), "available": available}
+    if include_default:
+        default = _default(key, spec)
+        inputs = spec.get("inputs", [])
+        if inputs:
+            default = dict(zip((f["name"] for f in inputs), default))
+            if len(inputs) == 1:
+                default = next(iter(default.values()))
+        field["default"] = default
+    return field
+
+
+def option_items(spec):
+    """Only public input metadata and cases. The host handles local file scans."""
+    if spec.get("type") == "input":
+        rows = spec["inputs"]
+        keys = ("name", "label", "default", "pipeline_type", "verify", "pattern_msg")
+    else:
+        rows = spec["cases"]
+        keys = ("name", "label", "description", "option")
+    return [{key: row[key] for key in keys if key in row} for row in rows]
+
+
 def _substitute(tree, values):
     if isinstance(tree, dict):
         return {k: _substitute(v, values) for k, v in tree.items()}

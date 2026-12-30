@@ -1,6 +1,8 @@
 """BBC export must not cast a servant menu for Order Change or drop actor guards."""
 import copy
+import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -52,6 +54,14 @@ class BbcFormatterCompatibilityTests(unittest.TestCase):
                       [[0, 6]], [[0]], [[0, 0, 1]], ["bad"]):
             with self.subTest(pairs=pairs), self.assertRaisesRegex(ValueError, "换人"):
                 convert_actions_to_bbc_rounds(self.actions(), {"replaceMemberIndexes": pairs}, 210)
+
+    def test_invalid_team_rows_or_mystic_codes_cannot_silently_drop_swaps(self):
+        for field in ("onFieldSvts", "backupSvts"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                chaldea_to_bbc({"team": {field: 1}})
+        for code in ([20], {}, True, "210"):
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, "mysticCodeId"):
+                convert_actions_to_bbc_rounds(self.actions(), {"replaceMemberIndexes": [[0, 1]]}, code)
 
     def test_actor_guards_without_retirement_are_rejected_in_skill_face_and_np_actions(self):
         guarded = {"initialSlot": 1, "svtId": 100200}
@@ -149,6 +159,20 @@ class BbcFormatterCompatibilityTests(unittest.TestCase):
                 self.assertEqual(existing.read_bytes(), original)
                 self.assertEqual(list(Path(directory).iterdir()), [existing])
 
+    def test_standalone_cli_converts_local_share_outside_agent_directory(self):
+        data = {"quest": {"id": 123}, "team": {"onFieldSvts": [{"svtId": 100100}],
+                "mysticCode": {"mysticCodeId": 210}}, "actions": [self.actions()[1]]}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "team.json"
+            source.write_text(json.dumps(data), encoding="utf-8")
+            subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(ROOT / "agent/chaldea_converter.py"),
+                            "--source", str(source), "--validate"], cwd=root, check=True, timeout=10,
+                           capture_output=True)
+            result = json.loads((root / "chaldea_123_local.json").read_text("utf-8"))
+            self.assertEqual(result["round1_turn0_np"], [1])
+            self.assertEqual(result["master_equip"], MYSTIC_CODE_ID_TO_BBC_SN[210])
+
     def test_old_pure_np_order_remains_exportable_through_the_file_entry(self):
         data = {"team": {"onFieldSvts": [], "backupSvts": [], "mysticCode": {}},
                 "actions": [{"type": "attack", "attacks": [
@@ -157,7 +181,6 @@ class BbcFormatterCompatibilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
                 patch("chaldea.fetch_share_data", return_value=(data, 1, 2)):
             filename = chaldea.fetch_and_convert("source", output_dir=directory)
-            import json
             result = json.loads((Path(directory) / filename).read_text("utf-8"))
             self.assertEqual(result["round1_turn0_np"], [3, 1])
 

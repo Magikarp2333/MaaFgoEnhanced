@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from ..box_accounts import current
 from .. import weekly_progress
-from ..local_runner import options
+from ..local_runner import options, write_policy
 from ..native_jobs import build_job, configure_storm_budget
 from ..project_runner import _checkpoint, _resume, _session
 from ..storage import BattleStorage, EditorError
@@ -325,7 +325,7 @@ class Route:
             weekly_progress.record(self.root, self.cfg["tag"], spent=True)
             (self.folder / "progress.json").unlink(missing_ok=True)
             self.runner.info["route"].pop("stopReason", None)
-            (self.folder / "policy.json").write_text(json.dumps(child.snapshot), "utf8")
+            write_policy(self.folder, child.snapshot)
             self.ap += stage["ap"]
             self.pods += pods
             self.update(stage="battle", battle=self.done+1, stepName=child.name)

@@ -106,6 +106,26 @@ class BbcEquipCandidateTests(unittest.TestCase):
         with self.assertRaisesRegex(BbcImportError, '32'):
             self.convert(config(assistMode='冠位助战', assistEquip=[['CE A'] * 33]))
 
+    def test_ordinary_support_preserves_empty_positions_and_legacy_ce(self):
+        data = battle({"id": None}, support_type="FIXED")
+        support = data["team"]["onFieldSvts"].pop()
+        support.update(ceId=2, skillLvs=[1], appendLvs=None)
+        data["team"]["onFieldSvts"] = [support, None, {"svtId": 100100}]
+        data["team"]["backupSvts"] = [{"svtId": 504500}]
+        exported = self.export(data)
+        self.assertEqual([exported[f"servant_{i}_name"] for i in range(6)],
+                         ["C", None, "A", "B", None, None])
+        self.assertEqual((exported["assistIdx"], exported["assistEquip"], exported["usedServant"]),
+                         (0, "CE B", [2]))
+
+    def test_ordinary_team_without_support_keeps_bbc_defaults(self):
+        data = battle({"id": 1}, support_type="none")
+        for front, expected in (([], [0, 1]), ([None, {"svtId": 100100}], [1])):
+            data["team"]["onFieldSvts"] = front
+            exported = self.export(data)
+            self.assertEqual((exported["assistIdx"], exported["assistEquip"], exported["usedServant"]),
+                             (2, "迦勒底午茶时光", expected))
+
     def test_single_equipment_structure_stays_unchanged(self):
         share, _ = self.convert(config(assistEquip='CE A', fullEquip=1))
         self.assertEqual(share['team']['onFieldSvts'][2]['equip1'], {'id': 1, 'limitBreak': True})

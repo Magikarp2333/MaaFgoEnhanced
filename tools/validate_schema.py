@@ -6,19 +6,8 @@ import argparse
 import subprocess
 from pathlib import Path
 from jsonschema import Draft7Validator, Draft202012Validator
-from jsonschema.exceptions import ValidationError
-
-try:
-    from referencing import Registry, Resource
-    from referencing.jsonschema import DRAFT202012, DRAFT7
-    import referencing.retrieval
-
-    HAS_REFERENCING = True
-except ImportError:
-    # 如果没有 referencing 库，回退到旧的 RefResolver
-    from jsonschema import RefResolver
-
-    HAS_REFERENCING = False
+from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012, DRAFT7
 
 
 def strip_jsonc_comments(text):
@@ -97,11 +86,7 @@ def get_validator_class(schema):
 
     if "draft-07" in schema_uri or "draft/07" in schema_uri:
         return Draft7Validator
-    elif "2020-12" in schema_uri:
-        return Draft202012Validator
-    else:
-        # 默认使用 2020-12
-        return Draft202012Validator
+    return Draft202012Validator
 
 
 def find_line_number(file_path, json_path):
@@ -148,9 +133,8 @@ def validate_file(file_path, validator):
         if errors:
             print(f"\n❌ Validation failed for {file_path}:")
             print(f"   Found {len(errors)} error(s):")
-            for idx, error in enumerate(errors[:10], 1):
+            for error in errors[:10]:
                 path = "/" + "/".join(str(p) for p in error.path) if error.path else "/"
-                # print(f"   {idx}. {path}: {error.message}")
 
                 # 尝试找到行号并输出GitHub Actions格式的错误注解
                 line_num = find_line_number(file_path, path)
@@ -179,7 +163,7 @@ def validate_battle_preset_file(file_path):
         project_root = str(Path(__file__).resolve().parents[1])
         if project_root not in sys.path:
             sys.path.insert(0, project_root)
-        from agent.battle_editor.validation import validate_battle
+        from agent.modules.workshop.validation import validate_battle
 
         report = validate_battle(load_jsonc(file_path))
         errors = [issue for issue in report["issues"] if issue["severity"] == "error"]
@@ -208,38 +192,14 @@ def validate_resource_file(file_path, pipeline_validator):
 
 
 def create_validator(schema, schema_store):
-    """创建 validator，使用新的 referencing API 或回退到 RefResolver"""
-    ValidatorClass = get_validator_class(schema)
-
-    if HAS_REFERENCING:
-        # 使用新的 referencing API
-        registry = Registry()
-
-        # 根据 schema 类型选择规范
-        spec = DRAFT202012 if ValidatorClass == Draft202012Validator else DRAFT7
-
-        # 添加所有 schema 到 registry
-        for uri, schema_content in schema_store.items():
-            resource = Resource.from_contents(
-                schema_content, default_specification=spec
-            )
-            registry = registry.with_resource(uri, resource)
-
-        return ValidatorClass(schema, registry=registry)
-    else:
-        # 回退到旧的 RefResolver
-        # 从 schema_store 中找到主 schema 的 URI
-        schema_uri = None
-        for uri, content in schema_store.items():
-            if content == schema:
-                schema_uri = uri
-                break
-
-        if schema_uri is None:
-            schema_uri = "file:///schema.json"
-
-        resolver = RefResolver(base_uri=schema_uri, referrer=schema, store=schema_store)
-        return ValidatorClass(schema, resolver=resolver)
+    """按资源声明的草案版本解析本地 Schema 引用。"""
+    validator = get_validator_class(schema)
+    spec = DRAFT7 if validator is Draft7Validator else DRAFT202012
+    registry = Registry().with_resources(
+        (uri, Resource.from_contents(content, default_specification=spec))
+        for uri, content in schema_store.items()
+    )
+    return validator(schema, registry=registry)
 
 
 def validate_interface_references(interface_path, require_tracked=False):

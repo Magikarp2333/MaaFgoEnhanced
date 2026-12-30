@@ -10,7 +10,6 @@ import struct
 import subprocess
 import threading
 import time
-import logging
 import psutil
 from typing import Optional
 if __package__ and __package__.endswith(".custom"):
@@ -27,8 +26,6 @@ else:
     from bbc_process_utils import is_bbc_process
     from core.paths import instance_root
     from modules.bbc import connection
-
-logger = logging.getLogger("BbcConnectionManager")
 
 # BBC TCP 配置
 BBC_TCP_HOST = "127.0.0.1"

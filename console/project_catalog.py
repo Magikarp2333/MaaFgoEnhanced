@@ -6,10 +6,9 @@ The job compiler checks the same interface again at preview and execution.
 """
 from types import SimpleNamespace
 
-from battle_editor.ai_team.mxu_tasks import _default
 from battle_editor.project_tasks import source
 from core.tasks import TASKS
-from modules.jobs.project import allowed
+from modules.jobs.project import allowed, option_field, option_items
 
 
 def metadata(root, layer, task):
@@ -29,22 +28,11 @@ def metadata(root, layer, task):
         kind = spec.get("type", "select")
         if key in ("connect_method", "manual_port") or kind not in ("select", "checkbox", "switch", "input"):
             continue
-        inputs = spec.get("inputs", [])
-        enabled = allowed(spec, resource) and not any(f.get("password") for f in inputs)
-        field = {"name": key, "label": spec.get("label", key), "type": kind, "available": enabled}
-        items = []
-        if enabled:
-            default = _default(key, spec)
-            if kind == "input":
-                default = dict(zip((f["name"] for f in inputs), default))
-                if len(inputs) == 1:
-                    default = next(iter(default.values()))
-                items = [{k: f[k] for k in ("name", "label", "default", "pipeline_type", "verify", "pattern_msg")
-                          if k in f} for f in inputs]
-            else:
-                for case in spec["cases"]:
-                    items.append({k: case[k] for k in ("name", "label", "description", "option") if k in case})
-                    pending.extend(case.get("option", []))
-            field["default"] = default
+        enabled = allowed(spec, resource) and not any(f.get("password") for f in spec.get("inputs", []))
+        field = option_field(key, spec, available=enabled, include_default=enabled)
+        items = option_items(spec) if enabled else []
+        if kind != "input":
+            for case in items:
+                pending.extend(case.get("option", []))
         fields[key] = {"option": field, "items": items}
     return {"task": task, "roots": definition.get("option", []), "fields": fields}

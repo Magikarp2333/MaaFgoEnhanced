@@ -493,7 +493,7 @@ class _ProjectTasksState extends State<ProjectTasks> {
                                   setState(() {
                                     switch (op) {
                                       case 'copy':
-                                        draft.insert(i + 1, cloneStep(step));
+                                        draft.insert(i + 1, copyJson(step));
                                       case 'up':
                                         draft.insert(i - 1, draft.removeAt(i));
                                       case 'down':

@@ -1,7 +1,6 @@
 import type {Json} from './model';
 
 export interface CardPreviewConfig {enabled:boolean;regions:string[];defaultRegion:string;endpoint:string;faceEndpoint?:string}
-export type NPCardPreviewCapability=CardPreviewConfig;
 export interface CardArtworkInput {member:Json|null|undefined;np?:Json;color?:unknown;kind:'np'|'face';region:string;config?:CardPreviewConfig}
 export interface CardArtworkRequest {key:string;url:string|null;reason:string|null}
 const regions=['JP','CN'];

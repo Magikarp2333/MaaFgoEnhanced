@@ -4,12 +4,13 @@ import io
 from pathlib import Path
 import sys
 
+from battle_editor.ai_team.settings import THINKING_LEVELS
 from battle_editor.storage import decode_json, within
 
 PREFERENCES = Path("flutter-preferences.json")
 OPTIONS = {
     "dark": (False, True), "autoDraft": (False, True), "cardRegion": ("CN", "JP"),
-    "eventRegion": ("CN", "JP"), "thinking": ("disabled", "low", "high", "max"),
+    "eventRegion": ("CN", "JP"), "thinking": THINKING_LEVELS,
 }
 
 

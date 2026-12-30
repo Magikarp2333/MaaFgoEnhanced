@@ -35,7 +35,7 @@ from maa.context import Context
 from maa.pipeline import JOCR
 
 if __package__ and __package__.endswith(".custom"):
-    from ..battle.perception.frame import normalize_screencap as _norm_img
+    from ..battle.perception.frame import match_template, normalize_screencap as _norm_img, scale_template, scaled_region
     from ..modules.rewards import giftbox
     from . import mfaalog
     from .lottery_action import LotteryResult, enter_giftbox_from_lottery, leave_lottery_for_main, run_lottery
@@ -48,7 +48,7 @@ else:
     _agent = str(Path(__file__).resolve().parents[1])
     if _agent not in sys.path:
         sys.path.insert(0, _agent)
-    from battle.perception.frame import normalize_screencap as _norm_img
+    from battle.perception.frame import match_template, normalize_screencap as _norm_img, scale_template, scaled_region
     from modules.rewards import giftbox
     import mfaalog
     from lottery_action import LotteryResult, enter_giftbox_from_lottery, leave_lottery_for_main, run_lottery
@@ -542,32 +542,8 @@ class ExecuteBoxTask(CustomAction):
             img = self._shot()
         if img is None:
             return None
-        tw = max(1, int(tpl.shape[1] * self.sx))
-        th = max(1, int(tpl.shape[0] * self.sy))
-        if tw != tpl.shape[1] or th != tpl.shape[0]:
-            tpl = cv2.resize(tpl, (tw, th))
-        region = img
-        ox = oy = 0
-        if roi is not None:
-            x, y, w, h = roi
-            x, y = self._px(x), self._py(y)
-            w, h = self._px(w), self._py(h)
-            x, y = max(0, x), max(0, y)
-            w = min(w, img.shape[1] - x)
-            h = min(h, img.shape[0] - y)
-            if w <= 0 or h <= 0:
-                return None
-            region = img[y:y + h, x:x + w]
-            ox, oy = x, y
-        if region.shape[0] < tpl.shape[0] or region.shape[1] < tpl.shape[1]:
-            return None
-        res = cv2.matchTemplate(region, tpl, cv2.TM_CCOEFF_NORMED)
-        _min_v, max_v, _min_l, max_l = cv2.minMaxLoc(res)
-        if max_v < threshold:
-            return None
-        cx = ox + max_l[0] + tpl.shape[1] // 2
-        cy = oy + max_l[1] + tpl.shape[0] // 2
-        return float(max_v), int(cx), int(cy)
+        tpl = scale_template(tpl, self.sx, self.sy)
+        return match_template(img, tpl, roi, self._px, self._py, threshold)
 
     def _match_many(self, name, roi=None, threshold=TH_TEMPLATE, max_count=50, *, img=None):
         """findAll：找 ROI 内所有匹配位置，返回 [(cx, cy, score)] 从高到低"""
@@ -578,23 +554,11 @@ class ExecuteBoxTask(CustomAction):
             img = self._shot()
         if img is None:
             return []
-        tw = max(1, int(tpl.shape[1] * self.sx))
-        th = max(1, int(tpl.shape[0] * self.sy))
-        if tw != tpl.shape[1] or th != tpl.shape[0]:
-            tpl = cv2.resize(tpl, (tw, th))
-        region = img
-        ox = oy = 0
-        if roi is not None:
-            x, y, w, h = roi
-            x, y = self._px(x), self._py(y)
-            w, h = self._px(w), self._py(h)
-            x, y = max(0, x), max(0, y)
-            w = min(w, img.shape[1] - x)
-            h = min(h, img.shape[0] - y)
-            if w <= 0 or h <= 0:
-                return []
-            region = img[y:y + h, x:x + w]
-            ox, oy = x, y
+        tpl = scale_template(tpl, self.sx, self.sy)
+        cropped = scaled_region(img, roi, self._px, self._py)
+        if cropped is None:
+            return []
+        region, ox, oy = cropped
         if region.shape[0] < tpl.shape[0] or region.shape[1] < tpl.shape[1]:
             return []
         res = cv2.matchTemplate(region, tpl, cv2.TM_CCOEFF_NORMED)
@@ -612,15 +576,10 @@ class ExecuteBoxTask(CustomAction):
 
     def _pick_color(self, img, roi, rgb_list):
         """在确认筛选面板的同一帧取色，无法辨认按钮状态时返回 None。"""
-        x, y, w, h = roi
-        x, y = self._px(x), self._py(y)
-        w, h = self._px(w), self._py(h)
-        x, y = max(0, x), max(0, y)
-        w = min(w, img.shape[1] - x)
-        h = min(h, img.shape[0] - y)
-        if w <= 0 or h <= 0:
+        cropped = scaled_region(img, roi, self._px, self._py)
+        if cropped is None:
             return None
-        region = img[y:y + h, x:x + w]
+        region, _, _ = cropped
         b, g, r = cv2.mean(region)[:3]
         dists = [(b - rb) ** 2 + (g - rg) ** 2 + (r - rr) ** 2 for (rr, rg, rb) in rgb_list]
         # 下滑尚未到位时同一坐标可能是文字或背景，不能当成未选中。

@@ -16,19 +16,18 @@ if __package__ and __package__.endswith(".modules.workshop"):
     from ...battle.data.extra_turns import extra_turn_actions, extra_turns_of
     from ...battle.data.support_forms import OLGA_ID, support_form_for
     from ...battle.data.chaldea_roster import (
-        INACTIVE_GRAND_FILTER_ONLY, SUPPORT_STAR_MAP_FIELDS, is_empty_member, is_star_map_level, laplace_team_order, support_class_filter,
-        requires_empty_equip, validate_rotation,
+        INACTIVE_GRAND_FILTER_ONLY, ORDER_CHANGE_IDS, SUPPORT_STAR_MAP_FIELDS, is_empty_member,
+        is_star_map_level, laplace_team_order, requires_empty_equip, support_class_filter, validate_rotation,
     )
 else:
     from battle.core.advanced_strategy import default_advanced_strategy, validate_advanced_strategy
     from battle.data.extra_turns import extra_turn_actions, extra_turns_of
     from battle.data.support_forms import OLGA_ID, support_form_for
     from battle.data.chaldea_roster import (
-        INACTIVE_GRAND_FILTER_ONLY, SUPPORT_STAR_MAP_FIELDS, is_empty_member, is_star_map_level, laplace_team_order, support_class_filter,
-        requires_empty_equip, validate_rotation,
+        INACTIVE_GRAND_FILTER_ONLY, ORDER_CHANGE_IDS, SUPPORT_STAR_MAP_FIELDS, is_empty_member,
+        is_star_map_level, laplace_team_order, requires_empty_equip, support_class_filter, validate_rotation,
     )
 
-ORDER_CHANGE_IDS = {20, 210, 440}
 # 本地宝具资料中明确写有自身撤退或自身即死。毅力、关卡效果等会影响实战，
 # 因此仅提示核对，不改写动作或推定确实退场。
 SELF_DEPARTURE_NPS = {504600, 201300, 204100, 1102100, 704900, 205300, 705500}

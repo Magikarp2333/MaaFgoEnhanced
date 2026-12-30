@@ -1,6 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:maafgo_enhanced/jobs.dart';
 import 'package:maafgo_enhanced/resources.dart';
 import 'package:maafgo_enhanced/session.dart';
 import 'package:maafgo_enhanced/tasks.dart';

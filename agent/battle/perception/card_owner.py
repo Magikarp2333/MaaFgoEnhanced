@@ -23,7 +23,7 @@ import numpy as np
 
 from ..core.models import Confidence
 from ..data.servant_identity import servant_template_ids
-from .frame import normalize_frame as _normalize_image
+from .frame import normalize_frame
 
 BASE_WIDTH = 1280
 BASE_HEIGHT = 720
@@ -167,25 +167,24 @@ class CommandCardOwnerRecognizer:
         image,
         frontline_servant_ids: Sequence[str | int | None],
     ) -> tuple[CardOwnerDetection, ...]:
-        return self._detect(image, frontline_servant_ids, CARD_OWNER_ROIS, self.min_margin)
+        return self._detect(normalize_frame(image), frontline_servant_ids, CARD_OWNER_ROIS, self.min_margin)
 
     def detect_np(self, image, frontline_servant_ids) -> tuple[CardOwnerDetection, ...]:
         # Subtract the mean for NP portraits: bright battle sprites/backgrounds
         # can score highly under raw correlation even when no upper card exists.
         # NP buff icons cover the upper hairline. Compare the lower face band
         # as well as the original band, since different overlays hide either.
-        frame = _normalize_image(image)
+        frame = normalize_frame(image)
         if frame is not None:
             frame = cv2.resize(frame, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
         return self._detect(frame, frontline_servant_ids, NP_OWNER_ROIS, 0.05,
                             min_score=0.80, method=cv2.TM_CCOEFF_NORMED,
                             visible_top=65)
 
-    def _detect(self, image, frontline_servant_ids, rois, min_margin, *,
+    def _detect(self, frame, frontline_servant_ids, rois, min_margin, *,
                 min_score=None, method=cv2.TM_CCORR_NORMED,
                 visible_top=VISIBLE_TEMPLATE_TOP):
         min_score = self.min_score if min_score is None else min_score
-        frame = _normalize_image(image)
         if frame is None:
             return tuple(self._unknown(slot, "image_unreadable") for slot in rois)
         if len(frontline_servant_ids) != 3:
@@ -326,7 +325,3 @@ class CommandCardOwnerRecognizer:
             confidence=Confidence(0.0, "command_template"),
             reason=reason,
         )
-
-    @classmethod
-    def _unknown_all(cls, reason: str) -> tuple[CardOwnerDetection, ...]:
-        return tuple(cls._unknown(slot, reason) for slot in range(1, 6))

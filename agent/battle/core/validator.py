@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 from .enums import PrimitiveKind, Scene
 from .models import (ActorBinding, BattleAction, BattleState, OrderChangeAction, RetireAction,
-                     ServantSkillAction, is_enemy_slot, is_slot)
+                     ServantSkillAction, SkillState, is_enemy_slot, is_slot)
 from .policy import StrategyProfile
 
 
@@ -18,6 +18,18 @@ class Verdict:
     ok: bool
     reason: str = ""
     fatal: bool = True
+
+
+def _skill_skip_reason(skill: SkillState | None, profile: StrategyProfile) -> str | None:
+    if skill is None:
+        return "state_missing"
+    if skill.available is None:
+        return "unknown"
+    if not skill.confidence.passes(profile.min_skill_confidence):
+        return "low_confidence"
+    if skill.available is False:
+        return "cooldown"
+    return None
 
 
 def skip_unusable_servant_skills(
@@ -58,12 +70,7 @@ def skip_unusable_servant_skills(
                 field = f"servant[{step.servant_slot}].skill[{step.skill_index}].available"
                 servant = servants.get(step.servant_slot)
                 skill_state = servant.skills[step.skill_index - 1] if servant else None
-                reason = (
-                    "state_missing" if skill_state is None else
-                    "unknown" if skill_state.available is None else
-                    "low_confidence" if not skill_state.confidence.passes(profile.min_skill_confidence) else
-                    "cooldown" if skill_state.available is False else None
-                )
+                reason = _skill_skip_reason(skill_state, profile)
                 if reason:
                     skipped.append(f"{field}:{reason}")
                     continue
@@ -80,19 +87,10 @@ def skip_unusable_servant_skills(
     for skill in action.servant_skills:
         field = f"servant[{skill.servant_slot}].skill[{skill.skill_index}].available"
         servant = servants.get(skill.servant_slot)
-        if servant is None:
-            skipped.append(f"{field}:state_missing")
-            continue
-
-        skill_state = servant.skills[skill.skill_index - 1]
-        if skill_state.available is None:
-            skipped.append(f"{field}:unknown")
-            continue
-        if not skill_state.confidence.passes(profile.min_skill_confidence):
-            skipped.append(f"{field}:low_confidence")
-            continue
-        if skill_state.available is False:
-            skipped.append(f"{field}:cooldown")
+        skill_state = servant.skills[skill.skill_index - 1] if servant is not None else None
+        reason = _skill_skip_reason(skill_state, profile)
+        if reason:
+            skipped.append(f"{field}:{reason}")
             continue
         kept.append(skill)
 
@@ -137,18 +135,9 @@ def skip_unusable_master_skills(
     skipped: list[str] = []
     for skill in action.master_skills:
         field = f"master_skill[{skill.skill_index}].available"
-        skill_state = master_states.get(skill.skill_index)
-        if skill_state is None:
-            skipped.append(f"{field}:state_missing")
-            continue
-        if skill_state.available is None:
-            skipped.append(f"{field}:unknown")
-            continue
-        if not skill_state.confidence.passes(profile.min_skill_confidence):
-            skipped.append(f"{field}:low_confidence")
-            continue
-        if skill_state.available is False:
-            skipped.append(f"{field}:cooldown")
+        reason = _skill_skip_reason(master_states.get(skill.skill_index), profile)
+        if reason:
+            skipped.append(f"{field}:{reason}")
             continue
         kept.append(skill)
 
@@ -291,13 +280,8 @@ def validate_card_action(
     return Verdict(True)
 
 
-def validate(
-    action: BattleAction,
-    state: BattleState,
-    profile: StrategyProfile,
-) -> Verdict:
-    """兼容旧调用；选卡阶段请逐步改用 validate_card_action。"""
-    return validate_card_action(action, state, profile)
+# 旧入口仅校验选卡阶段。
+validate = validate_card_action
 
 
 def _validate_enemy_target(

@@ -41,7 +41,6 @@ function eligibility(member:Json|null|undefined,servant:Servant|undefined,index:
 export function specialSkillChoiceFor(member:Json|null|undefined,servant:Servant|undefined,skillIndex:number,catalog?:Catalog):SpecialSkillChoiceGroup|undefined {
  const match=eligibility(member,servant,skillIndex,catalog);return match?.supported?match.group:undefined;
 }
-export const entrySpecialSkillChoice=(entry:Entry):SpecialSkillChoiceBinding|undefined=>entry.specialChoice;
 export function setEntrySpecialSkillChoice(entry:Entry,group:SpecialSkillChoiceGroup,value:number):void {
  if(!group.options.some(option=>option.value===value))throw new Error('这个特殊技能选项不可用，请重新选择。');
  const previous=entry.specialChoice;

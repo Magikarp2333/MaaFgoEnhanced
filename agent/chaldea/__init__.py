@@ -78,7 +78,6 @@ def _find_cache_file(quest_id, team_id) -> Optional[str]:
     try:
         if not os.path.isdir(CACHE_DIR):
             return None
-        import re
         patterns = []
         if team_id is not None:
             # 旧格式精确名
@@ -253,7 +252,6 @@ def fetch_share_data(source: str, *, allow_network: bool = True):
         quest_id = (share_data.get("quest") or {}).get("id", "0") if share_data else "0"
     elif team_id:
         cache_file = _find_cache_file(None, team_id)
-        share_data = None
         if cache_file:
             share_data = _load_cache_file(cache_file)
         if share_data:
@@ -275,7 +273,6 @@ def fetch_share_data(source: str, *, allow_network: bool = True):
                 mfaalog.error(f"[Chaldea] 队伍接口无匹配数据: team_id={team_id}")
     elif quest_id:
         cache_file = _find_cache_file(quest_id, None)
-        share_data = None
         if cache_file:
             share_data = _load_cache_file(cache_file)
         if share_data:

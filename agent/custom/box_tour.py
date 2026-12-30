@@ -9,7 +9,7 @@ from pathlib import Path
 from maa.pipeline import JOCR
 
 from modules.box.observations import Observations, load, save_report as _atomic, utc_now
-from modules.box.stages import FIRST_PASS, REPORT, STEPS, plan_steps
+from modules.box.stages import FIRST_PASS, REPORT, STEPS
 from modules.box.tour import TRACK, gap_stages, missing_ids, resume, scan_queue, step_fields
 from core.storage import within
 from interlude_recognition import _ocr_items

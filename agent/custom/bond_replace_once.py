@@ -23,7 +23,6 @@ from resource_package import resolve_resource_package
 
 
 ROOT = instance_root()
-_FIELDS = once.RESERVE_FIELDS
 _require = once.require
 _with_member = once.with_member
 

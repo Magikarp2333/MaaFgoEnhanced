@@ -332,37 +332,18 @@ def install_resource():
         dirs_exist_ok=True,
     )
     
-    # 复制 options 目录（MaaFgo 特有）- 直接复制，不走 bbc_config_helper
-    if (working_dir / "assets" / "options").exists():
-        shutil.copytree(
-            working_dir / "assets" / "options",
-            install_path / "options",
-            dirs_exist_ok=True,
-        )
-    
-    if (working_dir / "assets" / "i18n").exists():
-        shutil.copytree(
-            working_dir / "assets" / "i18n",
-            install_path / "i18n",
-            dirs_exist_ok=True,
-        )
-    
-    # 复制 tasks 目录（MaaFgo 特有）
-    if (working_dir / "assets" / "tasks").exists():
-        shutil.copytree(
-            working_dir / "assets" / "tasks",
-            install_path / "tasks",
-            dirs_exist_ok=True,
-        )
-    
+    # BBC 配置已包含在 options 中，打包时保持源码目录不变。
+    for name in ("options", "i18n", "tasks"):
+        source = working_dir / "assets" / name
+        if source.exists():
+            shutil.copytree(source, install_path / name, dirs_exist_ok=True)
+
     # 复制 interface.json
     shutil.copy2(
         working_dir / "assets" / "interface.json",
         install_path,
     )
     
-    # MXU: bbc_team_config.json 已统一放入 options 目录, 由上方 options 复制覆盖
-
     # 更新 interface.json 中的版本号和 mirrorchyan 配置
     with open(install_path / "interface.json", "r", encoding="utf-8") as f:
         interface = json.load(f)

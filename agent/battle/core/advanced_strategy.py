@@ -23,11 +23,12 @@ def default_advanced_strategy() -> dict:
     return copy.deepcopy(_DEFAULT)
 
 
-def _merge(base: dict, override: dict) -> dict:
+def merge_strategy(base: dict, override: dict) -> dict:
+    """Merge nested strategy mappings, replacing lists and keeping both inputs independent."""
     result = copy.deepcopy(base)
     for key, value in override.items():
         if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _merge(result[key], value)
+            result[key] = merge_strategy(result[key], value)
         else:
             result[key] = copy.deepcopy(value)
     return result
@@ -191,7 +192,7 @@ def normalize_advanced_strategy(value: dict | None = None) -> dict:
     issues = validate_advanced_strategy(value)
     if issues:
         raise ValueError("；".join(f"{item['path']}: {item['message']}" for item in issues))
-    return _merge(_DEFAULT, value)
+    return merge_strategy(_DEFAULT, value)
 
 
 def advanced_strategy_to_param(value: dict | None = None) -> dict:
@@ -212,7 +213,7 @@ def advanced_strategy_to_param(value: dict | None = None) -> dict:
               "avoid_np_color_before_np": False,
               "color_weights": {"B": 1, "A": 4, "Q": 2} if preset == "np"
               else {"B": 3, "A": 2, "Q": 1}}
-    native = _merge(native, config["nativeStrategyOverrides"])
+    native = merge_strategy(native, config["nativeStrategyOverrides"])
     # Unset dedicated controls may inherit the JSON field; an explicit portable
     # choice is authoritative and must survive a conflicting micro adjustment.
     if isinstance(value, dict) and "fillPriority" in value:

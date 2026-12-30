@@ -6,17 +6,19 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 
 
 if __package__ and __package__.endswith(".custom"):
+    from ..core.storage import write_snapshot
     from ..modules.bond import memory
 else:
     import sys
-    from pathlib import Path
 
     _agent = str(Path(__file__).resolve().parents[1])
     if _agent not in sys.path:
         sys.path.insert(0, _agent)
+    from core.storage import write_snapshot
     from modules.bond import memory
 
 
@@ -24,7 +26,6 @@ SCHEMA_VERSION = memory.SCHEMA_VERSION
 MAX_ENTRIES = memory.MAX_ENTRIES
 OPTIMIZER_VERSION = memory.OPTIMIZER_VERSION
 MAX_AGE_SECONDS = memory.MAX_AGE_SECONDS
-_canonical_json = memory._canonical_json
 data_fingerprint = memory.data_fingerprint
 build_task_key = memory.build_task_key
 formation_signature = memory.formation_signature
@@ -52,16 +53,4 @@ class BondCompletionMemory:
         )
         document = self._read()
         memory.update_entries(document, task_key, signature, datetime.now(timezone.utc), limit=MAX_ENTRIES)
-        directory = os.path.dirname(os.path.abspath(self.path))
-        os.makedirs(directory, exist_ok=True)
-        temporary = f"{self.path}.{os.getpid()}.tmp"
-        try:
-            with open(temporary, "w", encoding="utf-8", newline="\n") as stream:
-                json.dump(document, stream, ensure_ascii=False, indent=2)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, self.path)
-        finally:
-            if os.path.exists(temporary):
-                os.remove(temporary)
+        write_snapshot(Path(self.path), document)

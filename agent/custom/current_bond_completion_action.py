@@ -17,8 +17,8 @@ from maa.agent.agent_server import AgentServer
 from maa.context import Context
 from maa.custom_action import CustomAction
 
-from bond_completion_action import CompleteBondFormation, _truthy
-from modules.bond.matcher import equip_is_permanent_bond, rarity_order, team_bond_score
+from bond_completion_action import CompleteBondFormation
+from modules.bond.matcher import equip_is_permanent_bond, team_bond_score
 import mfaalog
 from modules.bond import completion
 
@@ -196,43 +196,13 @@ class CompleteCurrentBondFormation(CompleteBondFormation):
         return result
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
-        self.context = context
-        self.controller = context.tasker.controller
-        self.opened_edit = False
-        self.added_servants = {}
-        self.added_equips = {}
-        self.available_equips = set()
-        self.unavailable_equips = set()
-        self.unavailable_servants = set()
-        self.owned_servants_by_rarity = {}
-        self.local_servant_ids = set()
-        self.local_equip_ids = set()
-        self.local_servant_inventory_active = False
-        self.local_equip_inventory_active = False
-        self.grand_equip_slots = set()
-        self.grand_equips_by_slot = {}
-        self._grand_equip_probe_complete = set()
-        self._grand_fixed_applied_slots = set()
+        self._reset_completion(context)
         try:
             node = context.get_node_data(argv.node_name) or {}
             attach = node.get("attach") or {}
             try:
-                self.preferred_rarity = int(attach.get("preferred_rarity", 5))
-                self.rarity_order = rarity_order(self.preferred_rarity)
-                self.prefer_full_equips = _truthy(attach.get("prefer_full_equips", False))
-                self.bond_base = int(str(attach.get("bond_base", "1200")).strip())
-                self.use_local_servant_inventory = _truthy(
-                    attach.get("use_local_servant_inventory", False)
-                )
-                self.use_local_equip_inventory = _truthy(
-                    attach.get("use_local_equip_inventory", False)
-                )
-                self.modify_all_equips = _truthy(
-                    attach.get("modify_all_equips", False)
-                )
-                self.debug_preserve_failure = _truthy(
-                    attach.get("debug_preserve_failure", False)
-                )
+                self._read_completion_options(attach)
+                self.modify_all_equips = completion.truthy(attach.get("modify_all_equips", False))
             except (TypeError, ValueError) as exc:
                 return self._result_fail(f"current_bond_option_invalid: {exc}")
             if self.bond_base <= 0:
@@ -245,14 +215,7 @@ class CompleteCurrentBondFormation(CompleteBondFormation):
             self.modify_unspecified_servants = False
             self.modify_unspecified_equips = self.modify_all_equips
             self.expected = self._empty_expected()
-            self._init_paths()
-            self._init_scale()
-            self.auto_equip = True
-            self.equip_missing_policy = "skip"
-            self._load_databases()
-            self._prepare_target_templates()
-            self._prepare_bond_resources()
-            self._configure_local_inventories()
+            self._prepare_completion()
 
             self._focus_user("正在识别当前编队")
             mfaalog.info(

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'adb.dart';
 
 typedef Json = Map<String, dynamic>;
+Json copyJson(Json data) => jsonDecode(jsonEncode(data)) as Json;
 List<Json> rows(dynamic value) => (value as List? ?? []).cast<Json>();
 
 abstract interface class Gateway {

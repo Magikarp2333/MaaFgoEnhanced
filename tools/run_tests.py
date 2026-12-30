@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 
 # Balance by observed runtime, keeping each module and its fixtures together.
@@ -25,6 +26,10 @@ def main():
         parser.error("只有组件测试支持分组。请指定 --suite component，或移除 --component-shard 运行完整套件。")
     root = Path(__file__).resolve().parents[1]
     env = dict(os.environ, PYTHONUTF8="1")
+    if sys.platform == "darwin":
+        # macOS aliases /var to /private/var. Give subprocesses the real path
+        # so temporary fixtures pass the same link checks as installations.
+        env["TMPDIR"] = str(Path(tempfile.gettempdir()).resolve())
     # Check inline OCR cache keys before loading MaaFramework or running slower suites.
     result = subprocess.run(
         [sys.executable, "-X", "utf8", str(root / "tests/test_inline_ocr_names.py")],

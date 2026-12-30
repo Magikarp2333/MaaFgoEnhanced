@@ -8,6 +8,7 @@ import re
 
 from .enums import PrimitiveKind
 from .models import CardPick, is_slot
+from ..data.chaldea_roster import ORDER_CHANGE_IDS
 
 
 def require(ok, reason):
@@ -90,12 +91,12 @@ def _steps(steps, mystic, depth=1):
                     and is_slot(step.get("member", 1), 1, 6), "从者技能无效")
         elif "master" in step:
             require(mystic and is_slot(step["master"], 1, 3)
-                    and not (mystic in (20, 210, 440) and step["master"] == 3), "御主技能或换人无效")
+                    and not (mystic in ORDER_CHANGE_IDS and step["master"] == 3), "御主技能或换人无效")
         elif "enemy" in step:
             require(is_slot(step["enemy"], 1, 9), "敌方目标无效")
         elif "swap" in step:
             a, b = array(step["swap"], 2, 2)
-            require(mystic in (20, 210, 440) and is_slot(a, 1, 3) and is_slot(b, 4, 6), "需要换人服及前后排槽位")
+            require(mystic in ORDER_CHANGE_IDS and is_slot(a, 1, 3) and is_slot(b, 4, 6), "需要换人服及前后排槽位")
         else:
             require(step["spell"] in ("np", "heal") and ("target" in step or "targetMember" in step),
                     "令咒类型或目标无效")
@@ -127,7 +128,7 @@ def validate_tactics(data, count, mystic):
         require(type(turn.get("autoSwap", False)) is bool and type(turn.get("relaxCrit", False)) is bool,
                 "布尔配置无效")
         if turn.get("autoSwap"):
-            require(grand and mystic in (20, 210, 440), "自动换人需要冠位及换人服")
+            require(grand and mystic in ORDER_CHANGE_IDS, "自动换人需要冠位及换人服")
         if "wait" in turn:
             wait = turn["wait"]
             fields(wait, "when limit controls")

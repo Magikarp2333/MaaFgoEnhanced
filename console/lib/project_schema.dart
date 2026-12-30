@@ -23,7 +23,6 @@ String projectNote(dynamic text) => (text as String? ?? '')
     .trim();
 
 List<String> _strings(dynamic value) => (value as List? ?? []).cast<String>();
-Json cloneStep(Json value) => jsonDecode(jsonEncode(value)) as Json;
 
 /// No confirmation, plan id or instance is ever stored in a draft.
 Json projectRequest(List<Json> steps, List<Json> catalog) {
@@ -44,7 +43,7 @@ Json projectRequest(List<Json> steps, List<Json> catalog) {
     if (name == projectEditor && options[editorOption] != 'stop') {
       throw const FormatException('请从侧栏直接进入编队工坊');
     }
-    tasks.add(cloneStep({'name': name, 'options': options}));
+    tasks.add(copyJson({'name': name, 'options': options}));
   }
   return {
     'kind': 'project',
@@ -206,7 +205,7 @@ class ProjectField {
 /// not the truncated summary of parent links in the option index.
 class ProjectForm {
   ProjectForm(this.catalog, this.task, {Json? initial})
-    : values = cloneStep(initial ?? {});
+    : values = copyJson(initial ?? {});
   final ProjectCatalog catalog;
   final Json task;
   final Json values;
@@ -313,6 +312,6 @@ class ProjectForm {
         active[field.key] = value(field);
       }
     }
-    return cloneStep({'name': name, 'options': active});
+    return copyJson({'name': name, 'options': active});
   }
 }

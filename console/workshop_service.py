@@ -19,7 +19,7 @@ if __name__ == "__main__":
     enter_workshop(project)
 
 from battle_editor.server import EditorServices, MAX_PACK_BYTES, MAX_CAPTURE_BYTES, MAX_IMAGE_BYTES
-from battle_editor.storage import EditorError, decode_json
+from battle_editor.storage import EditorError, MAX_JSON_BYTES, decode_json
 from battle_editor.tactics_settings import audit_templates, inspect_tactics, preview_policy, confirm_policy
 from battle_editor.vision_settings import settings
 from battle_editor.box_management import BoxManagement
@@ -115,9 +115,9 @@ class NativeWorkshop(EditorServices):
             return {"bytes": base64.b64encode(pic.png).decode(), "source": pic.portrait_source}
         if op == "catalogDetails":
             cat = self.catalog()
-            return {k: cat[k] for k in ("equipFilters", "specialSkillChoices", "supportExtension")} | {
+            return {k: cat[k] for k in ("equipFilters", "supportExtension")} | {
                 "equips": [{k: e.get(k) for k in ("id", "filters", "supportRecognition", "recognizable",
-                                                   "supportExtension", "supportImage")} for e in cat["equips"]]}
+                                                   "supportExtension")} for e in cat["equips"]]}
         if op == "installSupport":
             result = self.install_support_ce(binary(args, MAX_PACK_BYTES))
             self._initial_catalog = None
@@ -232,7 +232,7 @@ class NativeWorkshop(EditorServices):
                 raise ValueError("项目正在使用或状态未知，无法删除")
             return self.storage.delete_battle(args["name"], args["hash"])
         if op == "importJson":
-            return {"data": decode_json(binary(args, 4 * 1024 * 1024))}
+            return {"data": decode_json(binary(args, MAX_JSON_BYTES))}
         raise ValueError("没有此工坊操作")
 
 

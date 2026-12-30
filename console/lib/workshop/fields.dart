@@ -10,6 +10,26 @@ import '../collection.dart';
 
 enum EntryKind { servant, equip, master }
 
+const standardClassLabels = {
+  'saber': '剑',
+  'archer': '弓',
+  'lancer': '枪',
+  'rider': '骑',
+  'caster': '术',
+  'assassin': '杀',
+  'berserker': '狂',
+};
+final standardClassNames = {
+  for (final e in standardClassLabels.entries) e.key: '${e.value}阶',
+};
+const attributeNames = {
+  'sky': '天',
+  'earth': '地',
+  'human': '人',
+  'star': '星',
+  'beast': '兽',
+};
+
 typedef Apply = void Function(void Function(Json) update);
 
 Future<T?> sheet<T>(
@@ -191,14 +211,6 @@ Widget digits(
       onChanged: (v) => onChange(int.tryParse(v)),
     ),
   );
-}
-
-void optional(Json row, String key, Object? value) {
-  if (value == null) {
-    row.remove(key);
-  } else {
-    row[key] = value;
-  }
 }
 
 Widget toggle(String label, bool value, ValueChanged<bool> change) =>

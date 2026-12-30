@@ -58,6 +58,13 @@ const bonds = {
 };
 const rotations = {'reserve': '优先调整后排', 'replan': '重新搜索队伍'};
 
+Json safeLimits() => {
+  'refills': <String, int>{},
+  'flameLimits': <String, int>{},
+  'seals': 0,
+  'disableRecovery': true,
+};
+
 class Draft {
   Task task = Task.battle;
   String? project;
@@ -104,12 +111,7 @@ class Draft {
           'automatic': automatic && !useCurrent,
           'stopOnBondMax': true,
           'useCurrentTeam': useCurrent,
-          'limits': {
-            'refills': <String, int>{},
-            'flameLimits': <String, int>{},
-            'seals': 0,
-            'disableRecovery': true,
-          },
+          'limits': safeLimits(),
         },
       },
     };

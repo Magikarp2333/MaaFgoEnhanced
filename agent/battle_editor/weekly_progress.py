@@ -151,7 +151,7 @@ def record(root, tag, *, spent=False, caps=(), week_id=None, remaining=None):
                 limit = observed.get(key, {}).get("bond_limit")
                 if limit:
                     state.setdefault("limits", {})[key] = limit
-        box_scan._atomic(path, json.dumps(state, allow_nan=False).encode())
+        box_scan.save_report(path, json.dumps(state, allow_nan=False).encode())
 
 
 def live_caps(root):

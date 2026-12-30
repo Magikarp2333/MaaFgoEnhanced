@@ -7,7 +7,6 @@ import math
 import os
 import re
 import stat
-import tempfile
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -16,10 +15,10 @@ from typing import Any
 
 if __package__ and __package__.endswith(".battle_editor"):
     from ..core.paths import program_root, instance_root, worker_environment
-    from ..core.storage import ProjectError as EditorError, utc_now, within, within_resolved as _within_resolved
+    from ..core.storage import ProjectError as EditorError, atomic_write, utc_now, within, within_resolved as _within_resolved
 else:
     from core.paths import program_root, instance_root, worker_environment
-    from core.storage import ProjectError as EditorError, utc_now, within, within_resolved as _within_resolved
+    from core.storage import ProjectError as EditorError, atomic_write, utc_now, within, within_resolved as _within_resolved
 
 MAX_JSON_BYTES = 4 * 1024 * 1024
 # Multiple HTTP handlers (and storage objects in this process) share one sidecar.
@@ -318,32 +317,15 @@ class BattleStorage:
         self._atomic(path, encode_json(value))
 
     def _atomic(self, path: Path, raw: bytes, *, create: bool = False) -> None:
-        # Temp file is on the target filesystem; neither a crash nor disk full exposes half a JSON.
-        fd, temp_name = tempfile.mkstemp(prefix=".editor-", suffix=".tmp", dir=path.parent)
-        temp = Path(temp_name)
         try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
+            atomic_write(path, raw, prefix=".editor-", create_only=create)
+        except FileExistsError as exc:
             if create:
-                # Windows rename is atomic and never replaces an existing name, including
-                # removable exFAT volumes without hard links. POSIX rename overwrites, so
-                # use link there for the equivalent no-replace operation.
-                try:
-                    if os.name == "nt":
-                        os.rename(temp, path)
-                    else:
-                        os.link(temp, path)
-                except FileExistsError as exc:
-                    raise EditorError("already_exists", "同名文件已经存在，请另存或打开后覆盖", 409) from exc
-            else:
-                os.replace(temp, path)
-            actual = self._read(path)
-            if actual != raw or digest(actual) != digest(raw):
-                raise EditorError("verification_failed", "写入后的内容或哈希校验失败；原文件备份已保留", 500)
-        finally:
-            temp.unlink(missing_ok=True)
+                raise EditorError("already_exists", "同名文件已经存在，请另存或打开后覆盖", 409) from exc
+            raise
+        actual = self._read(path)
+        if actual != raw or digest(actual) != digest(raw):
+            raise EditorError("verification_failed", "写入后的内容或哈希校验失败；原文件备份已保留", 500)
 
     def _backup_document(self, path: Path, raw: bytes) -> None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")

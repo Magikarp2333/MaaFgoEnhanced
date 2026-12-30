@@ -1,22 +1,55 @@
 """Public boundaries for the shared services, without a game or desktop installation."""
 import ast
+from contextlib import contextmanager
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from agent.core import inventory, tasks
 from agent.core.scheduler import PlanExpired, TaskQueue, Ticket
-from agent.core.storage import ProjectError
+from agent.core.storage import ProjectError, atomic_write, write_snapshot
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class SharedContracts(unittest.TestCase):
+    def test_exclusive_create_and_failed_flush_leave_the_first_document_intact(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "project.json"
+        atomic_write(path, b"original", prefix=".editor-", create_only=True)
+        with self.assertRaises(FileExistsError):
+            atomic_write(path, b"second", prefix=".editor-", create_only=True)
+        with patch("agent.core.storage.os.fsync", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            atomic_write(path, b"incomplete", prefix=".editor-")
+        self.assertEqual(path.read_bytes(), b"original")
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_inventory_lock_only_covers_publication_and_a_busy_lock_preserves_old_data(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Inventory" / "scan.json"
+        write_snapshot(path, {"name": "旧"})
+        old = path.read_bytes()
+        expected = '{\n  "name": "新"\n}\n'.encode()
+
+        @contextmanager
+        def lock(busy):
+            self.assertEqual(path.read_bytes(), old)
+            staged, = path.parent.glob("*.tmp")
+            self.assertEqual(staged.read_bytes(), expected)
+            if busy:
+                raise TimeoutError
+            yield
+            self.assertEqual(path.read_bytes(), expected)
+
+        with self.assertRaises(TimeoutError):
+            write_snapshot(path, {"name": "新"}, commit_lock=lock(True))
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        write_snapshot(path, {"name": "新"}, commit_lock=lock(False))
+
     def test_core_never_imports_a_host_or_feature(self):
         # Include deferred imports. Only registry.register_agent_modules loads action entry points.
         for source in (ROOT / "agent/core").glob("*.py"):

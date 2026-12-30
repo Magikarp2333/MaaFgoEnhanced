@@ -30,7 +30,7 @@ from maa.pipeline import JOCR
 
 import mfaalog
 from battle.data.support_forms import OLGA_ID
-from battle.perception.frame import normalize_screencap
+from battle.perception.frame import match_template, normalize_screencap, scale_template
 from modules.enhancement.expball import read_level
 from modules.enhancement import servant as servant_rules
 from resource_package import resolve_resource_package
@@ -576,11 +576,7 @@ class ExecuteServantUp(CustomAction):
         tpl = _read_tpl(self._tpl(name))
         if tpl is None:
             return None
-        tw = max(1, int(tpl.shape[1] * self.sx))
-        th = max(1, int(tpl.shape[0] * self.sy))
-        if tw != tpl.shape[1] or th != tpl.shape[0]:
-            tpl = cv2.resize(tpl, (tw, th))
-        return tpl
+        return scale_template(tpl, self.sx, self.sy)
 
     def _match(self, name, roi=None, threshold=TH_TEMPLATE):
         tpl = self._scaled_template(name)
@@ -592,37 +588,12 @@ class ExecuteServantUp(CustomAction):
         return self._match_in_frame(img, tpl, roi=roi, threshold=threshold)
 
     def _match_in_frame(self, img, tpl, roi=None, threshold=TH_TEMPLATE, *, mask_portrait=False):
-        region = img
-        ox = oy = 0
-        if roi is not None:
-            x, y, w, h = roi
-            x, y = self._px(x), self._py(y)
-            w, h = self._px(w), self._py(h)
-            x, y = max(0, x), max(0, y)
-            w = min(w, img.shape[1] - x)
-            h = min(h, img.shape[0] - y)
-            if w <= 0 or h <= 0:
-                return None
-            region = img[y:y + h, x:x + w]
-            ox, oy = x, y
-        if region.shape[0] < tpl.shape[0] or region.shape[1] < tpl.shape[1]:
-            return None
         th, tw = tpl.shape[:2]
         # 国服有已裁好的局部特写，只有完整方形头像适用大图标遮罩。
         if mask_portrait and tw != th:
             return None
-        if mask_portrait:
-            res = cv2.matchTemplate(region, tpl, cv2.TM_CCOEFF_NORMED, mask=_portrait_mask(tw, th))
-            # 纯色背景下归一化的分母可能为零。
-            res[~np.isfinite(res)] = -1
-        else:
-            res = cv2.matchTemplate(region, tpl, cv2.TM_CCOEFF_NORMED)
-        _mi, max_v, _ml, max_l = cv2.minMaxLoc(res)
-        if max_v < threshold:
-            return None
-        cx = ox + max_l[0] + tpl.shape[1] // 2
-        cy = oy + max_l[1] + tpl.shape[0] // 2
-        return float(max_v), int(cx), int(cy)
+        mask = _portrait_mask(tw, th) if mask_portrait else None
+        return match_template(img, tpl, roi, self._px, self._py, threshold, mask=mask)
 
     # ---------- 从者解析 ----------
 

@@ -26,12 +26,12 @@ from battle_editor.instances import load_instances
 from battle_editor.mcp_desktop import Desktop
 from battle_editor import run_history, mcp_receipts, mcp_stdio
 from battle_editor.scheduler import Scheduler, EXTRA, INSTRUCTIONS as MULTI_INSTRUCTIONS
-from battle_editor.validation import validate_battle
-from battle.runtime.run_policy import load_policy
+from modules.workshop.validation import validate_battle
+from core.run_policy import load_policy
 from core.manifest import RUNTIME_FILES
 from core.paths import instance_root, program_root
 from modules.jobs import tools as tool_specs
-from modules.jobs.tools import GUIDES, TOOLS, TYPES, WORKSHOP, WRITES, project_tools, validate_arguments
+from modules.jobs.tools import GUIDES, TOOLS, WORKSHOP, WRITES, project_tools, validate_arguments
 
 
 IDENTITY = {"name": "maafgo-enhanced", "version": "2.4.0"}

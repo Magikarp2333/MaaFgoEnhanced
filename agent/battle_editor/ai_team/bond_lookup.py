@@ -69,8 +69,8 @@ def _includes(key, stage):
     return int(start) <= stage <= int(end or start)
 
 
-def lookup_forms(bond, scopes, ascension):
-    """Each hit is unrestricted (empty set) or names the forms where it applies."""
+def form_tags(bond):
+    """Return base traits, ascension ranges and labeled costumes for both workshops."""
     base = _tags(bond.get("tags"))
     for field in ("alignment", "attribute", "gender"):
         value = bond.get(field)
@@ -82,7 +82,16 @@ def lookup_forms(bond, scopes, ascension):
         costumes = {"特定灵衣": costumes}
     else:
         costumes = {f"灵衣 {key}": tags for key, tags in costumes.items()}
-    costumes = _forms(base, costumes)
+    return base, stages, _forms(base, costumes)
+
+
+def lookup_forms(bond, scopes, ascension):
+    return lookup_form_hits(form_tags(bond), scopes, ascension)
+
+
+def lookup_form_hits(forms, scopes, ascension):
+    """Each hit is unrestricted (empty set) or names the forms where it applies."""
+    base, stages, costumes = forms
     hits = {}
     for scope in scopes:
         target = SCOPES[scope][1]
@@ -91,11 +100,11 @@ def lookup_forms(bond, scopes, ascension):
         if (len(applicable) == len(stages) if stages else basic):
             hits[scope] = set()
             continue
-        forms = {f"灵基 {key}" for key in applicable if ascension is None or _includes(key, ascension)}
+        matches = {f"灵基 {key}" for key in applicable if ascension is None or _includes(key, ascension)}
         if ascension is None and not basic:
-            forms.update(key for key, tags in costumes.items() if target_matches(target, tags))
-        if forms:
-            hits[scope] = forms
+            matches.update(key for key, tags in costumes.items() if target_matches(target, tags))
+        if matches:
+            hits[scope] = matches
     return hits
 
 

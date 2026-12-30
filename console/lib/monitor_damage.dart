@@ -1,13 +1,7 @@
 part of 'monitor.dart';
 
-const _classes = {
-  'saber': '剑阶',
-  'archer': '弓阶',
-  'lancer': '枪阶',
-  'rider': '骑阶',
-  'caster': '术阶',
-  'assassin': '杀阶',
-  'berserker': '狂阶',
+final _classes = {
+  ...standardClassNames,
   'ruler': '裁定者',
   'avenger': '复仇者',
   'moonCancer': '月之癌',
@@ -16,13 +10,6 @@ const _classes = {
   'pretender': '身披角色者',
   'shielder': '盾阶',
   'beast': '兽阶',
-};
-const _attributes = {
-  'sky': '天',
-  'earth': '地',
-  'human': '人',
-  'star': '星',
-  'beast': '兽',
 };
 const _outcomes = {'guaranteed': '必达', 'possible': '有机会', 'insufficient': '不足'};
 
@@ -79,7 +66,7 @@ Future<void> damageCalculator(
     if (variant['type'] == 'array') manual = variant['items']['properties'];
   }
   final classes = _choices(manual, 'class', _classes),
-      attributes = _choices(manual, 'attribute', _attributes);
+      attributes = _choices(manual, 'attribute', attributeNames);
   Json target() => {
     'class': classes.keys.first,
     'attribute': attributes.keys.first,

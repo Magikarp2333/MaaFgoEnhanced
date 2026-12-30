@@ -14,7 +14,8 @@ import cv2
 from ..core.enums import Scene
 from ..data.servant_identity import canonical_servant_id
 from ..perception.card_fusion import ncc, normalize, red_on_white
-from ..perception.card_owner import _normalize_image, default_command_card_roots
+from ..perception.card_owner import default_command_card_roots
+from ..perception.frame import normalize_frame
 from ..perception.opening_preview import _badge_artwork, hud_support_slots
 
 
@@ -31,7 +32,7 @@ def support_badges(image, region, scene) -> tuple[int, ...]:
     if scene not in (Scene.MAIN_BATTLE, Scene.COMMAND_SELECTION):
         return ()
     try:
-        frame = _normalize_image(image)
+        frame = normalize_frame(image)
         if frame is None:
             return ()
         frame = normalize(frame)

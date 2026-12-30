@@ -1,20 +1,18 @@
-"""
-Chaldea BattleShareData → BBchannel settings JSON 转换器
+"""Chaldea → BBchannel 命令行入口，保留旧脚本的转换和校验导入名。"""
 
-向后兼容入口：实际实现已拆分至 agent/chaldea/ 包。
-保留此文件以兼容 bbc_action.py 中的 `from chaldea_converter import fetch_and_convert`
-以及命令行直接调用 `python chaldea_converter.py`。
-"""
-
-import os
+from pathlib import Path
 import sys
 
-# 确保 chaldea 包可被导入（兼容从任意工作目录运行）
-_agent_dir = os.path.dirname(os.path.abspath(__file__))
-if _agent_dir not in sys.path:
-    sys.path.insert(0, _agent_dir)
+# 直接运行脚本时没有经过 Agent 启动器，需提供 mfaalog 所在的目录。
+_agent_dir = Path(__file__).resolve().parent
+for directory in (_agent_dir, _agent_dir / "custom"):
+    if str(directory) not in sys.path:
+        sys.path.insert(0, str(directory))
 
-from chaldea import fetch_and_convert, validate_bbc_config  # noqa: F401, E402
+if __package__:
+    from .chaldea import fetch_and_convert, validate_bbc_config
+else:
+    from chaldea import fetch_and_convert, validate_bbc_config
 
 
 if __name__ == "__main__":
@@ -46,7 +44,7 @@ if __name__ == "__main__":
         print(f"\n✓ 转换成功: {result}")
 
         if args.validate:
-            filepath = os.path.join(args.outd, result)
+            filepath = Path(args.outd) / result
             try:
                 with open(filepath, "r", encoding="utf-8") as f:
                     config = json.load(f)
@@ -61,4 +59,4 @@ if __name__ == "__main__":
                 print(f"\n✗ 验证失败: {e}")
     else:
         print("\n✗ 转换失败")
-        exit(1)
+        sys.exit(1)

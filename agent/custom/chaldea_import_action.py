@@ -31,7 +31,7 @@ class ImportChaldeaTeam(CustomAction):
     
     功能：
     1. 读取 chaldea_import_source 参数（链接/ID/压缩数据/本地 JSON）
-    2. 调用 chaldea_converter 进行转换
+    2. 调用 chaldea.fetch_and_convert 进行转换
     3. 生成 BBC 配置文件到 settings 目录
     4. 通过 pipeline_override 更新 bbc_team_config 参数
     """
@@ -54,9 +54,10 @@ class ImportChaldeaTeam(CustomAction):
             
             mfaalog.info(f"[ImportChaldeaTeam] 开始处理 Chaldea 来源: {chaldea_import_source[:50]}...")
             
-            # 执行转换
-            converted_filename = self._convert_chaldea_to_bbc(chaldea_import_source)
-            
+            from chaldea import fetch_and_convert
+
+            settings = instance_root() / "BBchannel" / "settings"
+            converted_filename = fetch_and_convert(chaldea_import_source, os.fspath(settings))
             if not converted_filename:
                 mfaalog.error("[ImportChaldeaTeam] Chaldea 转换失败")
                 return CustomAction.RunResult(success=False)
@@ -73,44 +74,3 @@ class ImportChaldeaTeam(CustomAction):
         except Exception as e:
             mfaalog.error(f"[ImportChaldeaTeam] 异常: {e}")
             return CustomAction.RunResult(success=False)
-    
-    def _convert_chaldea_to_bbc(self, source: str) -> str:
-        """
-        调用 chaldea_converter 进行转换
-        
-        返回:
-            生成的文件名，失败返回空字符串
-        """
-        try:
-            # 动态导入转换模块
-            from chaldea_converter import fetch_and_convert
-            
-            bbc_path = instance_root() / "BBchannel"
-            
-            # 确保 settings 目录存在
-            bbc_settings_dir = os.path.join(bbc_path, 'settings')
-            os.makedirs(bbc_settings_dir, exist_ok=True)
-            
-            mfaalog.info(f"[ImportChaldeaTeam] BBC路径: {bbc_path}")
-            mfaalog.info(f"[ImportChaldeaTeam] 输出目录: {bbc_settings_dir}")
-            
-            # 执行转换
-            converted_filename = fetch_and_convert(
-                source=source,
-                output_dir=bbc_settings_dir,
-            )
-            
-            if converted_filename:
-                mfaalog.info(f"[ImportChaldeaTeam] 转换成功: {converted_filename}")
-                return converted_filename
-            else:
-                mfaalog.error("[ImportChaldeaTeam] 转换函数返回空结果")
-                return ""
-                
-        except ImportError as e:
-            mfaalog.error(f"[ImportChaldeaTeam] 导入转换模块失败: {e}")
-            mfaalog.error("[ImportChaldeaTeam] 请确保 chaldea_converter.py 存在")
-            return ""
-        except Exception as e:
-            mfaalog.error(f"[ImportChaldeaTeam] 转换过程出错: {e}")
-            return ""

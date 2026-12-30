@@ -41,10 +41,14 @@ from bond_completion_memory import (
 )
 from formation_action import (
     CLASS_TEMPLATE,
+    EMPTY_EQUIP_SATURATED_RATIO_MAX,
+    EMPTY_EQUIP_STD_MAX,
     EQUIP_LIST_THRESHOLD,
     EQUIP_SLOT_CLICK_Y,
+    EQUIP_SLOT_VERIFY_TIMEOUT_SECONDS,
     EQUIP_TEAM_MATCH_ROIS,
     EQUIP_TEAM_ROIS,
+    FORMATION_COST_ROI,
     GRAND_EQUIP_POPUP_CONTENT_ROI,
     SERVANT_LIST_FEATURE_MARGIN,
     SERVANT_LIST_FEATURE_THRESHOLD,
@@ -56,6 +60,7 @@ from chaldea import fetch_share_data
 import mfaalog
 import servant_copy
 from modules.bond.planner import canonical_id
+from modules.box import inventory as inventory_rules
 from platform_waits import platform_timeout
 from core.accounts import data_root
 from modules.bond import completion
@@ -72,7 +77,6 @@ _BOND_MEMORY_PATH = os.path.join(
     _PROJECT_DIR, "config", "BondCompletion", "auto_memory.json"
 )
 
-COST_ROI = (915, 671, 154, 43)
 LIST_ROI = (70, 165, 1160, 445)
 # 真机 1280x720 编队页对 NarrowFigures 的稳定分数为 0.8111/0.8730，次高误匹配
 # 仅 0.3752/0.3491；因此编队卡复核使用 0.78。
@@ -90,19 +94,11 @@ MAX_EQUIP_SWIPES = 30
 MATCH_STABILITY_SECONDS = 0.35
 MATCH_CENTER_DELTA = 6
 SLOT_STABILITY_SECONDS = 0.60
-EMPTY_EQUIP_STD_MAX = 35.0
-# 真机空礼装槽受从者卡边缘、选中框与背景渐变影响，饱和像素比例可到 0.270；
-# 仍同时要求灰度标准差不超过 35，避免把正常礼装仅凭颜色偏淡判为空槽。
-EMPTY_EQUIP_SATURATED_RATIO_MAX = 0.30
-SUPPORT_TYPES = {"friend", "fixed", "npc"}
-STANDARD_SERVANT_CLASSES = completion.STANDARD_SERVANT_CLASSES
 GRAND_EXTRA_CLASSES = completion.GRAND_EXTRA_CLASSES
-GRAND_QUEST_CLASSES = completion.GRAND_QUEST_CLASSES
 SHORT_PARTY_CONFIRM_ROI = (650, 540, 350, 120)
 SHORT_PARTY_POLL_SECONDS = 5.0
 SERVANT_SLOT_VERIFY_TIMEOUT_SECONDS = platform_timeout(6.0, 20.0)
 STATE_VERIFY_TIMEOUT_SECONDS = platform_timeout(6.0, 30.0)
-EQUIP_SLOT_VERIFY_TIMEOUT_SECONDS = platform_timeout(6.0, 20.0)
 COST_VERIFY_TIMEOUT_SECONDS = platform_timeout(5.0, 20.0)
 UNSPECIFIED_SERVANT_STABILITY_MAX_CHECKS = 3
 
@@ -114,7 +110,7 @@ _truthy = completion.truthy
 class CompleteBondFormation(AutoFormationFromChaldea):
     """在第一阶段已确认的 Chaldea 队伍上执行安全的增量补齐。"""
 
-    def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
+    def _reset_completion(self, context: Context):
         self.context = context
         self.controller = context.tasker.controller
         self.opened_edit = False
@@ -132,6 +128,28 @@ class CompleteBondFormation(AutoFormationFromChaldea):
         self.grand_equips_by_slot = {}
         self._grand_equip_probe_complete = set()
         self._grand_fixed_applied_slots = set()
+
+    def _read_completion_options(self, attach):
+        self.preferred_rarity = int(attach.get("preferred_rarity", 5))
+        self.rarity_order = rarity_order(self.preferred_rarity)
+        self.prefer_full_equips = _truthy(attach.get("prefer_full_equips", False))
+        self.bond_base = int(str(attach.get("bond_base", "1200")).strip())
+        self.use_local_servant_inventory = _truthy(attach.get("use_local_servant_inventory", False))
+        self.use_local_equip_inventory = _truthy(attach.get("use_local_equip_inventory", False))
+        self.debug_preserve_failure = _truthy(attach.get("debug_preserve_failure", False))
+
+    def _prepare_completion(self):
+        self._init_paths()
+        self._init_scale()
+        self.auto_equip = True
+        self.equip_missing_policy = "skip"
+        self._load_databases()
+        self._prepare_target_templates()
+        self._prepare_bond_resources()
+        self._configure_local_inventories()
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
+        self._reset_completion(context)
         self.empty_protected_equip_slots = set()
         self.full_existing_slots = set()
         self.memory_store = None
@@ -156,16 +174,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
             if not source:
                 return self._result_fail("bond_completion_slot_invalid: 未提供 Chaldea 队伍来源")
             try:
-                self.preferred_rarity = int(attach.get("preferred_rarity", 5))
-                self.rarity_order = rarity_order(self.preferred_rarity)
-                self.prefer_full_equips = _truthy(attach.get("prefer_full_equips", False))
-                self.bond_base = int(str(attach.get("bond_base", "1200")).strip())
-                self.use_local_servant_inventory = _truthy(
-                    attach.get("use_local_servant_inventory", False)
-                )
-                self.use_local_equip_inventory = _truthy(
-                    attach.get("use_local_equip_inventory", False)
-                )
+                self._read_completion_options(attach)
                 self.modify_unspecified_servants = _truthy(
                     attach.get("modify_unspecified_servants", True)
                 )
@@ -174,9 +183,6 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                 )
                 self.auto_memory_enabled = _truthy(
                     attach.get("auto_memory_enabled", True)
-                )
-                self.debug_preserve_failure = _truthy(
-                    attach.get("debug_preserve_failure", False)
                 )
                 self.use_support_substitution = _truthy(
                     attach.get("use_support_substitution", False)
@@ -195,14 +201,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
                 item["slot"] for item in self.expected
                 if item["kind"] == "LOCAL" and item.get("grand_svt")
             )
-            self._init_paths()
-            self._init_scale()
-            self.auto_equip = True
-            self.equip_missing_policy = "skip"
-            self._load_databases()
-            self._prepare_target_templates()
-            self._prepare_bond_resources()
-            self._configure_local_inventories()
+            self._prepare_completion()
             self.config_marker = self._load_named_template("battle/配置变更.png")
             if self.config_marker is None:
                 return self._result_fail("bond_completion_resource_missing: battle/配置变更.png")
@@ -1045,7 +1044,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
         image = self._shot()
         if image is None:
             return None
-        roi = self._scale_roi(COST_ROI)
+        roi = self._scale_roi(FORMATION_COST_ROI)
         try:
             detail = self.context.run_recognition_direct("OCR", JOCR(roi=roi), image)
         except Exception as exc:
@@ -1219,21 +1218,6 @@ class CompleteBondFormation(AutoFormationFromChaldea):
             f"sat_ratio={saturated_ratio:.3f}，empty={empty}"
         )
         return empty
-
-    def _wait_for_empty_equip_slot(self, slot):
-        """持续等待指定礼装位呈现为空，容忍返回动画与旧缓存帧。"""
-        return self._wait_for(
-            lambda: self._is_empty_equip_slot(self._shot(), slot),
-            EQUIP_SLOT_VERIFY_TIMEOUT_SECONDS,
-        )
-
-    def _equip_slot_snapshot(self, image, slot):
-        if image is None:
-            return np.empty((0, 0, 3), dtype=np.uint8)
-        x, y, width, height = self._scale_roi(EQUIP_TEAM_ROIS[slot])
-        # 只取礼装卡片上部，避免 COST/HP 文本和从者替换后的队伍数值变化。
-        height = max(1, int(height * 0.67))
-        return image[y:y + height, x:x + width].copy()
 
     def _remember_locked_unspecified_equips(
         self, image, detected, empty_slots, equip_by_slot
@@ -1433,26 +1417,12 @@ class CompleteBondFormation(AutoFormationFromChaldea):
 
         scores = np.stack(variant_features) @ np.stack(card_features).T
         hits = {}
-        for card_index, center in enumerate(centers):
-            best_by_servant = {}
-            for variant_index, (servant_id, template_name) in enumerate(variants):
-                score = float(scores[variant_index, card_index])
-                old = best_by_servant.get(servant_id)
-                if old is None or score > old[0]:
-                    best_by_servant[servant_id] = (score, template_name)
-            ranked = sorted(best_by_servant.items(), key=lambda item: item[1][0], reverse=True)
-            if not ranked:
-                continue
-            servant_id, (best_score, template_name) = ranked[0]
-            second_score = ranked[1][1][0] if len(ranked) > 1 else -1.0
-            if (
-                best_score >= SERVANT_LIST_FEATURE_THRESHOLD
-                and best_score - second_score >= SERVANT_LIST_FEATURE_MARGIN
-            ):
-                if servant_id == copies_of:
-                    hits.setdefault(servant_id, []).append((best_score, center, template_name))
-                else:
-                    hits[servant_id] = (best_score, center, template_name)
+        for servant_id, hit in inventory_rules.iter_cell_hits(
+                scores.T, centers, variants, SERVANT_LIST_FEATURE_THRESHOLD, SERVANT_LIST_FEATURE_MARGIN):
+            if servant_id == copies_of:
+                hits.setdefault(servant_id, []).append(hit)
+            else:
+                hits[servant_id] = hit
         return hits
 
     def _enter_servant_select_new(self, slot):
@@ -1529,15 +1499,7 @@ class CompleteBondFormation(AutoFormationFromChaldea):
         second_image = self._shot()
         first_hits = self._fast_servant_hits(first_image, candidates)
         second_hits = self._fast_servant_hits(second_image, candidates)
-        hits = {}
-        for servant_id, first in first_hits.items():
-            second = second_hits.get(servant_id)
-            if second is None:
-                continue
-            delta = max(abs(first[1][0] - second[1][0]), abs(first[1][1] - second[1][1]))
-            if delta <= MATCH_CENTER_DELTA:
-                hits[servant_id] = second
-        return hits, second_image
+        return inventory_rules.stable_hits(first_hits, second_hits, MATCH_CENTER_DELTA), second_image
 
     def _scan_owned_servants(self, rarity, candidates):
         self._focus_user(f"正在扫描{rarity}星从者，请稍候")

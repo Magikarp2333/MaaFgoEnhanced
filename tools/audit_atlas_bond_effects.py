@@ -69,13 +69,6 @@ SPECIAL_TARGETS = {
 }
 
 
-def rate_from(effect: dict[str, Any]) -> float | None:
-    for value in effect["svals"]:
-        if value.get("RateCount") is not None:
-            return float(value["RateCount"]) / 10
-    return None
-
-
 def unconditional_formula(effects: list[dict[str, Any]]) -> dict[str, Any] | None:
     """解析不受活动或未映射特性限制的常驻羁绊效果。"""
     candidates: list[tuple[int, float, str, str, str]] = []

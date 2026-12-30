@@ -6,7 +6,7 @@ import {setServantForm} from './servantForms';
 import type {ServantForm} from './servantForms';
 import {useCallback,useEffect,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
-import {Swords,Users,Layers,CheckCheck,Save,Undo2,Redo2,Plus,Search,ChevronDown,ChevronUp,ArrowLeft,ArrowRight,ArrowUp,ArrowDown,Copy,Trash2,X,Upload,Download,FileJson,Sun,Moon,ExternalLink,FolderOpen,AlertTriangle,CheckCircle2,ArrowLeftRight,GripVertical,Link as LinkIcon,RefreshCw,Settings2,Shirt,Heart,Play,Power,Clipboard,ClipboardCopy,Info,BookOpen,Image as ImageIcon,Sparkles,Eye} from 'lucide-react';
+import {Swords,Users,Layers,CheckCheck,Save,Undo2,Redo2,Plus,Search,ChevronDown,ArrowLeft,ArrowRight,ArrowUp,ArrowDown,Copy,Trash2,X,Upload,Download,FileJson,Sun,Moon,FolderOpen,AlertTriangle,CheckCircle2,ArrowLeftRight,GripVertical,RefreshCw,Settings2,Shirt,Heart,Power,Clipboard,ClipboardCopy,Info,BookOpen,Image as ImageIcon,Sparkles,Eye} from 'lucide-react';
 import {api,session,ApiError,apiSupportCE,apiPNG} from './api';
 import {LatestRequest,completeCatalog} from './catalogRefresh';
 import type {CatalogSnapshot,CatalogUpdate} from './catalogRefresh';

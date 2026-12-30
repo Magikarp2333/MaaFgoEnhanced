@@ -17,6 +17,10 @@ class CollectionTests(unittest.TestCase):
         for servant in cat["servants"]:
             if icon := servant.get("classIconPath"):
                 self.assertTrue(Path(icon).is_relative_to(ROOT) and Path(icon).is_file())
+            # The Flutter filter intersects form names from both indexes.
+            self.assertIn("基础", servant["projections"])
+            for forms in servant["hits"].values():
+                self.assertLessEqual(set(forms), servant["projections"].keys(), servant["id"])
         indexed = [e for e in cat["equips"] if e.get("filters")]
         self.assertIn("bond", {e["filters"]["kind"] for e in indexed})
         self.assertTrue(any(e["effectLabels"].get("npStart") == "初始 NP" for e in indexed))

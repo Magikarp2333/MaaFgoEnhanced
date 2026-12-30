@@ -15,10 +15,10 @@ from .card_owner import (
     BASE_HEIGHT,
     BASE_WIDTH,
     _load_servant_templates,
-    _normalize_image,
     _read_rgba,
     default_command_card_roots,
 )
+from .frame import normalize_frame
 
 
 # The five visible cards follow the fan from its lower left to upper right.
@@ -308,7 +308,7 @@ class OpeningPreviewRecognizer:
         image,
         frontline_servant_ids: Sequence[str | int | None],
     ) -> tuple[PreviewCard, ...]:
-        frame = _normalize_image(image)
+        frame = normalize_frame(image)
         if frame is None:
             return ()
         height, width = frame.shape[:2]

@@ -66,7 +66,7 @@ Json patchPlan(WorkshopModel model, Json input) {
       }
       for (final e in (patch['equips'] as Json).entries) {
         if (e.key == 'equip1') setEquip(member, 1, null);
-        optionalKey(member, e.key, e.value);
+        optional(member, e.key, e.value);
       }
     }
     if (plan['mysticCodeId'] != null) {

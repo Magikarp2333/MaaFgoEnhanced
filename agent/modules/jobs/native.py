@@ -139,19 +139,46 @@ class JobSpec:
                 "canStart": not blocked, "blockers": blocked, "effects": KINDS[self.kind]}
 
 
-def _tactical_checks(plan, node, layer):
-    if isinstance(node, list):
-        for item in node:
-            _tactical_checks(plan, item, layer)
-    elif isinstance(node, dict):
-        if "code" in node:
-            plan.icons.add(f"codes/{node['code']}.png")
-        for _, tag, _ in node.get("statuses", ()):
-            plan.icons.add(f"status/{tag}.png")
-        if "spell" in node and (layer != "cn" or not plan.policy.get("seals")):
-            plan.blockers.append("令咒动作需要国服和本机正额度，仅同关周回可用")
-        for item in node.values():
-            _tactical_checks(plan, item, layer)
+def project_templates(kind, data, policy, layer, *, spell_error="令咒动作需要国服和本机正额度，仅同关周回可用"):
+    """Derive template paths and spell blockers from a validated project and effective policy."""
+    icons, blockers = set(), []
+
+    def walk(node):
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, dict):
+            if "code" in node:
+                icons.add(f"codes/{node['code']}.png")
+            for _, tag, _ in node.get("statuses", ()):
+                icons.add(f"status/{tag}.png")
+            if "spell" in node and (layer != "cn" or not policy.get("seals")):
+                blockers.append(spell_error)
+            for item in node.values():
+                walk(item)
+
+    if kind in ("battle", "tower", "ooku"):
+        walk((data.get("delegate") or {}).get("maaTactics"))
+    if kind in ("battle", "formation"):
+        team = data.get("team") or {}
+        members = (team.get("onFieldSvts") or []) + (team.get("backupSvts") or [])
+        for member in filter(None, members):
+            if kind == "battle":
+                if member.get("maaFriendOnly"):
+                    icons.add("support/friend.png")
+                icons.update("support/" + tag for tag in member.get("maaTags") or [])
+            if member.get("maaVerifyGrand"):
+                for key in ("equip1", "equip2", "equip3"):
+                    eid = (member.get(key) or {}).get("id")
+                    if eid:
+                        icons.add(f"grand/{eid}.png")
+    if kind == "battle":
+        icons.update(f"drops/{name}.png" for name in policy.get("drops", {}))
+        recovery = policy.get("recovery") or {}
+        for key, suffix in (("launcher", "launcher"), ("frozenSeconds", "frozen")):
+            if recovery.get(key):
+                icons.add(f"recovery/{recovery['layer']}-{suffix}.png")
+    return icons, blockers
 
 
 def _strict_farm(plan, data, layer, members):

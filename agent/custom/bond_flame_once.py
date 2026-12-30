@@ -19,7 +19,6 @@ from modules.bond import once
 
 
 ROOT = instance_root()
-_FIELDS = once.FLAME_FIELDS
 _require = once.require
 
 

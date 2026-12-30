@@ -11,6 +11,18 @@ from agent.modules.workshop import drafts, schema, special_choices, validation
 
 
 class ProjectRules(unittest.TestCase):
+    def test_project_fields_keep_safe_defaults_and_hide_pipeline_internals(self):
+        option = {"default_case": "gold", "cases": [{"name": "gold", "option": ["数量"],
+                                                       "pipeline_override": {"node": {}}}]}
+        self.assertEqual(project.option_field("吃苹果", option, available=True)["default"], "none")
+        self.assertEqual(project.option_items(option), [{"name": "gold", "option": ["数量"]}])
+        inputs = {"type": "input", "inputs": [{"name": "n", "default": "2", "internal": 1}]}
+        self.assertEqual(project.option_field("数量", inputs, available=True)["default"], "2")
+        self.assertEqual(project.option_items(inputs), [{"name": "n", "default": "2"}])
+        inputs["inputs"].append({"name": "limit", "default": "3"})
+        self.assertEqual(project.option_field("数量", inputs, available=True)["default"], {"n": "2", "limit": "3"})
+        self.assertNotIn("default", project.option_field("数量", inputs, available=False, include_default=False))
+
     def test_mandatory_pods_must_be_budgeted_separately_from_ap(self):
         stage = {"ap": 40, "stormPods": 1}
         for kind in ("farm_rotate", "battle"):

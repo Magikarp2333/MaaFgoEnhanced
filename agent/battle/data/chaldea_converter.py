@@ -34,10 +34,9 @@ from ..core.enums import CardColor, PrimitiveKind
 from ..core.special_skills import parse_special_skill_choices
 from ..core.models import (OLGA_TARGETS, ActorBinding, BattlePlan, MasterSkillAction, OrderChangeAction,
                            PlannedCard, RetireAction, ServantSkillAction, TurnPlan, is_slot)
+from .chaldea_roster import ORDER_CHANGE_IDS
 from .extra_turns import extra_turn_actions, extra_turns_of
 
-# 换人服 mysticCodeId（与 agent/chaldea/servant_types.py 保持一致）
-_ORDER_CHANGE_MYSTIC_CODE_IDS = {20, 210, 440}
 # Chaldea 的每排按右、中、左编号，原生的每排按左、中、右编号。
 _CHALDEA_ENEMY_SLOTS = (3, 2, 1, 6, 5, 4, *OLGA_TARGETS)
 
@@ -56,14 +55,6 @@ def _parse_card_color(value: object) -> Optional[CardColor]:
             "arts": CardColor.ARTS, "buster": CardColor.BUSTER, "quick": CardColor.QUICK,
         }.get(value)
     return None
-
-
-def _is_order_change_mystic_code(mystic_code_id: Optional[int]) -> bool:
-    """是否是换人礼装。"""
-    return (
-        isinstance(mystic_code_id, int)
-        and mystic_code_id in _ORDER_CHANGE_MYSTIC_CODE_IDS
-    )
 
 
 def _parse_target(options: Optional[dict]) -> Optional[int]:
@@ -186,7 +177,7 @@ def _convert_actions(actions, delegate, mystic_code_id, occupied, laplace_slots,
                     )
     replace_ptr = 0
 
-    is_order_change = _is_order_change_mystic_code(mystic_code_id)
+    is_order_change = isinstance(mystic_code_id, int) and mystic_code_id in ORDER_CHANGE_IDS
 
     turns: List[TurnPlan] = []
     cur_skills: List[ServantSkillAction] = []

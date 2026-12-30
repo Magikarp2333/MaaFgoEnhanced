@@ -1,71 +1,9 @@
-"""
-FGO 游戏数据类型定义与常量映射表
-"""
-
-from typing import Optional, Dict, List, Any, Union
-from dataclasses import dataclass, field
-from enum import Enum
-
-
-class SupportType(Enum):
-    """助战类型枚举"""
-    NONE = "none"
-    FRIEND = "friend"
-    FIXED = "fixed"
-    NPC = "npc"
-
-
-@dataclass
-class ServantInfo:
-    """从者信息数据结构"""
-    svt_id: Optional[int] = None
-    name: Optional[str] = None
-    lv: int = 1
-    skill_lvs: List[int] = field(default_factory=lambda: [10, 10, 10])
-    append_lvs: List[int] = field(default_factory=list)
-    td_lv: int = 1
-    atk_fou: int = 1000
-    hp_fou: int = 1000
-    ce_id: Optional[int] = None
-    ce_limit_break: bool = False
-    ce_lv: int = 0
-    support_type: SupportType = SupportType.NONE
-    is_on_field: bool = True
-    position: int = 0  # 0-5
-
-
-@dataclass
-class MysticCodeInfo:
-    """魔术礼装信息"""
-    mystic_code_id: int = 0
-    level: int = 10
-
-
-@dataclass
-class TeamFormation:
-    """队伍编成信息"""
-    on_field: List[Optional[ServantInfo]] = field(default_factory=lambda: [None, None, None])
-    backup: List[Optional[ServantInfo]] = field(default_factory=lambda: [None, None, None])
-    mystic_code: MysticCodeInfo = field(default_factory=MysticCodeInfo)
-
-
-@dataclass
-class ConvertedConfig:
-    """转换后的 BBC 配置"""
-    servant_names: List[Optional[str]] = field(default_factory=lambda: [None] * 6)
-    assist_idx: int = 2
-    assist_mode: str = "从者礼装"
-    assist_equip: Union[str, List[Optional[str]]] = field(default_factory=lambda: [None, None, None])
-    master_equip: int = 0
-    used_servant: List[int] = field(default_factory=list)
-    rounds: Dict[str, Any] = field(default_factory=dict)
-    metadata: Dict[str, Any] = field(default_factory=dict)
-
+"""Chaldea 御主礼装 ID 与 BBchannel 编号的离线映射。"""
 
 # Chaldea mysticCodeId → BBC master_equip SN 映射表
 # Chaldea/Atlas Academy 使用的是游戏内部 ID (1, 20, 30, ...)
 # BBC 使用的是自增序号 (0, 1, 2, ...)
-MYSTIC_CODE_ID_TO_BBC_SN: Dict[int, int] = {
+MYSTIC_CODE_ID_TO_BBC_SN: dict[int, int] = {
     1:   7,   # 魔术礼装·迦勒底
     20:  6,   # 魔术礼装·迦勒底战斗服 (换人服)
     30:  9,   # 魔术礼装·魔术协会制服
@@ -95,6 +33,3 @@ MYSTIC_CODE_ID_TO_BBC_SN: Dict[int, int] = {
     460: 26,  # 二十八怪物（クラン・カラティン）
     470: 27,  # 迦勒底学园制服
 }
-
-# 换人服的 mysticCodeId 列表
-ORDER_CHANGE_MYSTIC_CODE_IDS: set = {20, 210, 440}

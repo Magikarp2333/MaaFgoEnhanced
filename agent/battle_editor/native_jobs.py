@@ -1,23 +1,27 @@
 """Build only named MaaFgo jobs. MCP input never supplies a node, file path or override."""
 
-from battle.core.tactics import fields, require
-from battle.perception.config import fusion_default
-from battle.runtime.run_policy import parse_policy, read_settings, restrict_policy, verify_raid_policy
-
 from .data_import import TASK as IMPORT_TASK
 from .local_runner import build_override
 from .storage import within
 
 
 if __package__ and __package__.endswith(".battle_editor"):
+    from ..battle.core.tactics import fields, require
+    from ..battle.perception.config import fusion_default
+    from ..battle.runtime.run_policy import verify_raid_policy
+    from ..core.run_policy import parse_policy, read_settings, restrict_policy
     from ..modules.jobs.native import (
         KINDS, JobSpec, policy_info, preview_risks, configure_task, _guarded_quest, _spectrum_alpha,
-        _strict_farm, _tactical_checks, _verified_formation, configure_storm_budget
+        _strict_farm, project_templates, _verified_formation, configure_storm_budget
     )
 else:
+    from battle.core.tactics import fields, require
+    from battle.perception.config import fusion_default
+    from battle.runtime.run_policy import verify_raid_policy
+    from core.run_policy import parse_policy, read_settings, restrict_policy
     from modules.jobs.native import (
         KINDS, JobSpec, policy_info, preview_risks, configure_task, _guarded_quest, _spectrum_alpha,
-        _strict_farm, _tactical_checks, _verified_formation, configure_storm_budget
+        _strict_farm, project_templates, _verified_formation, configure_storm_budget
     )
 
 
@@ -85,11 +89,6 @@ def _battle(plan, project, runner, opts, members):
             plan.override["原生自动战斗-羁绊停止配置"] = {"attach": {
                 "native_bond_stop_mode": "slots", "native_bond_stop_slot": 0, "review_obscured_bond_cap": True,
                 **{f"native_bond_stop_slot_{i}": True for i in range(1, 7)}}}
-    for m in filter(None, members):
-        if m.get("maaFriendOnly"):
-            plan.icons.add("support/friend.png")
-        for tag in m.get("maaTags") or []:
-            plan.icons.add("support/" + tag)
     raw = read_settings(within(runner.root / "config/Tactics/projects" / plan.name, runner.root))
     if raw is not None:
         parse_policy(raw, runner.root / "config/Battle" / plan.name)
@@ -123,12 +122,8 @@ def _battle(plan, project, runner, opts, members):
         attach["bond_flame_enabled"] = True
         for slot in range(1, 7):
             attach[f"bond_flame_slot_{slot}"] = policy.flame_limits.get(slot, 0) > 0
-    plan.icons.update(f"drops/{name}.png" for name in policy.drop_goals)
     if policy.recovery:
         require(runner.window is None and policy.recovery["layer"] == runner.layer, "重启设置与控制器或区服不符")
-        for key, suffix in (("launcher", "launcher"), ("frozenSeconds", "frozen")):
-            if policy.recovery.get(key):
-                plan.icons.add(f"recovery/{runner.layer}-{suffix}.png")
 
 
 def build_job(runner, args, project=None, *, weekly_native=False):
@@ -165,19 +160,17 @@ def build_job(runner, args, project=None, *, weekly_native=False):
         _guarded_quest(plan, runner.layer, opts)
     else:
         configure_task(plan, runner.layer, opts, members, has_project=bool(project), import_task=IMPORT_TASK)
-    if project and kind in ("battle", "formation"):
-        for m in filter(None, members):
-            if m.get("maaVerifyGrand"):
-                for key in ("equip1", "equip2", "equip3"):
-                    eid = (m.get(key) or {}).get("id")
-                    if eid:
-                        plan.icons.add(f"grand/{eid}.png")
+    if project:
+        icons, blockers = project_templates(kind, project["data"], plan.policy, runner.layer)
+        plan.icons.update(icons)
+        plan.blockers.extend(blockers)
     if kind in ("tower", "ooku", "battle", "story", "strengthening", "weekly", "farm_rotate"):
-        if project:
-            _tactical_checks(plan, (project["data"].get("delegate") or {}).get("maaTactics"), runner.layer)
         require(runner.layer == "cn" or not (plan.fusion["cards"] or plan.fusion["np"]), "普通卡与宝具融合仅支持国服")
         if plan.fusion["cards"]:
-            from battle.perception.card_fusion import assets_ready
+            if __package__ and __package__.endswith(".battle_editor"):
+                from ..battle.perception.card_fusion import assets_ready
+            else:
+                from battle.perception.card_fusion import assets_ready
             if not assets_ready(runner.root):
                 plan.blockers.append("普通卡融合不可用，请检查随包识别素材和 config/card_fusion.json，或本次设置 fusion.cards=false")
     plan.check_icons(runner.root)

@@ -4,7 +4,6 @@ import '../session.dart';
 import '../tasks.dart';
 import 'choices.dart';
 
-Json copyJson(Json data) => jsonDecode(jsonEncode(data)) as Json;
 const front = 'onFieldSvts', back = 'backupSvts';
 const swapCodes = {20, 210, 440};
 
@@ -218,15 +217,15 @@ void exchangeEquip(Json doc, int from, int to) {
     'maaEmptyEquip',
   ]) {
     final x = a[key];
-    optionalKey(a, key, b[key]);
-    optionalKey(b, key, x);
+    optional(a, key, b[key]);
+    optional(b, key, x);
   }
   if (visible(a) == null || visible(b) == null) {
     throw const FormatException('仅礼装助战至少需要一件礼装');
   }
 }
 
-void optionalKey(Json row, String key, dynamic value) {
+void optional(Json row, String key, Object? value) {
   if (value == null) {
     row.remove(key);
   } else {

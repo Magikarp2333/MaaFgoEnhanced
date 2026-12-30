@@ -8,7 +8,8 @@ import numpy as np
 
 from ..core.models import is_slot
 from ..data.servant_identity import servant_template_ids
-from .card_owner import _normalize_image, _read_rgba
+from .card_owner import _read_rgba
+from .frame import normalize_frame
 from .frontline import _status_roots
 
 
@@ -88,7 +89,7 @@ def preview_target_has_clear_status(image, slot: int, servant_id: str) -> bool:
     columns and the overflow row. Transparent art, uncertain alignment, and
     an unexpected overlay all leave availability unconfirmed.
     """
-    frame = _normalize_image(image)
+    frame = normalize_frame(image)
     if (frame is None or frame.shape[:2] != (720, 1280)
             or not is_slot(slot, 1, 3) or not servant_id):
         return False

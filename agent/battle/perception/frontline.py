@@ -10,8 +10,8 @@ import cv2
 import numpy as np
 
 from ..core.models import Confidence
-from .card_owner import (_load_servant_templates, _normalize_image,
-                         VISIBLE_TEMPLATE_BOTTOM, VISIBLE_TEMPLATE_TOP)
+from .card_owner import _load_servant_templates, VISIBLE_TEMPLATE_BOTTOM, VISIBLE_TEMPLATE_TOP
+from .frame import normalize_frame
 
 # 256×256 头像坐标。国日服助战角标覆盖右上角，状态图标和层数可能压住下沿。
 STATUS_PORTRAIT_BOTTOM = 112
@@ -94,7 +94,7 @@ class FrontlineServantRecognizer:
 
     def detect(self, image, candidate_servant_ids: Sequence[str | int | None], *,
                slots: Sequence[int] | None = None):
-        frame = _normalize_image(image)
+        frame = normalize_frame(image)
         candidates = tuple(dict.fromkeys(str(sid) for sid in candidate_servant_ids if sid))
         if candidates != self._candidates:
             self._candidates = candidates

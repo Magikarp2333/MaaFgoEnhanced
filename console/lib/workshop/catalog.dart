@@ -187,13 +187,7 @@ Future<Json?> filters(
           'female': '女性',
           'unknown': '不明',
         }),
-        select('sub_attribute', '天地人星兽', const {
-          'sky': '天',
-          'earth': '地',
-          'human': '人',
-          'star': '星',
-          'beast': '兽',
-        }),
+        select('sub_attribute', '天地人星兽', attributeNames),
         flow([
           for (final e in const {
             'has_sprite': '拥有灵衣之人',

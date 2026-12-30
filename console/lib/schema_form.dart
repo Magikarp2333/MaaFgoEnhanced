@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 
 import 'session.dart';
@@ -625,7 +623,7 @@ Future<Json?> schemaDialog(
   String submit = '应用',
   List<Widget> extra = const [],
 }) {
-  var values = jsonDecode(jsonEncode(initial)) as Json;
+  var values = copyJson(initial);
   String? problem;
   int revision = 0;
   return sheet<Json>(

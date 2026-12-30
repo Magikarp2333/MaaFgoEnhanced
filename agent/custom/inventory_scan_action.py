@@ -10,10 +10,10 @@ from __future__ import annotations
 import html
 import json
 import os
-import tempfile
 import time
 import traceback
 from datetime import datetime
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -30,6 +30,7 @@ from formation_action import (
 )
 from battle.perception import equip_fusion
 from core.paths import instance_root
+from core.storage import write_snapshot
 from inventory_lock import inventory_lock
 from modules.box import inventory as inventory_rules
 import mfaalog
@@ -43,7 +44,6 @@ OUTPUT_DIR = os.path.join(_PROJECT_DIR, "config", "Inventory")
 SERVANT_OUTPUT = os.path.join(OUTPUT_DIR, "player_servants.json")
 EQUIP_OUTPUT = os.path.join(OUTPUT_DIR, "player_equips.json")
 
-LIST_ROI = (70, 165, 1160, 530)
 INVENTORY_TAB_ROIS = {
     "servant": (15, 98, 167, 61),
     "equip": (202, 98, 168, 61),
@@ -1111,24 +1111,8 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
 
     @staticmethod
     def _atomic_write_json(path, document):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(
-            prefix=os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(path)
-        )
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as file:
-                json.dump(document, file, ensure_ascii=False, indent=2)
-                file.write("\n")
-                file.flush()
-                os.fsync(file.fileno())
-            with inventory_lock(os.path.dirname(path)):
-                os.replace(temporary, path)
-        except Exception:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise
+        target = Path(path)
+        write_snapshot(target, document, commit_lock=inventory_lock(target.parent))
 
     def _load_catalog(self, filename, key):
         path = os.path.join(_CUSTOM_DIR, filename)

@@ -11,9 +11,11 @@ from .storage import BattleStorage, EditorError, battle_name, decode_json, diges
 from .validation import validate_battle
 
 if __package__ == "battle_editor":
-    from battle.runtime.run_policy import parse_policy
+    from core.run_policy import parse_policy
+    from modules.jobs.native import project_templates
 else:
-    from ..battle.runtime.run_policy import parse_policy
+    from ..core.run_policy import parse_policy
+    from ..modules.jobs.native import project_templates
 
 
 _LOCK = threading.RLock()
@@ -85,46 +87,16 @@ def audit_templates(root: Path, data: dict, policy=None, layer="cn", *, validati
         raise EditorError("invalid_layer", "区服应为 cn 或 jp")
     report = validation if validation is not None else validate_battle(data)
     blockers = [i["message"] for i in report["issues"] if i["severity"] == "error"]
-    required = set()
     policy = policy or {}
-
-    def walk(node):
-        if isinstance(node, list):
-            for child in node:
-                walk(child)
-        if isinstance(node, dict):
-            if "code" in node:
-                required.add(("codes", node["code"] + ".png"))
-            for _, tag, _ in node.get("statuses", ()):
-                required.add(("status", tag + ".png"))
-            if "spell" in node and (layer != "cn" or not policy.get("seals")):
-                blockers.append("令咒动作需要国服和本机正额度")
-            for child in node.values():
-                walk(child)
-
-    if report["valid"]:
-        walk((data.get("delegate") or {}).get("maaTactics"))
-        team = data.get("team") or {}
-        for m in filter(None, (team.get("onFieldSvts") or []) + (team.get("backupSvts") or [])):
-            if m.get("maaFriendOnly"):
-                required.add(("support", "friend.png"))
-            required.update(("support", tag) for tag in m.get("maaTags", []))
-            if m.get("maaVerifyGrand"):
-                for key in ("equip1", "equip2", "equip3"):
-                    eid = (m.get(key) or {}).get("id")
-                    if eid:
-                        required.add(("grand", f"{eid}.png"))
-    required.update(("drops", f"{name}.png") for name in policy.get("drops", {}))
+    required, issues = project_templates("battle", data if report["valid"] else {}, policy, layer,
+                                        spell_error="令咒动作需要国服和本机正额度")
+    blockers.extend(issues)
     recovery = policy.get("recovery")
-    if recovery:
-        if recovery["layer"] != layer:
-            blockers.append("应用重启设置与所选区服不一致")
-        for key, suffix in (("launcher", "launcher"), ("frozenSeconds", "frozen")):
-            if recovery.get(key):
-                required.add(("recovery", f"{recovery['layer']}-{suffix}.png"))
+    if recovery and recovery["layer"] != layer:
+        blockers.append("应用重启设置与所选区服不一致")
     if len(required) > 256:
         blockers.append("作业所需模板超过 256 项，未检查其余文件")
-    items = [inspect_template(Path(root), *entry) for entry in sorted(required)[:256]]
+    items = [inspect_template(Path(root), *path.split("/", 1)) for path in sorted(required)[:256]]
     blockers.extend(f"{item['reason']} {item['path']}" for item in items if not item["ok"])
     return {"templates": items, "blockers": list(dict.fromkeys(blockers)), "ready": not blockers}
 

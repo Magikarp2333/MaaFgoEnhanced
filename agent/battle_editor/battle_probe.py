@@ -68,9 +68,7 @@ def _probe(runner):
     ctrl = local_runner.controller_for(runner.adb, runner.device, runner.capture, runner.input_method, runner.window)
     resource, tasker = Resource(), Tasker()
     resource.use_cpu()
-    for layer in ("base", runner.layer):
-        if not resource.post_bundle(local_runner.resources(runner.root) / "resource" / layer).wait().succeeded:
-            raise RuntimeError(f"资源包加载失败 {layer}")
+    local_runner.load_bundles(runner, resource)
     result = {}
     error = []
 

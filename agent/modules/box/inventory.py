@@ -31,9 +31,8 @@ def _keep_best(observed, pairs):
             observed[item_id] = hit
 
 
-def rank_cells(scores_by_card, centers, variants, threshold, margin):
-    """先合并同 ID 的多外观分数，再与不同 ID 的次高分比较。"""
-    best_by_center = {}
+def iter_cell_hits(scores_by_card, centers, variants, threshold, margin):
+    """按画面顺序保留同名副本。每格先合并同 ID 的外观，再与不同 ID 的次高分比较。"""
     for card_index, center in enumerate(centers):
         scores = scores_by_card[card_index]
         best_by_id = {}
@@ -48,11 +47,17 @@ def rank_cells(scores_by_card, centers, variants, threshold, margin):
         item_id, (score, template_name) = ranked[0]
         second_score = ranked[1][1][0] if len(ranked) > 1 else -1.0
         if score >= threshold and score - second_score >= margin:
-            old = best_by_center.get(center)
-            if old is None or score > old[1][0]:
-                best_by_center[center] = (
-                    item_id, (score, center, template_name)
-                )
+            yield item_id, (score, center, template_name)
+
+
+def rank_cells(scores_by_card, centers, variants, threshold, margin):
+    """库存统计对重复位置和同一 ID 分别只保留最高分。"""
+    best_by_center = {}
+    for item_id, hit in iter_cell_hits(scores_by_card, centers, variants, threshold, margin):
+        center = hit[1]
+        old = best_by_center.get(center)
+        if old is None or hit[0] > old[1][0]:
+            best_by_center[center] = (item_id, hit)
     hits = {}
     _keep_best(hits, best_by_center.values())
     return hits

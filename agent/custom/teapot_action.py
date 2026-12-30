@@ -5,9 +5,6 @@ import html
 from pathlib import Path
 import sys
 
-import cv2
-import numpy as np
-
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 
@@ -17,6 +14,7 @@ _AGENT_DIR = str(Path(__file__).resolve().parents[1])
 if _AGENT_DIR not in sys.path:
     sys.path.insert(0, _AGENT_DIR)
 
+from battle.perception.frame import normalize_frame
 from battle.runtime.formation_session import context_session, sessions
 from modules.story.items import (
     CONFIG_NODE, POD_CONFIG_NODE, pod_mode as _pod_mode, story_item_override, tea_setting as _settings,
@@ -70,20 +68,11 @@ class TeapotRunner:
         # 让识别节点负责本轮截图。避免等待可能挂起的 Agent 截图 job，
         # 也不在截图失败时读取上一次成功的缓存。
         self._act(WAIT_NODE)
-        image = self.controller.cached_image
-        if hasattr(image, "to_numpy"):
-            image = image.to_numpy()
-        image = np.asarray(image)
-        if image.size == 0:
-            raise TeapotUnconfirmed("茶壶检查截图不可用")
-        if image.ndim == 2:
-            image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-        elif image.ndim == 3 and image.shape[2] == 4:
-            image = image[:, :, :3]
-        if image.ndim != 3 or image.shape[2] != 3:
-            raise TeapotUnconfirmed("茶壶检查截图格式无效")
+        image = normalize_frame(self.controller.cached_image, copy=True)
+        if image is None:
+            raise TeapotUnconfirmed("茶壶检查截图不可用或格式无效")
         self._guard()
-        return image.astype(np.uint8, copy=True)
+        return image
 
     def _hit(self, name, image):
         self._guard()

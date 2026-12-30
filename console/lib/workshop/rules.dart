@@ -5,16 +5,6 @@ import 'fields.dart';
 import 'model.dart';
 import 'panels.dart';
 
-const classes = {
-  'saber': '剑',
-  'archer': '弓',
-  'lancer': '枪',
-  'rider': '骑',
-  'caster': '术',
-  'assassin': '杀',
-  'berserker': '狂',
-  'extra': '其他',
-};
 const stepsMap = {
   'skill': '从者技能',
   'master': '御主技能',
@@ -151,7 +141,10 @@ Future<Json?> ruleEditor(
     switch (kind) {
       case 'grand':
         widgets.addAll([
-          select('class', '冠位职阶', classes),
+          select('class', '冠位职阶', const {
+            ...standardClassLabels,
+            'extra': '其他',
+          }),
           flow([number('main', '主冠位号位'), number('second', '副冠位（可空）')]),
         ]);
       case 'turn':

@@ -6,21 +6,21 @@ The MCP wire format has no field for pipeline nodes, overrides or controller pat
 from functools import lru_cache
 import json
 
-from battle.runtime.run_policy import parse_policy, read_settings
-
-from .ai_team.mxu_tasks import TaskCatalog, _default
+from .ai_team.mxu_tasks import TaskCatalog
 from .local_runner import resources
 from .storage import battle_name, digest, program_root, within
 
 if __package__ and __package__.endswith(".battle_editor"):
-    from ..core.tasks import SENSITIVE, TASK_RISKS, TASKS
+    from ..core.run_policy import parse_policy, read_settings
+    from ..core.tasks import TASKS
     from ..modules.jobs.project import (
-        ProjectStep, apply_options, check_options, summarize, require, allowed, _substitute
+        ProjectStep, apply_options, check_options, summarize, require, allowed, option_field, option_items, _substitute
     )
 else:
-    from core.tasks import SENSITIVE, TASK_RISKS, TASKS
+    from core.run_policy import parse_policy, read_settings
+    from core.tasks import TASKS
     from modules.jobs.project import (
-        ProjectStep, apply_options, check_options, summarize, require, allowed, _substitute
+        ProjectStep, apply_options, check_options, summarize, require, allowed, option_field, option_items, _substitute
     )
 
 
@@ -193,17 +193,10 @@ def describe(runner, args):
 
         def detail(k):
             spec = cat.options[k]
-            fields = spec.get("inputs", [])
-            default = _default(k, spec)
-            if fields:
-                default = dict(zip((f["name"] for f in fields), default))
-                if len(fields) == 1:
-                    default = next(iter(default.values()))
+            field = option_field(k, spec, available=allowed(spec, res))
             if k in ("connect_method", "manual_port"):
-                default = "manual" if k == "connect_method" else runner.device
-            return {"name": k, "label": spec.get("label", k), "type": spec.get("type", "select"),
-                    "default": default, "available": allowed(spec, res),
-                    "parents": parents[k][:20], "parentCount": len(parents[k]),
+                field["default"] = "manual" if k == "connect_method" else runner.device
+            return {**field, "parents": parents[k][:20], "parentCount": len(parents[k]),
                     "choices": len(spec.get("cases", []))}
         if option is None:
             rows = [detail(k) for k in pending]
@@ -211,14 +204,12 @@ def describe(runner, args):
             require(option in parents, "该选项不属于此任务")
             meta["option"] = detail(option)
             spec = cat.options[option]
-            if spec.get("type") == "input":
-                rows = [{k:v for k,v in f.items() if k in ("name", "label", "default", "pipeline_type", "verify",
-                                                            "pattern_msg")} for f in spec["inputs"]]
-            elif spec.get("type") == "scan_select":
+            if spec.get("type") == "scan_select":
                 rows = [{"name": filename} for filename in scan_files(runner.root, spec)]
             else:
-                rows = [{key:case[key] for key in ("name","label","option","description") if key in case}
-                        for case in spec["cases"] if option != "connect_method" or case["name"] == "manual"]
+                rows = option_items(spec)
+                if option == "connect_method":
+                    rows = [row for row in rows if row["name"] == "manual"]
     rows = [row for row in rows if not query or query in json.dumps(row,ensure_ascii=False).casefold()]
     return {**meta, "total": len(rows), "items": rows[(page-1)*size:page*size]}
 

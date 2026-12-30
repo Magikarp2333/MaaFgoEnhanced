@@ -37,7 +37,6 @@ DATA_DIR = os.path.join(_TOOLS_DIR, "..", "agent", "mission_solver")
 # War 1003: 迦勒底之门（修炼场等日常本）
 MAIN_STORY_WAR_RANGE = range(100, 500)
 CHALDEA_GATE_WAR_ID = 1003
-ORDEAL_CALL_WAR_ID = 311  # 异闻带的试炼
 
 # Trait ID -> classId 映射（Chaldea 数据中的 traits 包含职阶信息）
 _TRAIT_CLASS_MAP = {

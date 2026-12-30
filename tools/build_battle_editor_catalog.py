@@ -43,11 +43,11 @@ from battle_editor.ai_team.knowledge.compiler import (
     compact_skill, compile_knowledge, compile_mystic_skills, compile_np_metadata as compact_np, skill_target,
 )
 from battle.core.special_skills import SPECIAL_SKILL_GROUPS
+from battle.data.chaldea_roster import ORDER_CHANGE_IDS
 from battle.data.support_forms import OLGA_FORMS, OLGA_ID
 
 API = "https://api.atlasacademy.io"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-ORDER_CHANGE_IDS = {20, 210, 440}
 DIRECT_CONNECTION = False
 FORMULA_EXPORTS = (
     "JP/NiceClassRelation", "JP/NiceClassAttackRate", "JP/NiceAttributeRelation",

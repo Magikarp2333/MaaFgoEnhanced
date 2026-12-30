@@ -95,7 +95,7 @@ class OccupancyTests(unittest.TestCase):
         (self.temp / "enhanced-instances.json").write_text("{}", "utf-8")
         spec = SimpleNamespace(root=self.root, device=self.runner.device, window=None)
         self.enterContext(patch.dict(os.environ, MAAFGO_PROGRESS_DIR=""))
-        self.enterContext(patch.object(repeat, "__file__", str(self.root / "agent/custom/repeat.py")))
+        self.enterContext(patch.object(repeat, "instance_root", return_value=self.root))
         self.enterContext(patch("battle_editor.instances.load_instances", return_value=({"one": spec}, 1)))
         self.enterContext(patch.object(repeat.mfaalog, "error"))
         ctx = Mock()

@@ -692,15 +692,9 @@ Future<Json?> farmTeam(
   WorkshopModel model, {
   Json? step,
 }) async {
-  const grandClasses = {
+  final grandClasses = {
     '': '按关卡自动识别',
-    'saber': '剑阶',
-    'archer': '弓阶',
-    'lancer': '枪阶',
-    'rider': '骑阶',
-    'caster': '术阶',
-    'assassin': '杀阶',
-    'berserker': '狂阶',
+    ...standardClassNames,
     'ex1': 'EXⅠ（尺、仇、月、盾）',
     'ex2': 'EXⅡ（他、降、伪、兽）',
     'extra': 'EX 合并（EXⅠ与 EXⅡ）',

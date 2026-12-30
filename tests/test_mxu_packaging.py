@@ -127,6 +127,7 @@ class MxuPackagingTests(unittest.TestCase):
     def test_source_and_packaged_layout_work_without_atlas_or_dump(self):
         self.write("agent/battle_editor/__pycache__/server.cpython-312.pyc", b"private-cache")
         self.write("agent/custom/local.pyo", b"private-cache")
+        self.write("assets/options/bbc_team_config.json", b'{"option":{}}')
         self.write("agent/.pytest_cache/state", "private-cache")
         with patch.object(mxu, "working_dir", self.source), patch.object(mxu, "install_path", self.output), \
              patch.object(mxu, "version", "v1.2.3-test"), patch.object(mxu, "configure_ocr_model") as ocr:
@@ -145,6 +146,8 @@ class MxuPackagingTests(unittest.TestCase):
         self.assertTrue((self.output / "打开编队编辑器.cmd").is_file())
         self.assertTrue((self.output / "tasks/编队与战斗编辑器.json").is_file())
         self.assertTrue((self.output / "options/编队与战斗编辑器.json").is_file())
+        for folder in (self.source / "assets", self.output):
+            self.assertEqual((folder / "options/bbc_team_config.json").read_bytes(), b'{"option":{}}')
         for relative in ("options/AI组队.json", "docs/AI组队使用说明.md",
                          "agent/battle_editor/data/ai_team_planner.json", "agent/battle_editor/ai_team/chat.py",
                          "agent/battle_editor/ai_team/mxu_tasks.py"):
