@@ -40,7 +40,7 @@ MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化�
 
 ### 安装自动构建包
 
-每次推送到 `main` 都会运行 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml)。维护者也可选 **Run workflow**，指定分支并选择全部或单个平台。下载后先解压 GitHub 的压缩包。
+每次推送到 `main` 都会运行 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml)。若只有 Mac 因 GitHub 未分配运行器而失败，最新提交的 Mac 任务可自动重试最多三次。维护者也可选 **Run workflow**，指定分支并选择全部或单个平台。下载后先解压 GitHub 的压缩包。
 
 | 系统 | Artifacts 中的名称 | 安装方式 |
 | --- | --- | --- |
