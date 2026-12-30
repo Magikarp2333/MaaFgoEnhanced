@@ -45,6 +45,7 @@ class FarmJobTests(unittest.TestCase):
         self.assertTrue(nodes[job.entry]["action"]["param"]["custom_action_param"]["farm_strict"])
         self.assertFalse(nodes["Chaldea助战action"]["attach"]["fallback_after_refresh"])
         self.assertTrue(nodes["执行自动编队"]["attach"]["auto_equip"])
+        self.assertEqual(nodes["原生战斗-风暴罐配置"]["attach"], {"use_storm_pod": False})
         self.assertFalse(nodes["执行自动编队"]["attach"]["use_support_substitution"])
         self.assertEqual(nodes["执行自动编队"]["next"], ["自动编队完成"])
         self.assertFalse(nodes["进本-编队限制配置"]["attach"]["auto_handle_restrictions"])

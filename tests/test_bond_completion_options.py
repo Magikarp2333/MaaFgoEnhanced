@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -277,6 +277,7 @@ class BondCompletionOptionTest(unittest.TestCase):
 
     def test_incomplete_imported_inventory_uses_capture_notice(self):
         action = CompleteBondFormation.__new__(CompleteBondFormation)
+        action._cn_copy_list = True
         action.use_local_servant_inventory = True
         action.use_local_equip_inventory = True
         action.servant_database = {"10": {"rarity": 5}}
@@ -284,6 +285,7 @@ class BondCompletionOptionTest(unittest.TestCase):
         action.available_equips = set()
         messages = []
         action._focus_user = lambda message, *_args: messages.append(message)
+        self.enterContext(patch("bond_rotation_inspect.local_bond_states", return_value={}))
         with patch.object(action, "_read_player_inventory", side_effect=[
             ({"10"}, {"source": "capture", "catalog_complete": False}),
             ({"20"}, {"source": "scan", "catalog_complete": False}),
@@ -386,168 +388,86 @@ class BondCompletionOptionTest(unittest.TestCase):
         )
         self.assertEqual(bond_pipeline["羁绊补齐-卸下当前礼装"]["timeout"], 6000)
         self.assertEqual(bond_pipeline["羁绊补齐-确认卸下礼装"]["timeout"], 6000)
-        detail_open = bond_pipeline["羁绊补齐-打开从者详情"]
-        self.assertEqual(detail_open["action"]["type"], "LongPress")
-        self.assertEqual(detail_open["action"]["param"]["duration"], 3000)
-        self.assertEqual(detail_open["post_delay"], 3000)
-        self.assertEqual(
-            bond_pipeline["羁绊补齐-关闭从者详情"]["action"]["param"]["key"],
-            [111],
-        )
+        self.assertFalse(any("从者详情" in name or "礼装详情" in name for name in bond_pipeline))
 
-    def test_new_servant_bond_ocr_accepts_digits_and_always_closes_detail(self):
-        class Result:
-            text = "12,345"
+    def test_new_servant_uses_same_account_evidence_without_ui(self):
+        action = CompleteBondFormation()
+        action._cn_copy_list = True
+        action.use_local_servant_inventory = action.use_local_equip_inventory = False
+        action._run_pipeline = Mock(side_effect=AssertionError("不得触发详情"))
+        action._shot = Mock(side_effect=AssertionError("只查询当前轮绑定账号记录"))
+        with patch("bond_rotation_inspect.local_bond_states", side_effect=[
+            {10: "full", 20: "available"}, {},
+        ]) as records:
+            action._configure_local_inventories()
+            self.assertEqual(action._check_new_servant_bond(0, {"id": "10"}), "full")
+            self.assertEqual(action._check_new_servant_bond(1, {"id": 20}), "available")
+            self.assertEqual(action._check_new_servant_bond(2, {"id": 30}), "failed")
+            records.assert_called_once_with(region="CN")
+            action._cn_copy_list = False
+            action._configure_local_inventories()
+            self.assertEqual(action._check_new_servant_bond(1, {"id": 20}), "failed")
+            records.assert_called_with(region="JP")
+        action._run_pipeline.assert_not_called()
 
-        class Detail:
-            all_results = [Result()]
+    def test_unavailable_bond_evidence_skips_opening_a_selection_list(self):
+        action = CompleteBondFormation()
+        action._focus_user = Mock()
+        action._enter_servant_select_new = Mock(side_effect=AssertionError("无需打开选择列表"))
+        existing = [{"id": "10"}]
+        for states in ({}, {10: "full"}, {10: "available"}):
+            action._bond_states = states
+            self.assertEqual(action._fill_servants([3], existing), existing)
+        action._bond_states = {10: "full"}
+        action.full_existing_slots = {3}
+        self.assertIsNone(action._fill_servants([3], existing))
+        action._bond_states = {20: "available"}
+        action.grand_equip_slots = {3}
+        self.assertEqual(action._fill_servants([3], existing), existing)
 
-        class Context:
-            def __init__(self):
-                self.override = None
+    def test_duplicate_checks_level_and_face_in_the_formation_only(self):
+        action = CompleteBondFormation()
+        action._bond_copy_by_slot = {2: SimpleNamespace(level=90, face="f_3032000.png")}
+        action._match_servant = Mock(return_value=(.98, (0, 0), "f_3032000.png"))
+        action._formation_ocr_line = Mock(return_value="90")
+        action._shot = Mock(return_value=object())
+        action._servant_templates = Mock(return_value=[])
+        action._wait_for = lambda predicate, timeout: predicate() and predicate()
+        action._run_pipeline = Mock(side_effect=AssertionError("只通过组队画面检查重卡"))
+        target = {"name": "目标", "id": "303200"}
+        self.assertTrue(action._verify_servant_slot(2, target))
+        self.assertEqual(action._formation_ocr_line.call_count, 2)
+        self.assertTrue(action._match_final_servant_slot(object(), [], 2))
+        for value in ("89", "", "90/90"):
+            action._formation_ocr_line.return_value = value
+            self.assertFalse(action._verify_servant_slot(2, target))
+            self.assertFalse(action._match_final_servant_slot(object(), [], 2))
+        action._formation_ocr_line.return_value = "90"
+        action._match_servant.return_value = (.98, (0, 0), "f_3032001.png")
+        self.assertFalse(action._verify_servant_slot(2, target))
+        self.assertFalse(action._match_final_servant_slot(object(), [], 2))
 
-            def override_pipeline(self, override):
-                self.override = override
+    def test_ordinary_equips_never_open_a_list_for_inspection(self):
+        action = CompleteBondFormation()
+        action._grand_equip_probe_complete = set()
+        action.grand_equip_slots = set()
+        action._open_bond_equip_destination = Mock(return_value="grand")
+        self.assertTrue(action._probe_grand_equip_slots([0, 1, 2, 3, 4]))
+        action._open_bond_equip_destination.assert_not_called()
+        action.grand_equip_slots = {2}
+        self.assertTrue(action._probe_grand_equip_slots([0, 1, 2, 3, 4]))
+        self.assertTrue(action._probe_grand_equip_slots([2, 3]))
+        action._open_bond_equip_destination.assert_called_once_with(2)
 
-            @staticmethod
-            def run_recognition_direct(*_args):
-                return Detail()
-
-        action = CompleteBondFormation.__new__(CompleteBondFormation)
-        action.context = Context()
-        action._slot_roi = lambda slot: (10, 20, 40, 40)
-        action._focus_user = lambda *_args: None
-        action._shot = lambda: object()
-        action._scale_roi = lambda roi: roi
-        state = {"detail": False}
-        calls = []
-
-        def run_pipeline(node):
-            calls.append(node)
-            state["detail"] = node == "羁绊补齐-打开从者详情"
-            return True
-
-        action._run_pipeline = run_pipeline
-        action._in_formation_edit = lambda: not state["detail"]
-        action._wait_for = lambda predicate, timeout: predicate() or predicate()
-
-        status = action._check_new_servant_bond(
-            2, {"id": "10", "name": "候选从者"}
-        )
-
-        self.assertEqual(status, "available")
-        self.assertEqual(calls, ["羁绊补齐-打开从者详情", "羁绊补齐-关闭从者详情"])
-        node = action.context.override["羁绊补齐-打开从者详情"]
-        self.assertEqual(node["action"]["param"]["target"], [30, 40, 1, 1])
-        self.assertEqual(node["action"]["param"]["duration"], 3000)
-
-        action.controller = SimpleNamespace(info={"type": "adb", "input_methods": 1})
-        calls.clear()
-        self.assertEqual(action._check_new_servant_bond(2, {"id": "10", "name": "候选从者"}), "available")
-        self.assertEqual(calls, ["羁绊补齐-打开从者详情", "羁绊补齐-关闭从者详情"])
-        self.assertEqual(action.context.override[calls[0]]["action"], {
-            "type": "Swipe", "param": {"begin": [30, 40, 1, 1], "end": [30, 40, 1, 1], "duration": 3000}})
-
-    def test_new_servant_detail_waits_past_stale_formation_frames(self):
-        class Result:
-            text = "123"
-
-        class Detail:
-            all_results = [Result()]
-
-        class Context:
-            @staticmethod
-            def override_pipeline(_override):
-                return None
-
-            @staticmethod
-            def run_recognition_direct(*_args):
-                return Detail()
-
-        action = CompleteBondFormation.__new__(CompleteBondFormation)
-        action.context = Context()
-        action.servant_detail_open = False
-        action._slot_roi = lambda slot: (0, 0, 10, 10)
-        action._focus_user = lambda *_args: None
-        action._shot = lambda: object()
-        action._scale_roi = lambda roi: roi
-        state = {"page": "detail", "detail_checks": 0}
-
-        def run_pipeline(node):
-            if node == "羁绊补齐-关闭从者详情":
-                state["page"] = "formation"
-            return True
-
-        def in_formation_edit():
-            if state["page"] == "formation":
-                return True
-            state["detail_checks"] += 1
-            return state["detail_checks"] < 3
-
-        def wait_for(predicate, _timeout):
-            for _ in range(5):
-                if predicate():
-                    return True
-            return False
-
-        action._run_pipeline = run_pipeline
-        action._in_formation_edit = in_formation_edit
-        action._wait_for = wait_for
-
-        status = action._check_new_servant_bond(
-            4, {"id": "304800", "name": "妖精骑士兰斯洛特"}
-        )
-
-        self.assertEqual(status, "available")
-        self.assertEqual(state["detail_checks"], 3)
-        self.assertFalse(action.servant_detail_open)
-
-    def test_new_servant_detail_uses_confirmed_ui_when_pipeline_reports_failure(self):
-        class Result:
-            text = "123"
-
-        class Detail:
-            all_results = [Result()]
-
-        class Context:
-            @staticmethod
-            def override_pipeline(_override):
-                return None
-
-            @staticmethod
-            def run_recognition_direct(*_args):
-                return Detail()
-
-        action = CompleteBondFormation.__new__(CompleteBondFormation)
-        action.context = Context()
-        action.servant_detail_open = False
-        action._slot_roi = lambda slot: (0, 0, 10, 10)
-        action._focus_user = lambda *_args: None
-        action._shot = lambda: object()
-        action._scale_roi = lambda roi: roi
-        state = {"detail": False}
-
-        def run_pipeline(node):
-            state["detail"] = node == "羁绊补齐-打开从者详情"
-            return node != "羁绊补齐-打开从者详情"
-
-        def wait_for(predicate, _timeout):
-            for _ in range(4):
-                if predicate():
-                    return True
-            return False
-
-        action._run_pipeline = run_pipeline
-        action._in_formation_edit = lambda: not state["detail"]
-        action._wait_for = wait_for
-
-        self.assertEqual(
-            action._check_new_servant_bond(
-                0, {"id": "10", "name": "候选从者"}
-            ),
-            "available",
-        )
-        self.assertFalse(action.servant_detail_open)
+    def test_expected_grand_must_really_show_preset(self):
+        action = CompleteBondFormation()
+        action._grand_equip_probe_complete = set()
+        action.grand_equip_slots = {2}
+        action._open_bond_equip_destination = Mock(return_value="select")
+        action._leave_equip_select_new = Mock(return_value=True)
+        self.assertFalse(action._probe_grand_equip_slots([1, 2, 3]))
+        action._leave_equip_select_new.assert_called_once_with()
+        self.assertFalse(action._grand_equip_probe_complete)
 
     def test_new_servant_slot_verification_retries_until_match(self):
         action = CompleteBondFormation.__new__(CompleteBondFormation)
@@ -922,98 +842,18 @@ class BondCompletionOptionTest(unittest.TestCase):
         ]))
         self.assertIn("1、2号位要求「陈宫」（还差1位未确认）", failures[0])
 
-    def test_new_servant_bond_ocr_treats_empty_or_non_digit_as_full(self):
-        class Context:
-            def __init__(self, text):
-                self.text = text
-
-            @staticmethod
-            def override_pipeline(_override):
-                return None
-
-            def run_recognition_direct(self, *_args):
-                result = type("Result", (), {"text": self.text})()
-                return type("Detail", (), {"all_results": [result] if self.text else []})()
-
-        for text in ("", "MAX"):
-            with self.subTest(text=text):
-                action = CompleteBondFormation.__new__(CompleteBondFormation)
-                action.context = Context(text)
-                action._slot_roi = lambda slot: (0, 0, 10, 10)
-                action._focus_user = lambda *_args: None
-                action._shot = lambda: object()
-                action._scale_roi = lambda roi: roi
-                state = {"detail": False}
-
-                def run_pipeline(node):
-                    state["detail"] = node == "羁绊补齐-打开从者详情"
-                    return True
-
-                action._run_pipeline = run_pipeline
-                action._in_formation_edit = lambda: not state["detail"]
-                action._wait_for = lambda predicate, timeout: predicate() or predicate()
-
-                self.assertEqual(
-                    action._check_new_servant_bond(
-                        0, {"id": "10", "name": "候选从者"}
-                    ),
-                    "full",
-                )
-
-    def test_new_servant_bond_ocr_ignores_one_stale_empty_frame(self):
-        texts = iter(("", "123", "123"))
-
-        class Context:
-            @staticmethod
-            def override_pipeline(_override):
-                return None
-
-            @staticmethod
-            def run_recognition_direct(*_args):
-                text = next(texts)
-                result = type("Result", (), {"text": text})()
-                return type("Detail", (), {"all_results": [result] if text else []})()
-
-        action = CompleteBondFormation.__new__(CompleteBondFormation)
-        action.context = Context()
-        action._slot_roi = lambda slot: (0, 0, 10, 10)
-        action._focus_user = lambda *_args: None
-        action._shot = lambda: object()
-        action._scale_roi = lambda roi: roi
-        state = {"detail": False}
-
-        def run_pipeline(node):
-            state["detail"] = node == "羁绊补齐-打开从者详情"
-            return True
-
-        def wait_for(predicate, _timeout):
-            for _ in range(5):
-                if predicate():
-                    return True
-            return False
-
-        action._run_pipeline = run_pipeline
-        action._in_formation_edit = lambda: not state["detail"]
-        action._wait_for = wait_for
-
-        self.assertEqual(
-            action._check_new_servant_bond(
-                0, {"id": "10", "name": "候选从者"}
-            ),
-            "available",
-        )
-
     def test_full_bond_servant_is_excluded_before_selecting_next_candidate(self):
         action = CompleteBondFormation.__new__(CompleteBondFormation)
         candidates = [
             {"id": "10", "name": "已满", "cost": 16},
+            {"id": "30", "name": "未确认", "cost": 16},
             {"id": "20", "name": "未满", "cost": 16},
         ]
         action.servant_list_prepared = False
         action.replaceable_slots = set()
         action.unspecified_servants_by_slot = {}
         action.rarity_order = [5]
-        action.owned_servants_by_rarity = {5: {"10", "20"}}
+        action.owned_servants_by_rarity = {5: {"10", "20", "30"}}
         action.local_servant_inventory_active = True
         action.unavailable_servants = set()
         action.available_equips = set()
@@ -1038,9 +878,7 @@ class BondCompletionOptionTest(unittest.TestCase):
             or "selected"
         )
         action._verify_servant_slot = lambda slot, servant: True
-        action._check_new_servant_bond = (
-            lambda slot, servant: "full" if str(servant["id"]) == "10" else "available"
-        )
+        action._bond_states = {10: "full", 20: "available"}
         action._read_cost_consistent = lambda: (16, 117)
         action._servant_templates = lambda servant_id, for_list: []
         action._shot = lambda: object()
@@ -1063,8 +901,8 @@ class BondCompletionOptionTest(unittest.TestCase):
         ):
             result = action._fill_servants([0], [])
 
-        self.assertEqual(selected, ["10", "20"])
-        self.assertEqual(action.unavailable_servants, {"10"})
+        self.assertEqual(selected, ["20"])
+        self.assertEqual(action._eligible_for_bond(candidates), [candidates[-1]])
         self.assertEqual(result[0]["id"], "20")
         self.assertEqual(action.added_servants[0]["id"], "20")
 
@@ -1195,7 +1033,7 @@ class BondCompletionOptionTest(unittest.TestCase):
                 ]
                 action._scan_owned_servants = lambda rarity, rows: {item["id"] for item in rows}
                 action._verify_servant_slot = lambda slot, servant: True
-                action._check_new_servant_bond = lambda slot, servant: "available"
+                action._bond_states = {10: "available", 20: "available", 30: "available"}
                 action._servant_templates = lambda servant_id, for_list: []
                 action._probe_grand_equip_slots = lambda slots: True
                 action._shot = lambda: object()
@@ -1424,38 +1262,20 @@ class BondCompletionOptionTest(unittest.TestCase):
 
         self.assertFalse(result.success)
 
-    def test_abort_safe_closes_known_servant_detail_before_canceling_edit(self):
-        action = CompleteBondFormation.__new__(CompleteBondFormation)
-        action.debug_preserve_failure = False
-        action.servant_detail_open = True
-        action._focus_user = lambda *_args: None
-        calls = []
-
-        def close_detail(slot=None):
-            calls.append("关闭详情")
-            action.servant_detail_open = False
-            return True
-
-        action._close_servant_detail = close_detail
-        action._in_equip_select = lambda: False
-        action._in_servant_select = lambda: False
-        action._in_formation_edit = lambda: True
-        action._run_pipeline = lambda node: calls.append(node) or True
-        action._on_confirm_page = lambda: True
+    def test_abort_safe_uses_only_formation_controls(self):
+        action = CompleteBondFormation()
+        action._focus_user = Mock()
+        action._in_equip_select = action._in_servant_select = lambda: False
+        action._in_formation_edit = action._on_confirm_page = lambda: True
+        action._run_pipeline = Mock(return_value=True)
         action._wait_for = lambda predicate, timeout: predicate()
-
-        result = action._abort_safe("test_failure")
-
-        self.assertTrue(result.success)
-        self.assertEqual(
-            calls,
-            ["关闭详情", "羁绊补齐-取消配置"],
-        )
+        with patch("bond_completion_action.time.sleep"):
+            self.assertTrue(action._abort_safe("test_failure").success)
+        action._run_pipeline.assert_called_once_with("羁绊补齐-取消配置")
 
     def test_abort_safe_waits_for_transition_without_waiting_for_nonexistent_dialog(self):
         action = CompleteBondFormation.__new__(CompleteBondFormation)
         action.debug_preserve_failure = False
-        action.servant_detail_open = False
         action._focus_user = lambda *_args: None
         action._in_equip_select = lambda: False
         action._in_servant_select = lambda: False
@@ -1472,7 +1292,6 @@ class BondCompletionOptionTest(unittest.TestCase):
     def test_abort_safe_confirms_discard_dialog_when_not_back_on_confirm_page(self):
         action = CompleteBondFormation.__new__(CompleteBondFormation)
         action.debug_preserve_failure = False
-        action.servant_detail_open = False
         action._focus_user = lambda *_args: None
         action._in_equip_select = lambda: False
         action._in_servant_select = lambda: False
@@ -1805,6 +1624,23 @@ class BondCompletionOptionTest(unittest.TestCase):
 
                 self.assertEqual([item["id"] for item in equips], ["11", "12", "11"])
                 self.assertEqual(team_bond_score([{"id": "10", "slot": 0}], equips, 1200), 1634)
+
+    def test_dynamic_grand_discovered_during_an_actual_change_is_preserved(self):
+        action = CompleteBondFormation()
+        action.grand_equip_slots = set()
+        action.expected = [dict(kind="EMPTY")]
+        action.used_cost = 20
+
+        def discover(slot):
+            action.grand_equip_slots.add(slot)
+            return False
+
+        action._unequip_slot = discover
+        action._confirmed_now = lambda predicate: True
+        self.assertEqual(action._clear_unspecified_equips([dict(kind="OTHER")], [], [0], {}), ([], [], {}))
+        action.grand_equip_slots.clear()
+        action._confirmed_now = lambda predicate: False
+        self.assertIsNone(action._clear_unspecified_equips([dict(kind="OTHER")], [], [0], {}))
 
     def test_grand_slot_is_never_cleared_by_bond_optimization(self):
         action = CompleteBondFormation.__new__(CompleteBondFormation)

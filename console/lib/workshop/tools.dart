@@ -629,11 +629,83 @@ Future<void> bondPreview(
   }
 }
 
+Widget _farmGrandReplay(Catalog catalog, Json result) {
+  final Json? grand = result['grand'];
+  if (grand == null || grand['verified'] != true) {
+    return Text('仅按职阶试算，未验证伤害。请在「数据导入」中导入含本人冠位登记的完整登录快照。', style: caption);
+  }
+  final effect = switch (grand['bondMode']) {
+    'np50' => '初始 NP 50%',
+    'bond' => '原始效果',
+    _ => '未启用',
+  };
+  String equip(Json? ce) => ce == null
+      ? '未装备'
+      : '${catalog.equip(ce['id'])} · Lv.${ce['lv']} · ${ce['limitBreak'] == true ? '满破' : '未满破'}';
+  String describeAction(Json action) {
+    final target = action['target'] == null ? '' : ' 给 ${action['target']} 号位';
+    return switch (action['kind']) {
+      'swap' => '换人 ${action['out']} ↔ ${action['in']}',
+      'np' => '${action['actor']} 号位宝具',
+      'master' => '御主技能 ${action['skill']}$target',
+      'skill' => '${action['actor']} 号位技能 ${action['skill']}$target',
+      _ => '请核对动作',
+    };
+  }
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      gap,
+      Text(
+        '本人冠位 · ${grand['slot']} 号位　${catalog.member(grand)}',
+        style: strong,
+      ),
+      Text(
+        '羁绊礼装效果 · $effect${grand['switchRequired'] == true ? '（请在游戏内核对）' : ''}',
+        style: caption,
+      ),
+      Text(
+        '职阶刻痕 ${grand['baseSquares']} 格　冠位刻痕 ${grand['grandSquares']} 格',
+        style: caption,
+      ),
+      for (final (index, label) in ['普通礼装', '羁绊礼装', '报酬礼装'].indexed)
+        Text('$label　${equip(grand['equip${index + 1}'])}'),
+      gap,
+      for (final turn in rows(result['turns']))
+        Text(
+          '第 ${turn['turn']} 回合（按初始站位）　${rows(turn['actions']).map(describeAction).join(' → ')}',
+          style: strong,
+        ),
+      for (final wave in rows(result['replay']))
+        Text(
+          '第 ${wave['wave']} 波 · 伤害 / 敌方 HP　${rows(wave['damage']).map((hit) => "${hit['damage']} / ${hit['hp']}").join('　')}',
+        ),
+      for (final warning in result['warnings'] ?? [])
+        Text(warning, style: caption),
+    ],
+  );
+}
+
 Future<Json?> farmTeam(
   BuildContext context,
   WorkshopModel model, {
   Json? step,
 }) async {
+  const grandClasses = {
+    '': '按关卡自动识别',
+    'saber': '剑阶',
+    'archer': '弓阶',
+    'lancer': '枪阶',
+    'rider': '骑阶',
+    'caster': '术阶',
+    'assassin': '杀阶',
+    'berserker': '狂阶',
+    'ex1': 'EXⅠ（尺、仇、月、盾）',
+    'ex2': 'EXⅡ（他、降、伪、兽）',
+    'extra': 'EX 合并（EXⅠ与 EXⅡ）',
+  };
+  var grandBondMode = 'preset';
   final cfg = <String, dynamic>{
     'costLimit': model.limit,
     'count': step?['runs'] ?? 1,
@@ -643,8 +715,12 @@ Future<Json?> farmTeam(
   Json? prepared;
   int phase = step?['phase'] ?? 1, quest = step?['questId'] ?? 0;
   Json? info;
+  (int, int, bool, String?) questKey() =>
+      (quest, phase, cfg['offline'], cfg['grandClass']);
+
   void invalidate() {
     info = null;
+    grandBondMode = 'preset';
     cfg.remove('jpEnemyHash');
   }
 
@@ -654,7 +730,10 @@ Future<Json?> farmTeam(
     (ctx, update) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('从个人 BOX 搜索队伍，再用本机 Laplace 逐波试算。不会出击。', style: caption),
+        Text(
+          '从个人 BOX 搜索队伍并用 Laplace 回放。冠位本可先点「关卡资料」选择羁绊礼装效果。试算不会出击。',
+          style: caption,
+        ),
         gap,
         Wrap(
           spacing: 10,
@@ -687,6 +766,42 @@ Future<Json?> farmTeam(
             digits('试算上限', cfg['maxTrials'], (n) => cfg['maxTrials'] = n ?? 0),
           ],
         ),
+        gap,
+        chooseField<String>(
+          '冠位职阶',
+          cfg['grandClass'] ?? '',
+          grandClasses,
+          (key) => update(() {
+            optional(cfg, 'grandClass', key.isEmpty ? null : key);
+            invalidate();
+          }),
+        ),
+        if (info?['grandClass'] != null)
+          Text(
+            '关卡限定职阶 · ${grandClasses[info!['grandClass']] ?? info!['grandClass']}',
+            style: strong,
+          ),
+        if (info?['grandClass'] != null) ...[
+          gap,
+          chooseField<String>('冠位羁绊礼装效果', grandBondMode, const {
+            'preset': '按本人预设',
+            'auto': '比较两种效果',
+            'bond': '原始效果',
+            'np50': '初始 NP 50%',
+          }, (key) => update(() => grandBondMode = key)),
+          if (grandBondMode == 'preset')
+            Text('预设中没有效果记录时，请指定效果或选择「比较两种效果」。', style: caption),
+          if (info?['ap'] != null)
+            Text(
+              '每场 ${info!['ap']} AP · 强制消耗 ${info!['stormPods'] ?? 0} 个风暴罐',
+              style: caption,
+            ),
+          Text(
+            info?['executionBlocker'] ?? '自动出击需本人三槽礼装与登记预设一致。通过回放后可设置满绊轮换。',
+            style: caption,
+          ),
+        ] else if (cfg['grandClass'] != null)
+          Text('限制全队职阶，包括助战和后排。手动指定职阶时不支持周常与轮换。', style: caption),
         toggle(
           '仅用本地资料',
           cfg['offline'],
@@ -709,24 +824,27 @@ Future<Json?> farmTeam(
             action('不限', () => update(() => cfg.remove('attacker'))),
           if (model.native)
             action('关卡资料', () async {
-              final key = (quest, phase, cfg['offline']);
+              final key = questKey();
               try {
                 final response = await boxCall(model, 'quest', {
                   'questId': quest,
                   'phase': phase,
                   'options': cfg,
                 });
-                if (ctx.mounted && key == (quest, phase, cfg['offline'])) {
+                if (ctx.mounted && key == questKey()) {
                   update(() => info = response);
                 }
               } catch (e) {
-                if (ctx.mounted) await reportDialog(ctx, '查询失败', message(e));
+                if (ctx.mounted && key == questKey()) {
+                  await reportDialog(ctx, '查询失败', message(e));
+                }
               }
             }),
-          action('周常与轮换', () async {
-            prepared = await automation(ctx, cfg, quest, phase);
-            if (prepared != null && ctx.mounted) Navigator.pop(ctx, false);
-          }),
+          if (cfg['grandClass'] == null && info?['grandClass'] == null)
+            action('周常与轮换', () async {
+              prepared = await automation(ctx, cfg, quest, phase);
+              if (prepared != null && ctx.mounted) Navigator.pop(ctx, false);
+            }),
           action(
             model.catalog!.byMaster[cfg['mysticCodeId']]?['name'] ?? '指定御主礼装',
             () async {
@@ -776,7 +894,10 @@ Future<Json?> farmTeam(
   var result = await w.call('farm_search', {
     'questId': quest,
     'phase': phase,
-    'options': cfg,
+    'options': {
+      ...cfg,
+      if (info?['grandClass'] != null) 'grandBondMode': grandBondMode,
+    },
   });
   final request = {'searchId': result['searchId']};
   if (!context.mounted) {
@@ -784,8 +905,47 @@ Future<Json?> farmTeam(
     return null;
   }
   var closed = false;
+  bool isGrand(Json status) =>
+      info?['grandClass'] != null ||
+      status['result']?['grand'] != null ||
+      status['result']?['previewOnly'] == true;
+  bool canSave(Json status) {
+    final Json? team = status['result'];
+    return status['status'] == 'ready' &&
+        team != null &&
+        team['previewOnly'] != true &&
+        team['executionBlocker'] == null &&
+        info?['executionBlocker'] == null &&
+        (!isGrand(status) ||
+            team['grand']?['verified'] == true &&
+                team['grand']?['switchRequired'] == false);
+  }
+
+  String guidance(Json status) {
+    if (!canSave(status)) {
+      return status['result']['executionBlocker'] ??
+          info?['executionBlocker'] ??
+          '当前方案只能试算，不能另存作业、自动出击或轮换。';
+    }
+    if (!isGrand(status)) return '模拟通过后仍需核对实际助战和关卡。';
+    final pods = status['result']['stormPods'] == 1
+        ? '每场必耗 1 个风暴罐，请在「更多参数」中填写上限。'
+        : '';
+    return '固定队伍请另存后点「检查方案」和「用于周回」，从目标助战页开始。满绊即停。$pods';
+  }
+
+  String progress(Json status) {
+    final Json? team = status['result'];
+    final trials = '试算 ${status['trials'] ?? 0} 次';
+    if (isGrand(status) && team?['grand']?['verified'] != true) {
+      final count = team?['stats']?['candidates'];
+      return count == null ? trials : '$trials   ·   候选 $count 组';
+    }
+    return '$trials   ·   通过 ${team?['stats']?['passed'] ?? status['passed'] ?? 0} 组';
+  }
+
   final dialog = ValueNotifier<Json>(result);
-  final answer = showDialog<bool>(
+  final answer = showDialog<String>(
     barrierDismissible: false,
     context: context,
     builder: (ctx) => ValueListenableBuilder(
@@ -799,14 +959,14 @@ Future<Json?> farmTeam(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                '试算 ${value['trials'] ?? 0} 次   ·   通过 ${value['passed'] ?? 0} 次',
-              ),
+              Text(progress(value)),
               gap,
               if (value['status'] == 'running')
                 const LinearProgressIndicator()
               else if (value['status'] == 'ready') ...[
                 lineup(model, value['result']['data']),
+                if (isGrand(value))
+                  _farmGrandReplay(model.catalog!, value['result']),
                 group('试算与关卡详情', [
                   reportView({...value['result'] as Json}..remove('data')),
                 ]),
@@ -814,7 +974,7 @@ Future<Json?> farmTeam(
                   '预计有效羁绊  ${value['result']['summary']?['effective'] ?? '—'}',
                   style: strong,
                 ),
-                Text('模拟通过后仍需核对实际助战和关卡。', style: caption),
+                Text(guidance(value), style: caption),
               ] else
                 Text(value['message'] ?? '未找到可用队伍'),
             ],
@@ -822,12 +982,17 @@ Future<Json?> farmTeam(
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
+            onPressed: () => Navigator.pop(ctx),
             child: Text(value['status'] == 'running' ? '取消搜索' : '关闭'),
           ),
-          if (value['status'] == 'ready')
+          if (canSave(value) && isGrand(value))
+            OutlinedButton(
+              onPressed: () => Navigator.pop(ctx, 'rotate'),
+              child: const Text('冠位满绊轮换'),
+            ),
+          if (canSave(value))
             FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
+              onPressed: () => Navigator.pop(ctx, 'save'),
               child: const Text('另存并打开'),
             ),
         ],
@@ -850,7 +1015,20 @@ Future<Json?> farmTeam(
         dialog.value = result;
       }
     }
-    if (await answer == true) {
+    final choice = await answer;
+    if (choice == 'rotate' &&
+        canSave(result) &&
+        isGrand(result) &&
+        context.mounted) {
+      return await automation(
+        context,
+        cfg,
+        quest,
+        phase,
+        grand: result['result'],
+      );
+    }
+    if (choice == 'save' && canSave(result)) {
       final saved = await w.call('farm_prepare', request);
       await w.loadProjects();
       return saved['request'];

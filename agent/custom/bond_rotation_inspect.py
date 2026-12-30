@@ -1,6 +1,9 @@
 """在队伍确认页或编队编辑页核对已确认身份的自有从者。号位从 1 开始。"""
 from __future__ import annotations
 
+from dataclasses import dataclass
+import json
+from pathlib import Path
 import re
 import unicodedata
 
@@ -9,7 +12,14 @@ from maa.define import MaaAdbInputMethodEnum
 from maa.pipeline import JOCR
 
 import mfaalog
+from core.accounts import current
+from core.inventory import bond_progress, inventory_rows
+from core.paths import instance_root
+from core.storage import within
 from fresh_frame import EmptyFrame, capture
+from inventory_lock import inventory_lock
+from modules.bond.planner import canonical_id
+from platform_waits import is_android
 
 
 _EDIT = "羁绊换人-等待编队编辑"
@@ -17,8 +27,6 @@ _CONFIRM = "羁绊换人-等待队伍确认"
 _OPEN_CONFIRM = "羁绊换人-确认页打开详情"
 _CLOSE_CONFIRM = "羁绊换人-详情返回确认页"
 _FLAME = "羁绊换人-详情上限开放"
-_OPEN = "羁绊补齐-打开从者详情"
-_CLOSE = "羁绊补齐-关闭从者详情"
 _LABEL = "羁绊换人-详情等级标签"
 _WAIT = "羁绊换人-等待下一次读数"
 
@@ -27,7 +35,7 @@ def _step(context, name, error, override=None):
     if context.tasker.stopping:
         raise RuntimeError("任务已停止，已取消羁绊检查。")
     try:
-        # 两个复用的羁绊补齐动作原本继承全局异常恢复。此处失败时不能再点击。
+        # 此处失败时不能触发全局异常恢复点击。
         detail = context.run_task(name, pipeline_override={name: {"on_error": [], **(override or {})}})
     except Exception as exc:
         raise RuntimeError(error) from exc
@@ -111,24 +119,24 @@ def detail_press(controller, target, duration=None):
     return {"type": "LongPress", "param": params}
 
 
-def _open(context, slot, *, confirm, controller):
+def _open_for_flame(context, controller, slot):
     from formation_action import SLOT_ROIS
 
     x, y, w, h = SLOT_ROIS[slot - 1]
     target = [round(x + w / 2), round(y + h / 2), 1, 1]
     error = f"未能打开{slot}号位的从者详情，无法检查羁绊。请确认该位置是自有从者，且长按头像能打开详情后重试。"
-    _step(context, _OPEN_CONFIRM if confirm else _OPEN, error,
-          {"action": detail_press(controller, target)})
+    _step(context, _OPEN_CONFIRM, error, {"action": detail_press(controller, target)})
 
 
-def _close(context, slot, *, confirm):
-    page = "队伍确认页" if confirm else "编队编辑页"
-    error = f"检查{slot}号位羁绊后，未能确认已回到{page}。请检查游戏画面并返回队伍确认页后重试。"
-    _step(context, _CLOSE_CONFIRM if confirm else _CLOSE, error)
-    _step(context, _CONFIRM if confirm else _EDIT, error)
+def close_flame_detail(context, slot):
+    error = f"检查{slot}号位羁绊后，未能确认已回到队伍确认页。请核对游戏画面后重试。"
+    _step(context, _CLOSE_CONFIRM, error)
+    _step(context, _CONFIRM, error)
 
 
 def _observe(context, controller, slot, *, confirm, opening=False, allow_missing=False):
+    if not confirm:
+        raise ValueError("编队编辑页不能进入梦火操作")
     if opening:
         read_error = (f"未能确认{slot}号位的「羁绊上限开放」按钮可用，未使用梦火。"
                       "请从队伍确认页长按该从者，检查右下角是否可以开放羁绊上限。")
@@ -137,7 +145,7 @@ def _observe(context, controller, slot, *, confirm, opening=False, allow_missing
     previous = None
     missing_frames = 0
     empty_frames = 0
-    for attempt in range(20 if confirm else 8):
+    for attempt in range(20):
         if attempt:
             _step(context, _WAIT, read_error)
         if context.tasker.stopping:
@@ -147,7 +155,7 @@ def _observe(context, controller, slot, *, confirm, opening=False, allow_missing
         except EmptyFrame as exc:
             previous = None
             empty_frames += 1
-            if empty_frames >= 3 or attempt + 1 == (20 if confirm else 8):
+            if empty_frames >= 3 or attempt == 19:
                 raise RuntimeError(f"bond_capture_failed: {slot}号位详情截图为空，已停止。") from exc
             continue
         except Exception as exc:
@@ -177,8 +185,6 @@ def _observe(context, controller, slot, *, confirm, opening=False, allow_missing
     # 未识别到详情页时不能盲按返回，这可能会取消正在编辑的队伍。
     if not in_detail:
         raise RuntimeError(f"bond_detail_not_ready: 未能确认{slot}号位的从者详情，无法检查羁绊。请核对当前画面和从者后重试。")
-    if not confirm:
-        _close(context, slot, confirm=False)
     reason = "bond_entry_unconfirmed" if opening else "bond_ocr_unconfirmed"
     raise RuntimeError(f"{reason}: {read_error}")
 
@@ -190,34 +196,128 @@ def _validate_slots(slots):
         raise ValueError("无法定位需要检查羁绊的从者。请在编队编辑器中核对各号位和助战标记后重试。")
 
 
-def inspect_bonds(context, slots: list[int], *, controller=None, confirm=False) -> dict[int, tuple[int, bool]]:
-    """长按调用方已排除助战和空位的各槽。成功后仍留在原页面。"""
+@dataclass(frozen=True)
+class BondRecord:
+    """MAX 只证明已满。没有可信读数时不猜测等级、上限或升级余量。"""
+    pair: tuple[int, int] | None
+    value: int | None = None
+
+    @property
+    def full(self):
+        return self.pair is None or self.pair[0] == self.pair[1]
+
+
+def _inventory_bonds(home, region):
+    path = within(home / "config/Inventory/player_servants.json", home)
+    if not path.is_file():
+        return {}
+    if path.stat().st_size > 16 * 1024 * 1024:
+        raise ValueError("从者库存文件过大，无法核对羁绊")
+    data = json.loads(path.read_text("utf-8-sig"))
+    if not isinstance(data, dict) or data.get("region") != region:
+        return {}
+    return inventory_rows(data, "servants", region=region, max_id_digits=16)
+
+
+def local_bond_records(*, region="CN", root=None):
+    """读取同账号的整批羁绊证据。编队卡片只显示练度，不显示羁绊等级。"""
+    root = Path(root or instance_root()).resolve()
+    home, account = current(root)
+    if region not in ("CN", "JP") or (account and (region != "CN" or is_android())):
+        return {}
+    if not account and region == "CN" and not is_android():
+        return {}
+    with inventory_lock(home / "config/Inventory"):
+        rows = _inventory_bonds(home, region)
+        capped = set()
+        if account:
+            from battle_editor.weekly_progress import live_caps
+            from modules.box.observations import load
+            for sid, row in load(home)["servants"].items():
+                pair = bond_progress(row)
+                if not pair:
+                    continue
+                previous = bond_progress(rows.get(int(sid), {}))
+                if previous and previous[0] == previous[1] and pair[0] < previous[0]:
+                    # 较旧的双帧扫描不能推翻后来导入的满绊记录。
+                    continue
+                rows[int(sid)] = row
+            capped = live_caps(root)
+    if current(root)[0] != home:
+        raise ValueError("核对羁绊时已切换 Box 账号，停止编队")
+    records = {}
+    conflicts = set()
+    for sid, row in rows.items():
+        pair = bond_progress(row)
+        if pair is None or pair[1] > 15:
+            continue
+        key = canonical_id(sid)
+        value = row.get("bondValue")
+        record = BondRecord(pair, value if type(value) is int and value >= 0 else None)
+        if key in records and records[key] != record:
+            conflicts.add(key)
+        records[key] = record
+    for key in conflicts:
+        records.pop(key)
+    for sid in capped:
+        key = canonical_id(sid)
+        if key not in records or not records[key].full:
+            records[key] = BondRecord(None)
+    return records
+
+
+def local_bond_states(*, region="CN", root=None):
+    return {sid: "full" if row.full else "available"
+            for sid, row in local_bond_records(region=region, root=root).items()}
+
+
+def local_bond_state(svt_id, *, region="CN", root=None):
+    return local_bond_states(region=region, root=root).get(canonical_id(int(svt_id)))
+
+
+def local_bond_pair(svt_id, *, region="CN", root=None):
+    record = local_bond_records(region=region, root=root).get(canonical_id(int(svt_id)))
+    return record.pair if record else None
+
+
+def inspect_bonds(context, slots, *, own, region, confirm=False, rotation=None, capped_ids=()):
+    """只读编队和已核实的自有身份。单独执行梦火时才进入专属开放流程。"""
     _validate_slots(slots)
     if not slots:
         return {}
-    if controller is None:
-        controller = context.tasker.controller
-    if confirm:
-        _step(context, _CONFIRM, "未能确认队伍确认页，无法长按从者检查羁绊。请返回显示开始任务按钮的编队后重试。")
-    else:
-        _step(context, _EDIT, "未能确认编队编辑页，无法长按从者检查羁绊。请确认点击“变更配置”能进入显示“决定”的编辑页后重试。")
+    if any(type(own.get(i)) is not int or own[i] <= 0 for i in slots):
+        raise ValueError("未核实自有从者身份，停止羁绊检查")
+    _step(context, _CONFIRM if confirm else _EDIT, "未能确认队伍确认页或编队编辑页，停止羁绊检查")
+    records = local_bond_records(region=region)
+    capped = {canonical_id(i) for i in capped_ids}
     result = {}
     for slot in dict.fromkeys(slots):
-        _open(context, slot, confirm=confirm, controller=controller)
-        level, limit = _observe(context, controller, slot, confirm=confirm)
-        _close(context, slot, confirm=confirm)
-        mfaalog.info(f"[羁绊检查] {slot}号位羁绊 {level}/{limit}")
-        result[slot] = level, level == limit
+        if context.tasker.stopping:
+            raise RuntimeError("任务已停止，已取消羁绊检查。")
+        sid = canonical_id(own[slot])
+        record = records.get(sid)
+        if rotation and slot in (rotation.max_slots or ()):
+            previous = rotation.previous_ids.get(slot)
+            if previous is None or canonical_id(previous) != sid:
+                raise ValueError(f"第{slot}号位的结算 MAX 未能对应到同一自有从者，停止处理")
+            capped.add(sid)
+        if sid in capped and (record is None or not record.full):
+            record = BondRecord(None)
+        if record is None:
+            raise ValueError(f"第{slot}号位没有可核实的羁绊记录，请更新对应账号库存。")
+        result[slot] = (record.pair[0] if record.pair else None, record.full)
+        label = "%d/%d" % record.pair if record.pair else "MAX"
+        mfaalog.info(f"[羁绊检查] {slot}号位本地记录 {label}")
     return result
 
 
 def inspect_confirmed_pair(context, controller, slot):
-    """Read both numbers twice and come back to the party without opening the unlock page."""
+    """仅用于独立梦火操作前后的消耗核验。"""
     _validate_slots([slot])
     _step(context, _CONFIRM, "无法确认队伍确认页")
-    _open(context, slot, confirm=True, controller=controller)
+    _open_for_flame(context, controller, slot)
     pair = _observe(context, controller, slot, confirm=True)
-    _close(context, slot, confirm=True)
+    close_flame_detail(context, slot)
     return pair
 
 
@@ -227,15 +327,10 @@ def open_flame_detail(context, controller, slot, level: int | None, *, expected_
     if level is not None and (type(level) is not int or not 10 <= level < 15):
         raise ValueError(f"无法为{slot}号位使用梦火。请检查该从者是否已满羁绊且上限在 10 至 14 级。")
     _step(context, _CONFIRM, "未能确认队伍确认页，无法安全使用梦火。请返回显示开始任务按钮的编队后重试。")
-    _open(context, slot, confirm=True, controller=controller)
+    _open_for_flame(context, controller, slot)
     if expected_pair is not None:
         pair = _observe(context, controller, slot, confirm=True)
         if pair != expected_pair:
-            _close(context, slot, confirm=True)
+            close_flame_detail(context, slot)
             raise ValueError(f"{slot}号位羁绊读数为 {pair[0]}/{pair[1]}，不符合指定上限，未使用梦火。")
     return _observe(context, controller, slot, confirm=True, opening=True, allow_missing=level is None)
-
-
-def close_flame_detail(context, slot) -> None:
-    """通过详情页的关闭按钮回到队伍确认页。"""
-    _close(context, slot, confirm=True)

@@ -117,7 +117,7 @@ class JobDirectory {
       names.remove('oneClick');
       if (oneClick) names.removeAll(['items', 'bonuses', 'probe', 'resets']);
     }
-    if (!cn) names.remove('spectrumAlpha');
+    if (!cn) names.removeAll(['spectrumAlpha', 'maxStormPods']);
     const defaults = <String, dynamic>{
       'limit': 1,
       'count': 1,
@@ -309,6 +309,8 @@ Future<Json?> configureJob(
           Text('填写素材或加成的本地模板名，多个用逗号分隔。预检会列出缺少的图片。', style: caption),
       ],
       if (kind == 'farm_rotate') Text('不指定关卡小节时，自动使用可重复挑战的小节。', style: caption),
+      if (fields['properties']['maxStormPods'] != null)
+        Text('冠位关卡如需强制消耗风暴罐，请填写本次上限。默认 0，自动使用风暴罐和茶壶保持关闭。', style: caption),
       if (kind == 'chocolate')
         Text('十连模式下一批会兑换十次，请核对批数。', style: TextStyle(color: amber)),
       if (kind == 'inventory' && scan == 'stage')
@@ -335,6 +337,7 @@ Future<Json?> configureJob(
           try {
             checkInput(fields, data);
             final options = {...data, if (kind == 'mine') 'oneClick': oneClick};
+            if (options['maxStormPods'] == 0) options.remove('maxStormPods');
             if (kind == 'mine' &&
                 !oneClick &&
                 (options['items'] as List? ?? []).isEmpty &&

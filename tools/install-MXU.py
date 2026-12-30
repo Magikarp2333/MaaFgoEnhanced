@@ -46,6 +46,7 @@ ENHANCED_MODULES = (
     "battle_editor/box_views.py",
     "battle_editor/farm/__init__.py", "battle_editor/farm/box.py", "battle_editor/farm/laplace.py",
     "battle_editor/farm/planner.py", "battle_editor/farm/search.py", "battle_editor/farm/session.py",
+    "battle_editor/farm/grand.py", "battle_editor/farm/grand_field.py",
     "project_mcp.py", "maafgo_mcp.py", "battle_editor/ai_team/compiler.py",
     "battle_editor/run_history.py", "battle_editor/instances.py", "battle_editor/instance_lock.py",
     "battle_editor/adb_identity.py",
@@ -58,6 +59,7 @@ ENHANCED_MODULES = (
     "custom/battle_share.py", "battle/runtime/bond_stop_state.py", "custom/bond_priority.py", "custom/bond_rotation_planner.py",
     "battle/runtime/identity.py", "battle/runtime/progress.py", "battle/runtime/run_policy.py",
     "battle/perception/battle_icons.py", "battle/perception/battle_hud.py",
+    "battle/perception/formation_training.py", "battle/perception/formation_mlb.py",
     "battle/perception/config.py", "battle/perception/np_fusion.py",
     "battle/perception/card_fusion.py", "battle/perception/frame.py",
     "battle/perception/status_values.py", "battle_editor/identity_checkpoint.py", "battle_editor/bbc_roundtrip.py",
@@ -389,6 +391,7 @@ def install_chores():
         shutil.copy2(working_dir / "docs" / name, install_path / "docs" / name)
     (install_path / "tools").mkdir(parents=True, exist_ok=True)
     for name in ("evaluate_battle_state.py", "install_farm_laplace.py", "import_farm_box.py", "farm.py",
+                 "build_grand_laplace.py", "grand_laplace.dart",
                  "verify_enhanced_mcp.py", "check_stat_exporter.py"):
         shutil.copy2(working_dir / "tools" / name, install_path / "tools")
 

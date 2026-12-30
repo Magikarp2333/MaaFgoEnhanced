@@ -11,7 +11,8 @@ from .storage import digest, project_identity
 KEEP = 128
 _FIELDS = ("stepIndex", "stepName", "stepsCompleted", "stepPaused",
            "boxOCRWritten", "boxGaps",
-           "questId", "apReserved", "weekId", "remaining", "snapshotIds", "ocrIds", "rotatedOut", "bondSlots", "bondColumns",
+           "questId", "apReserved", "stormPodsReserved", "weekId", "remaining", "snapshotIds", "ocrIds", "rotatedOut",
+           "bondSlots", "bondColumns",
            "battle", "completed", "settledTurns", "planIndex", "wave", "sampledAt",
            "raidQP", "raidQPGain", "raidQPEvidence",
            "stopReason", "refillStopNode", "drops", "spent", "meanSeconds", "stage", "resets", "observedAt", "_frames")

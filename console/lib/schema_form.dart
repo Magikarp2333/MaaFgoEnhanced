@@ -34,6 +34,7 @@ const fieldLabels = <String, String>{
   'resets': '重置次数上限',
   'costLimit': 'COST 上限',
   'maxAP': '自然 AP 上限',
+  'maxStormPods': '冠位强制消耗风暴罐上限',
   'questId': '关卡 ID',
   'phase': '关卡小节',
   'maxTrials': '试算次数上限',

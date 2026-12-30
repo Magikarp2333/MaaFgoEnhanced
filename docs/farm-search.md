@@ -24,3 +24,20 @@
 $env:MAAFGO_TEST_LAPLACE = '1'
 python -B -X utf8 -m unittest discover -s tests -p test_farm_search.py -v
 ```
+
+### 冠位回放回归
+
+已构建[冠位组件](farm.md#冠位回放组件)且备有公开数据时，可在项目根目录运行骑冠Ⅰ的六敌人回放。环境变量指向含 `CN` 与 `JP` 两个目录的 `public` 缓存。测试使用模拟的满级德雷克、黑之圣杯、黄金船舵和迦勒底午餐时光，核对初始 NP、两条开场技能和逐目标伤害。测试固定使用同关日服敌人样本 `1_0613_f3050c0`，不会读取个人 BOX 或下载缺失数据。
+
+```sh
+MAAFGO_TEST_GRAND_PUBLIC="$PWD/config/Farm/public" PYTHONPATH=tests .venv/bin/python -B -m unittest test_farm_flow.FarmFlowTests.test_real_grand_rider_three_ce_six_enemies
+```
+
+同时备有常驻版 `94149831` 的国服关卡和同关日服敌人样本时，可核对固定队伍另存、预算不足拦截、满绊替换和重新回放。控制器和结算采用模拟数据。
+
+```sh
+MAAFGO_TEST_GRAND_PUBLIC="$PWD/config/Farm/public" PYTHONPATH=tests .venv/bin/python -B -m unittest \
+  test_farm_flow.FarmFlowTests.test_active_grand_prepare_requires_pod_budget_and_unchanged_preset \
+  test_farm_route.AutomationTests.test_grand_rotation_replays_new_reserve_preserves_owner_and_support \
+  test_farm_route.AutomationTests.test_grand_replan_cannot_replace_capped_owner_with_support
+```

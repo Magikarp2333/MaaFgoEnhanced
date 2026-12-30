@@ -18,7 +18,10 @@ from bond_completion_action import CompleteBondFormation
 from modules.bond import completion
 from bond_flame import use_flame
 from bond_priority import BondBatch, decide_batch, inspection_slots
-from bond_rotation_inspect import inspect_bonds
+from bond_rotation_inspect import inspect_bonds, local_bond_records
+from core.accounts import data_root
+from core.paths import instance_root
+from modules.bond.planner import canonical_id
 from bond_rotation_planner import check_cost_change, matches_rotation, plan_rotation, rotation_order, rotation_slots, rotation_targets
 from formation_action import AutoFormationFromChaldea
 from resource_package import resolve_resource_package
@@ -58,17 +61,36 @@ class _GoalReached(Exception):
     """停止原因已由本次周回记录，不再驱动后续的出击节点。"""
 
 
+def _blocked_candidates(settings, region):
+    """在进入仓库前排除已满、已达换人条件或无法证明有余量的候选。"""
+    records = local_bond_records(region=region)
+    result = set()
+    for sid in settings["servantIds"]:
+        identity = canonical_id(sid)
+        card = records.get(identity)
+        if card is None or card.full or matches_rotation(settings, card.pair[0], False):
+            result.add(identity)
+    return result
+
+
 class _RotationEdit(CompleteBondFormation):
     """每次操作使用独立实例，只复用编队识别、仓库筛选、替换和 COST 读数。"""
     _fixed_kinds = None
     _use_current_formation = False
     require_bond_room = True
+    region = ""
+
+    def _check_bond_profile(self):
+        if hasattr(self, "_bond_home") and self._bond_home != data_root(instance_root()):
+            raise ValueError("羁绊检查期间已切换 Box 账号，停止编队")
 
     # 补齐流程的版本只验证类型。换人前后都要逐槽连续确认身份。
     _detect_slots_stable = AutoFormationFromChaldea._detect_slots_stable
 
     def _set_targets(self, plan):
         self.expected = self._build_expected(plan)
+        # 同一号位可能换过一次又因羁绊条件改选，旧候选的头像凭据只属于上一份方案。
+        self.__dict__.pop("_overview_members", None)
         if not self.expected:
             raise ValueError("无法读取原队伍，请在编队编辑器中检查自有从者和助战标记后保存方案。")
         # 模板缩放缓存以对象 id 为键，重建模板后不能复用上一批图片的结果。
@@ -189,7 +211,10 @@ class _RotationEdit(CompleteBondFormation):
         used = rotation.used.union(own.values())
         targets = rotation_targets(plan)
         if checked is None:
-            readings = inspect_bonds(self.context, list(targets), controller=self.controller) if targets else {}
+            if rotation.max_slots and not rotation.nine_seen and not settings["replaceNine"]:
+                targets = {slot: sid for slot, sid in targets.items() if slot in rotation.max_slots}
+            readings = inspect_bonds(self.context, list(targets), own=own, region=self.region,
+                                     rotation=rotation) if targets else {}
         else:
             readings = dict(checked)
         left = completion.pending_replacements(settings, readings, targets, partial=checked is not None)
@@ -197,6 +222,10 @@ class _RotationEdit(CompleteBondFormation):
             # 升级展示未标出号位，不能把未选从者的升级当成候选不足。
             return plan, rotation.used, [], None, rotation.mash_cost
         _check_bound_actions(plan, left)
+        blocked = _blocked_candidates(settings, self.region)
+        self._check_bond_profile()
+        if blocked:
+            mfaalog.info(f"[羁绊换人] 已排除 {len(blocked)} 名达到换人条件或余量未确认的候选")
         cost = self._cost()
         completed = []
         mash_cost = rotation.mash_cost
@@ -207,7 +236,7 @@ class _RotationEdit(CompleteBondFormation):
             # 只把本轮仍需换下的实测号位交给规划器，不能把刚开放过上限的位置又换掉。
             scoped = {**plan, "maaBondRotation": {**settings, "slots": list(readings)}}
             try:
-                proposal = plan_rotation(scoped, readings, used, current_cost=cost,
+                proposal = plan_rotation(scoped, readings, used | blocked, current_cost=cost,
                                          grand_class=self.grand_class, region=self.region, mash_cost=mash_cost)
             except ValueError as exc:
                 if capped:
@@ -234,10 +263,13 @@ class _RotationEdit(CompleteBondFormation):
             self._layout()
             if equip and not self._equip_matches_slot_stable(index, equip)[0]:
                 raise ValueError(f"换人后未能确认第{slot}号位原有的主礼装。请在游戏中核对该位置的礼装后重试。")
-            checked_slot = inspect_bonds(self.context, [slot], controller=self.controller)
+            checked_slot = inspect_bonds(self.context, [slot], own=rotation_slots(next_plan), region=self.region)
+            self._check_bond_profile()
             if set(checked_slot) != {slot}:
                 raise ValueError(f"换人后第{slot}号位羁绊复核返回错误位置，未保存编队")
             readings.update(checked_slot)
+            if readings[slot][1] and not settings["replaceMax"]:
+                raise ValueError(f"换人后第{slot}号位记录已满绊，停止保存")
             new_cost = self._cost()
             mash_cost, warning = check_cost_change(plan, next_plan, slot, cost, new_cost, mash_cost=mash_cost)
             if warning:
@@ -264,7 +296,8 @@ class _RotationEdit(CompleteBondFormation):
             readings = {}
             batch = BondBatch(feed=slots)
         else:
-            readings = inspect_bonds(self.context, slots, controller=self.controller, confirm=True)
+            readings = inspect_bonds(self.context, slots, own=rotation_slots(plan), region=self.region,
+                                     rotation=rotation, confirm=True)
             batch = decide_batch(plan, rotation, readings)
         if batch.stop_reason:
             root = self.context.get_task_job().job_id
@@ -301,7 +334,10 @@ class _RotationEdit(CompleteBondFormation):
             from core.run_policy import ACTIVE
             if ACTIVE and (policy := ACTIVE.get(self.context.get_task_job().job_id)):
                 policy.verify()
-            raised = use_flame(self.context, self.controller, slot, level)
+            self._check_bond_profile()
+            # 喂梦火是单独授权的道具操作。提交前必须另行核实实际等级，不能只凭本地记录消费。
+            expected = {} if flame_only else {"expected_pair": (level, level)}
+            raised = use_flame(self.context, self.controller, slot, level, **expected)
             self._layout()
             if raised is None:
                 # MAX 未定位时，候选可能只是暂未满绊，不能屏蔽其后续结算。
@@ -323,6 +359,7 @@ class _RotationEdit(CompleteBondFormation):
         entered_at = time.monotonic()
         self.context = context
         self.controller = controller if controller is not None else context.tasker.controller
+        self._bond_home = data_root(instance_root())
         self._begin_verified_formation_update()
         try:
             if self._formation_update is None:
@@ -356,6 +393,7 @@ class _RotationEdit(CompleteBondFormation):
                     self._layout()
                 plan, used, changes, cost, mash_cost = self._replace(plan, rotation, checked=checked)
                 self._layout()
+                self._check_bond_profile()
                 if not self._confirmed_now(self._in_formation_edit) or not self._run_pipeline("自动编队-编队决定"):
                     raise ValueError("换人后无法确认编队决定按钮。请在游戏内核对队伍后重试。")
                 self._confirm_formation_change_if_present()
@@ -363,6 +401,7 @@ class _RotationEdit(CompleteBondFormation):
                     raise ValueError("换人后未能确认回到队伍确认页。请检查游戏中的编队提示后重试。")
             else:
                 used, changes, mash_cost = rotation.used, [], rotation.mash_cost
+            self._check_bond_profile()
             self._publish_verified_layout(self._layout())
             if self._formation_update is not None or context.tasker.stopping:
                 raise ValueError("未能保存本场换人后的编队记录。请核对游戏内编队后重新运行任务。")

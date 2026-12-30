@@ -41,13 +41,17 @@ class PriorityTests(unittest.TestCase):
         self.assertEqual(batch.stop_nine, [6])
         self.assertIn("6号位", batch.message())
 
-    def test_known_maxima_avoid_unnecessary_long_presses(self):
+    def test_known_maximum_only_checks_one_slot(self):
         self.run.max_slots = (2,)
         self.plan["maaBondRotation"]["replaceNine"] = False
         self.assertEqual(inspection_slots(self.plan, self.run), [2])
         self.assertEqual(decide_batch(self.plan, self.run, {2: (14, True)}).feed, [2])
-        with self.assertRaisesRegex(ValueError, "详情页未满"):
+        with self.assertRaisesRegex(ValueError, "编队记录未满"):
             decide_batch(self.plan, self.run, {2: (13, False)})
+        with self.assertRaisesRegex(ValueError, "等级不明"):
+            decide_batch(self.plan, self.run, {2: (None, True)})
+        self.run.flame_slots = ()
+        self.assertEqual(decide_batch(self.plan, self.run, {2: (None, True)}).replace, [2])
 
     def test_low_story_cap_and_final_cap_cannot_consume(self):
         self.readings.update({1: (5, True), 2: (15, True)})
@@ -62,7 +66,7 @@ class PriorityTests(unittest.TestCase):
         batch = decide_batch(self.plan, self.run, self.readings)
         self.assertEqual((batch.feed, batch.replace, batch.stop_max), ([1, 2], [5], [6]))
         self.readings[2] = (11, False)
-        with self.assertRaisesRegex(ValueError, "详情页未满"):
+        with self.assertRaisesRegex(ValueError, "编队记录未满"):
             decide_batch(self.plan, self.run, self.readings)
 
     def test_mismatches_do_not_authorize_consumption(self):
@@ -108,6 +112,7 @@ class FormationBatchTests(unittest.TestCase):
         self.edit._read_cost_consistent = Mock(side_effect=[(85, 118), (76, 118)])
         self.readings = {1: (10, True), 2: (11, True), 5: (6, False), 6: (8, False)}
         self.inspect = self.enterContext(patch.object(action, "inspect_bonds"))
+        self.enterContext(patch.object(action, "_blocked_candidates", return_value=set()))
         self.inspect.side_effect = [self.readings, {2: (1, False)}]
         self.use = self.enterContext(patch.object(action, "use_flame", return_value=True))
         self.enterContext(patch.object(planner, "_INVENTORY", Path(__file__).with_suffix(".missing")))
@@ -221,8 +226,9 @@ class FormationBatchTests(unittest.TestCase):
         })
         self.inspect.side_effect = [{2: (11, True)}]
         self.edit.execute(self.ctx, self.run)
-        self.inspect.assert_called_once_with(self.ctx, [2], controller=self.ctx.tasker.controller, confirm=True)
-        self.use.assert_called_once_with(self.ctx, self.ctx.tasker.controller, 2, 11)
+        self.inspect.assert_called_once_with(self.ctx, [2], own=own, region=self.edit.region,
+                                             rotation=self.run, confirm=True)
+        self.use.assert_called_once_with(self.ctx, self.ctx.tasker.controller, 2, 11, expected_pair=(11, 11))
         self.edit._open_initial_configuration.assert_not_called()
         self.assertEqual(planner.rotation_slots(self.run.plan), own)
 
@@ -231,7 +237,7 @@ class FormationBatchTests(unittest.TestCase):
         self.run.stop_slots = ()
         self.run.flame_slots = (1, 2, 6)
         self.edit.execute(self.ctx, self.run)
-        self.use.assert_called_once_with(self.ctx, self.ctx.tasker.controller, 2, 11)
+        self.use.assert_called_once_with(self.ctx, self.ctx.tasker.controller, 2, 11, expected_pair=(11, 11))
         self.assertEqual(self.run.capped_ids, {1: 100100})
         self.assertNotIn(1, bond_stops.flame_targets(self.root))
         bond_stops.set_formation(self.root, [dict(slot=1, status="identified", servant_id=100700, is_support=False)])

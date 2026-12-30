@@ -78,7 +78,7 @@ def _members(plan: dict) -> dict[int, dict]:
 
 
 def rotation_slots(plan: dict) -> dict[int, int]:
-    """1 起的编队号位 → 规范从者 ID。助战和空位不参与长按检查、去重或换人。"""
+    """1 起的编队号位 → 规范从者 ID。助战和空位不参与羁绊检查、去重或换人。"""
     slots = {slot: canonical_id(row["svtId"]) for slot, row in _members(plan).items()}
     if len(set(slots.values())) != len(slots):
         raise ValueError("队伍中有重复的自有从者，无法确定要换下的成员。请在编队编辑器中核对助战标记和自有从者。")
@@ -95,7 +95,7 @@ def rotation_targets(plan: dict) -> dict[int, int]:
     return {slot: sid for slot, sid in own.items() if slot in selected}
 
 
-def matches_rotation(settings: dict, level: int, full: bool) -> bool:
+def matches_rotation(settings: dict, level: int | None, full: bool) -> bool:
     """满羁绊和恰好 9 级是并列条件。候选入队后用相同规则复核。"""
     return (settings["replaceMax"] and full) or (settings["replaceNine"] and level == 9)
 
@@ -213,7 +213,7 @@ def _select(candidates, count, budget, limit):
     return selected
 
 
-def plan_rotation(plan: dict, readings: dict[int, tuple[int, bool]], used: set[int], *,
+def plan_rotation(plan: dict, readings: dict[int, tuple[int | None, bool]], used: set[int], *,
                   inventory: InventoryReader,
                   current_cost: tuple[int, int] | None = None, grand_class: str = "", region: str = "",
                   mash_cost: int | None = None) -> dict:
@@ -229,9 +229,10 @@ def plan_rotation(plan: dict, readings: dict[int, tuple[int, bool]], used: set[i
     targets = []
     for slot in slots:
         info = readings[slot]
-        if (not isinstance(info, tuple) or len(info) != 2 or type(info[0]) is not int
-                or not 0 <= info[0] <= 15 or type(info[1]) is not bool):
-            raise ValueError(f"未能确认第{slot}号位的羁绊等级和上限。请检查游戏中的从者详情后重试。")
+        if (not isinstance(info, tuple) or len(info) != 2 or type(info[1]) is not bool
+                or not ((type(info[0]) is int and 0 <= info[0] <= 15)
+                        or (info[0] is None and info[1] and settings["replaceMax"]))):
+            raise ValueError(f"未能确认第{slot}号位的羁绊等级和上限。请更新对应账号库存。")
         if matches_rotation(settings, *info):
             targets.append(slot)
     if not targets:

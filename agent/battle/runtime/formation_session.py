@@ -51,6 +51,8 @@ class _Session:
     frames: list[tuple[FormationSlot, ...]] = field(default_factory=list)
     error: str = ""
     support_fallback: bool = False
+    # 仅供国服强化梅林检查，保存本场助战列表双帧命中的头像文件名。
+    merlin_plus_face: str = ""
     restricted: bool = False
     restricted_continuation_battle: int = 0
     formation_entered_at: float | None = None
@@ -166,6 +168,7 @@ class FormationSessions:
                 raise ValueError("non-sequential formation session battle")
             if battle > 1 and not session.repeat:
                 raise ValueError("single battle session cannot be reused")
+            session.merlin_plus_face = ""
             if session.collecting:
                 self._invalidate(session, "unfinished_capture")
             elif battle != session.battle and session.error == "formation_update_pending":
@@ -182,10 +185,12 @@ class FormationSessions:
             session.battle = battle
 
     @staticmethod
-    def _invalidate(session: _Session, reason: str, *, keep_bond_plan=False) -> None:
+    def _invalidate(session: _Session, reason: str, *, keep_bond_plan=False, keep_support=False) -> None:
         session.revision += 1
         session.snapshot = None
         session.bond_snapshot = None
+        if not keep_support:
+            session.merlin_plus_face = ""
         if not keep_bond_plan or reason:
             session.bond_plan = None
             session.bond_plan_battle = 0
@@ -258,10 +263,26 @@ class FormationSessions:
                 return None
             return self.support_selected(task_id, token, None, bond_check_only=True)
 
+    def begin_support_search(self, task_id: int, token: str) -> int:
+        """重新搜索时立即撤销上一位助战的强化证据，即使本次搜索中止。"""
+        with self._lock:
+            session = self._get(task_id, token)
+            session.merlin_plus_face = ""
+            return session.battle
+
+    def take_merlin_plus_face(self, task_id: int, token: str) -> str:
+        """一次核验消费一次选人证据，身份和技能等级仍须在编队页确认。"""
+        with self._lock:
+            session = self._get(task_id, token)
+            face, session.merlin_plus_face = session.merlin_plus_face, ""
+            if session.error or session.collecting or session.support_fallback or session.restricted:
+                return ""
+            return face
+
     def support_selected(self, task_id: int, token: str, servant_id: str | None,
                          *, confidence: Confidence = Confidence(0.0),
                          matched_template: str = "", fallback: bool = False,
-                         bond_check_only: bool = False) -> InitialFormation | None:
+                         bond_check_only: bool = False, merlin_plus_battle: int | None = None) -> InitialFormation | None:
         """选中后沿用自有成员；助战未识别时仅撤销助战身份，不保留旧 ID。"""
         with self._lock:
             session = self._get(task_id, token)
@@ -276,6 +297,9 @@ class FormationSessions:
                              keep_bond_plan=not fallback and session.bond_plan_battle == session.battle)
             session.formation_entered_at = None
             session.support_fallback = fallback
+            if (servant_id == "500800" and merlin_plus_battle == session.battle and not error
+                    and not fallback and not bond_check_only and not session.restricted):
+                session.merlin_plus_face = matched_template
             if previous is None or (servant_id is not None and not identified):
                 bond_stops.clear_formation(task_id)
                 return None
@@ -343,7 +367,7 @@ class FormationSessions:
         """编队修改前撤销旧结果，返回只允许本次成功结果发布的代次。"""
         with self._lock:
             session = self._get(task_id, token)
-            self._invalidate(session, "formation_update_pending")
+            self._invalidate(session, "formation_update_pending", keep_support=True)
             bond_stops.clear_formation(task_id)
             return session.revision
 
@@ -402,7 +426,7 @@ class FormationSessions:
         with self._lock:
             session = self._get(task_id, token)
             previous = self.verified_snapshot(task_id, token) if reuse_verified else None
-            self._invalidate(session, "")
+            self._invalidate(session, "", keep_support=True)
             bond_stops.clear_formation(task_id)
             session.capture_seed = previous.slots if previous is not None else ()
             session.collecting = True

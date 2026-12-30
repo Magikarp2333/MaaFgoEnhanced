@@ -85,6 +85,7 @@ class BondCompletionMemoryTests(unittest.TestCase):
         action.quest_type = action.grand_class = ""
         action.local_servant_inventory_active = action.local_equip_inventory_active = True
         action.local_servant_ids, action.local_equip_ids = {"100100"}, {"9400010"}
+        action._bond_states = {}
         action.servant_database = {"100100": {"cost": 16}}
         action.equip_database = {"9400010": {"cost": 12}}
         with tempfile.TemporaryDirectory() as temp, patch("bond_completion_action._BOND_MEMORY_PATH", str(Path(temp) / "memory.json")):
@@ -94,6 +95,8 @@ class BondCompletionMemoryTests(unittest.TestCase):
             self.assertEqual(first, action.memory_task_key)
             for change in (
                 lambda: action.local_servant_ids.add("200100"),
+                lambda: action._bond_states.update({200100: "available"}),
+                lambda: action._bond_states.update({200100: "full"}),
                 lambda: action.local_equip_ids.add("9407480"),
                 lambda: action.equip_database["9400010"].update(cost=9),
                 lambda: setattr(action, "local_servant_inventory_active", False),
@@ -163,6 +166,17 @@ class BondCompletionMemoryTests(unittest.TestCase):
             pipeline["执行羁绊补齐自动编队"]["attach"]["auto_memory_enabled"],
             True,
         )
+
+    def test_full_extras_are_detected_even_without_memory_or_with_an_unknown_slot(self):
+        action = CompleteBondFormation()
+        action.remembered_signature = None
+        action.unspecified_servants_by_slot = {2: {"id": 300100}, 4: {"id": "300200"}}
+        action.full_existing_slots = set()
+        action.unavailable_servants = set()
+        action._bond_states = {300200: "full"}
+        self.assertIsNone(action._try_auto_memory_hit([], [], {}, [], []))
+        self.assertEqual(action.full_existing_slots, {4})
+        self.assertEqual(action.unavailable_servants, {"300200"})
 
     def test_memory_hit_full_servant_reoptimizes_when_replacement_allowed(self):
         action = CompleteBondFormation.__new__(CompleteBondFormation)

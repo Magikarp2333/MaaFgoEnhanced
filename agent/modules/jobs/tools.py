@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 from ..box.stages import SCOPES
-from ..farm.team import LIMITS
+from ..farm.team import GRAND_CLASSES, LIMITS
 from .native import KINDS
 
 
@@ -11,11 +11,11 @@ TOOLS = {
                     {"date": "string", "remaining": "object", "questIds": "array", "maxWarId": "integer"}, []),
     "farm_quest": ("只读核对国服小节和敌方样本来源。若为 JP，请先核对，再用 jpEnemyHash 指定该样本。",
                    {"questId": "integer", "phase": "integer", "offline": "boolean"}, ["questId", "phase"]),
-    "farm_search": ("国服 BOX 搜索、Laplace 每波验证、羁绊优化与最终回放。异步返回 searchId，不连接设备。",
+    "farm_search": ("国服 BOX 搜索与羁绊优化。已登记本人冠位时按冠位预设、刻痕和关卡机制回放，未登记时仅按职阶预览。异步返回 searchId，不连接设备。",
                     {"questId": "integer", "phase": "integer", "options": "object"}, ["questId", "phase"]),
-    "farm_status": ("查看当前搜索进度、失败原因或已验证队伍及逐波证据。", {"searchId": "string"}, ["searchId"]),
+    "farm_status": ("查看进度、失败原因或配队结果。grand.verified 表示冠位伤害回放通过。previewOnly 为 true 时不能调用 farm_prepare。", {"searchId": "string"}, ["searchId"]),
     "farm_cancel": ("中断本实例的配队搜索，不影响原生任务。", {"searchId": "string"}, ["searchId"]),
-    "farm_prepare": ("将本次已验证的最优方案另存为新作业，返回 preview_job 的 request，不启动。",
+    "farm_prepare": ("将可执行的已验证方案另存为新作业，返回 preview_job 的 request，不启动。必耗风暴罐的冠位关卡需另设 options.maxStormPods，默认 0。",
                      {"searchId": "string"}, ["searchId"]),
     "capabilities": ("先查本工程、区服、绑定设备、原生任务、融合开关、桌面配对配置与工具分组。不会连接设备。", {}, []),
     "enhancement_guide": ("读取增强模块的本机用法、作业示例、条件和模板约定。", {"topic": "string"}, ["topic"]),
@@ -97,13 +97,13 @@ def job_forms():
     return {
         "battle": {"title": "同关周回", "project": "required",
                    "fields": ["count", "automatic", "useCurrentTeam", "stopOnBondMax",
-                              "supportRefreshInterval", "spectrumAlpha", "limits"]},
+                              "supportRefreshInterval", "spectrumAlpha", "maxStormPods", "limits"]},
         "formation": {"title": "仅编队", "project": "required",
                       "fields": ["autoEquip", "substituteSupport"]},
         "weekly": {"title": "御主周常", "cn": True, "required": ["count", "maxAP"],
                    "fields": [*farm, "weeklyStrategy", "maxWarId", "questIds"]},
         "farm_rotate": {"title": "满绊轮换", "cn": True, "required": ["count", "maxAP", "questId"],
-                        "fields": ["questId", "phase", *farm]},
+                        "fields": ["questId", "phase", "maxStormPods", *farm]},
         "story": {"title": "推进主线", "cn": True, "fields": ["count", "bondHandling"]},
         "strengthening": {"title": "强化关卡", "cn": True, "fields": ["count", "bondHandling"]},
         "inventory": {"title": "扫描 BOX", "fields": ["importScope", "boxStage", "pageLimit",
@@ -123,6 +123,8 @@ def job_options_schema(draft):
     props.update({k: {"type": "integer", "minimum": 1, "maximum": 999} for k in ("count", "limit")})
     props.update({k: {"type": "integer", "minimum": lo, "maximum": hi} for k, (lo, hi) in LIMITS.items()})
     props.update(maxAP={"type": "integer", "minimum": 1, "maximum": 99999},
+                 maxStormPods={"type": "integer", "minimum": 0, "maximum": 999, "default": 0,
+                               "description": "冠位钻研战本批强制消耗的风暴罐上限。默认不消耗。"},
                  questId={"type": "integer", "minimum": 1},
                  phase={"type": "integer", "minimum": 1, "maximum": 999},
                  maxWarId={"type": "integer", "minimum": 0, "maximum": 9999},
@@ -180,6 +182,10 @@ def project_tools(draft, request):
             props["options"].update(additionalProperties=False, properties={
                 **{k: {"type": "integer", "minimum": lo, "maximum": hi} for k, (lo, hi) in LIMITS.items()},
                 "offline": {"type": "boolean"}, "jpEnemyHash": {"type": "string"},
+                "grandClass": {"type": "string", "enum": sorted(GRAND_CLASSES),
+                               "description": "限制全队职阶，含助战与后排。已收录的冠位关卡自动识别。"},
+                "grandBondMode": {"type": "string", "enum": ["preset", "auto", "bond", "np50"],
+                                  "description": "仅冠位关卡，本人羁绊礼装按预设、自动比较、原效果或初始 50% NP。"},
                 "exclude": {"type": "array", "items": {"type": "integer"}},
             })
         if key == "inventory":

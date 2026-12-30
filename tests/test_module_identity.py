@@ -74,6 +74,37 @@ assert not {'maa', 'mfaalog', 'cv2', 'numpy', 'battle_editor'} & sys.modules.key
         with self.assertRaisesRegex(ValueError, "读数冲突"):
             copies.merge_training(confirmed, ({"1": 9}, {"1": 9}), {"1"})
 
+    def test_grand_detail_skill_label_needs_independent_strong_anchors(self):
+        def word(text, x, y, score):
+            return SimpleNamespace(text=text, box=(x, y, 64, 24), score=score)
+        hits = [word("技能 1", 533, 230, .89), word("充能时间", 534, 263, .99),
+                word("暴风雨的航海家 A+等级10", 763, 226, .98)]
+        self.assertEqual(copies.training_fields(hits), {"1": 10})
+        for index, score in enumerate((.84, .89, .89)):
+            original = hits[index].score
+            hits[index].score = score
+            self.assertEqual(copies.training_fields(hits), {})
+            hits[index].score = original
+
+    def test_missing_index_needs_an_adjacent_numbered_active_row(self):
+        def word(text, y, x=533):
+            return SimpleNamespace(text=text, box=(x, y, 64, 24), score=.98)
+        first = [word("技能", 480), word("充能时间", 512), word("军师的忠言 A 等级10", 475, 763)]
+        second = [word("技能 2", 616), word("充能时间", 649)]
+        self.assertEqual(copies.training_fields(first + second), {"1": 10})
+        for other in ([], second[:1], [word("技能 2", 590), word("充能时间", 623)],
+                      [word("技能 1", 616), second[1]]):
+            self.assertEqual(copies.training_fields(first + other), {})
+
+    def test_upgraded_skill_accepts_only_trailing_upgrade_icon(self):
+        def word(text, x, y):
+            return SimpleNamespace(text=text, box=(x, y, 70, 24), score=.96)
+        anchors = [word("技能 3", 533, 368), word("充能时间", 533, 401)]
+        for text, expected in (("至高礼装·月灵髓液EX等级10▲", {"3": 10}),
+                               ("至高礼装·月灵髓液EX等级10加成", {}),
+                               ("提升[等级10]▲", {})):
+            self.assertEqual(copies.training_fields([*anchors, word(text, 762, 365)]), expected)
+
 
 class MysticRulesTests(unittest.TestCase):
     def test_id_priority_and_duplicate_render_sizes(self):

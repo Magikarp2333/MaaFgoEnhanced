@@ -425,7 +425,12 @@ Future<Decision?> confirmPreview(
   final blockers = List<String>.from(plan['blockers'] ?? []);
   final labels = List<String>.from(plan['riskLabels'] ?? []);
   final steps = rows(plan['validation']?['steps']);
-  final options = request['options'] as Json? ?? {};
+  final grand = plan['policy']?['stormPodsRequired'] != null;
+  final options = <String, dynamic>{
+    ...?request['options'] as Json?,
+    if (grand && kind == 'battle') 'stopOnBondMax': true,
+    if (grand) 'maxStormPods': plan['policy']['maxStormPods'],
+  };
   final native = JobDirectory(w);
   final title =
       task?.label ?? native.definition(kind)['title'] ?? kindName(kind);
@@ -536,6 +541,11 @@ Future<Decision?> confirmPreview(
                 Text(
                   '关卡 ${options['questId']}  ${plan['validation']?['stage']?['name'] ?? ''}',
                 ),
+              if (grand)
+                Text(
+                  '本批强制消耗 ${plan['policy']['stormPodsRequired']} 个风暴罐，上限 ${options['maxStormPods']} 个。',
+                  style: strong,
+                ),
               if (task == Task.scan && options['importScope'] == null)
                 Text(
                   options['boxStage'] != null
@@ -543,6 +553,8 @@ Future<Decision?> confirmPreview(
                       : '请先进入游戏中的持有库页面。',
                   style: caption,
                 )
+              else if (grand && kind == 'battle')
+                Text('请从目标冠位关卡的助战选择页开始。', style: caption)
               else if (task != null)
                 Text(task.hint, style: caption),
               if (plan['effects'] != null)

@@ -28,7 +28,7 @@ python -B -X utf8 agent/project_mcp.py
 | 本地作业 | `projects`、`read_project`、`validate`、`create_project`、`update_project`、`favorite` | 创建不覆盖，更新需旧 hash 并自动备份。原生运行中禁止覆盖 |
 | 导入与草稿 | `import_bbc`、`export_bbc`、`import_chaldea`、`drafts`、`read_draft`、`save_draft` | 草稿使用 revision 做冲突检查。BBC 无法表达动态规则时拒绝导出 |
 | [数据导入](data-import.md) | `preview_job`、`start_job`、`inventory` | kind 为 inventory，importScope 选 main 扫一轮，选 append 单独读取追加技能。终端首页启动，自动核验好友 ID |
-| [自动周常](weekly-vision.md) 与 [满绊轮换](farm.md) | `preview_job`、`start_job`、`status` | 国服终端使用 weekly 或 farm_rotate，均须填写 count 和 maxAP。轮换另需 questId。执行会修改编队、另存作业并消耗自然 AP |
+| [自动周常](weekly-vision.md) 与 [满绊轮换](farm.md) | `preview_job`、`start_job`、`status` | 国服终端使用 weekly 或 farm_rotate，均须填写 count 和 maxAP。轮换另需 questId。执行会修改编队、另存作业并消耗自然 AP。必耗风暴罐的冠位轮换另需 maxStormPods |
 | 库存与羁绊 | `inventory`、`training`、`record_training`、`bond_settings`、`autofill`、`bond_forecast`、`lookup_bond` | 区分扫描持有情况与玩家声明练度。补位与预估不写入作业 |
 | 战斗工坊 | `search`、`get_servant`、`get_equip`、`get_quest`、`estimate_damage`、`search_teams`、`get_team` | 按名字找内部 ID，查技能和关卡，试算伤害、筛选分享队伍。关卡查询或导入可能访问 Atlas 或 Chaldea |
 | 会话预览与编译 | `write_plan`、`optimize_bond`、`workshop_state`、`reset_workshop`、`compile_workshop`、`plan_mxu_tasks` | 按名字或 ID 编排、补位、编译为完整作业，或生成桌面导入文本 |
@@ -100,7 +100,9 @@ python -B -X utf8 agent/project_mcp.py
 
 ## 国服 BOX 周回
 
-[使用说明](farm.md)涵盖计算组件、账号导入、指定敌人样本、模拟和实战。先用 `farm_quest` 核对来源，`farm_search` 搜索，`farm_status` 查询或 `farm_cancel` 取消。成功后 `farm_prepare` 返回供 `preview_job` 使用的参数，后续仍走同一实例的 `start_job`。执行从指定关卡助战页开始。
+[使用说明](farm.md)涵盖计算组件、账号导入、指定敌人样本、模拟和实战。先用 `farm_quest` 核对来源，`farm_search` 搜索，`farm_status` 查询或 `farm_cancel` 取消。已收录的[冠位关卡](farm.md#冠位职阶)自动限定职阶，普通本可用 `options.grandClass` 手动指定。冠位本可传 `options.grandBondMode`，可选 `preset`、`auto`、`bond`、`np50`。若 `result.grand.verified` 为真，展示本人冠位、三槽、切换提示、打法和伤害。若为假，仅列职阶候选。
+
+`result.previewOnly` 为真时展示 `executionBlocker`，不能调用 `farm_prepare`。可执行时，固定队从目标助战页开始，用 `farm_prepare` 返回的参数预检，冠位固定队满绊即停。需要换人时改从国服终端预检 `farm_rotate`，按关卡 ID 在 `jpEnemyHashes` 中指定已核对的样本。两者均需核对 `policy.apRequired` 和 `policy.stormPodsRequired`，按已确认的额度设 `options.maxStormPods`，默认 0。详见[冠位自动出击与轮换](farm.md#冠位自动出击与轮换)。
 
 ## 工坊编译
 

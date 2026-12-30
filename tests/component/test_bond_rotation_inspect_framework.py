@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import cv2
 import maa
@@ -13,7 +14,7 @@ from maa.resource import Resource
 from maa.tasker import Tasker
 
 from test_formation_framework import MemoryController, ROOT
-from bond_rotation_inspect import _flame_entry, _read_progress, close_flame_detail, inspect_bonds, open_flame_detail
+from bond_rotation_inspect import BondRecord, _flame_entry, _read_progress, close_flame_detail, inspect_bonds, open_flame_detail
 
 
 def load(path):
@@ -27,7 +28,7 @@ class InspectionReplayTests(unittest.TestCase):
         Tasker.set_log_dir("")
         Tasker.set_stdout_level(LoggingLevelEnum.Off)
 
-    def test_detail_and_return(self):
+    def test_editor_reads_local_bond_without_any_inputs(self):
         for layer, fixture, expected in (("base", "jp_grand_12_13", 12), ("cn", "cn_0_10", 0)):
             with self.subTest(layer=layer):
                 self.replay(layer, fixture, expected)
@@ -141,7 +142,10 @@ class InspectionReplayTests(unittest.TestCase):
                 obscured = profile.copy()
                 obscured[:, 817:] = 0
                 observed.append(_read_progress(context, obscured))
-                observed.append(inspect_bonds(context, [6]))
+                with patch("bond_rotation_inspect.local_bond_records",
+                           return_value={100100: BondRecord((expected, 13 if layer == "base" else 10))}):
+                    observed.append(inspect_bonds(context, [6], own={6: 100100},
+                                                  region="JP" if layer == "base" else "CN"))
                 return True
 
         resource = Resource()
@@ -155,15 +159,13 @@ class InspectionReplayTests(unittest.TestCase):
         tasker = Tasker()
         self.assertTrue(tasker.bind(resource, controller))
         override = {name: {"pre_delay": 0, "post_delay": 0, "timeout": 1000, "rate_limit": 10}
-                    for name in ("羁绊换人-等待编队编辑", "羁绊补齐-打开从者详情", "羁绊补齐-关闭从者详情",
-                                 "羁绊换人-等待下一次读数", "自动编队-检测编辑决定")}
-        override["羁绊补齐-打开从者详情"]["action"] = {"type": "LongPress", "param": {"duration": 5}}
+                    for name in ("羁绊换人-等待编队编辑", "自动编队-检测编辑决定")}
         override["inspect_probe"] = {"on_error": [], "action": {"type": "Custom", "param": {
             "custom_action": "inspect_probe"}}}
         try:
             self.assertTrue(tasker.post_task("inspect_probe", override).wait().succeeded, (observed, inputs))
             self.assertEqual(observed, [(False, None), (True, None), {6: (expected, False)}])
-            self.assertEqual(inputs, [(1149, 298), 111])
+            self.assertEqual(inputs, [])
             self.assertIs(controller.image, edit)
         finally:
             tasker.post_stop().wait()

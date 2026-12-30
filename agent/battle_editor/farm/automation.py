@@ -7,11 +7,11 @@ from uuid import uuid4
 from ..box_accounts import current
 from .. import weekly_progress
 from ..local_runner import options
-from ..native_jobs import build_job
+from ..native_jobs import build_job, configure_storm_budget
 from ..project_runner import _checkpoint, _resume, _session
 from ..storage import BattleStorage, EditorError
 from . import planner, repair
-from .routes import available, cn_day, navigation
+from .routes import available, cn_day, grand_stage, navigation
 
 if __package__.endswith(".battle_editor.farm"):
     from ...mission_solver.data_loader import weekly_entry
@@ -32,8 +32,8 @@ def _week(day):
     return week
 
 
-def _digest(root, *, box=None, repair_mystic=False):
-    box = planner._account(root) if box is None else box
+def _digest(root, *, box=None, repair_mystic=False, group=None):
+    box = planner._account(root, group) if box is None else box
     if len(box["servants"]) < 5 or (not box["mysticCodes"] and not repair_mystic):
         raise ValueError("请先导入至少五名自有从者和御主礼装")
     return planner.fingerprint({k: v for k, v in box.items() if k != "warnings"})
@@ -42,7 +42,7 @@ def _digest(root, *, box=None, repair_mystic=False):
 def configure(plan, runner, opts):
     weekly = plan.kind == "weekly"
     allowed = SEARCH | {"count", "maxAP", "rotation", "jpEnemyHashes"}
-    allowed |= {"questIds", "maxWarId", "weeklyStrategy"} if weekly else {"questId", "phase"}
+    allowed |= {"questIds", "maxWarId", "weeklyStrategy"} if weekly else {"questId", "phase", "maxStormPods"}
     if runner.layer != "cn" or not isinstance(opts, dict) or opts.keys() - allowed:
         raise ValueError("自动周回仅支持国服，请检查任务参数")
     for key, low, high in (("count", 1, 999), ("maxAP", 1, 99999)):
@@ -63,15 +63,25 @@ def configure(plan, runner, opts):
     strategy = opts.get("weeklyStrategy", "native" if weekly else "laplace")
     if strategy not in ("native", "laplace"):
         raise ValueError("周常战斗方式无效")
-    stages = available(runner.root, day, ids, min(limit or 101, 101) if strategy == "native" else limit)
-    if not weekly:
-        stages = {k: s for k, s in stages.items() if "daily" not in s}
+    hashes = opts.get("jpEnemyHashes", {})
+    if (not isinstance(hashes, dict) or (hashes and strategy != "laplace")
+            or any(not isinstance(h, str) or not 1 <= len(h) <= 128 for h in hashes.values())):
+        raise ValueError("敌方样本必须逐关指定")
+    phase = opts.get("phase", 1)
+    if type(phase) is not int or not 1 <= phase <= 999:
+        raise ValueError("小节编号无效")
+    group = None if weekly else planner.grand_quest_class(ids[0], phase)
+    if group:
+        public = planner.PublicData(runner.root, offline=search.get("offline", False))
+        quest, source = public.quest(ids[0], phase, hashes.get(str(ids[0])), allow_preview=True)
+        stages = {ids[0]: grand_stage(quest, day)}
+    else:
+        stages = available(runner.root, day, ids, min(limit or 101, 101) if strategy == "native" else limit)
+        if not weekly:
+            stages = {k: s for k, s in stages.items() if "daily" not in s}
     if not stages or (ids and set(ids) - stages.keys()):
         raise ValueError("指定关卡不在今日国服可导航的重复副本范围内")
-    hashes = opts.get("jpEnemyHashes", {})
-    if (not isinstance(hashes, dict) or hashes.keys() - {str(i) for i in stages if "daily" not in stages[i]}
-            or (hashes and strategy != "laplace")
-            or any(not isinstance(h, str) or not 1 <= len(h) <= 128 for h in hashes.values())):
+    if hashes.keys() - {str(i) for i in stages if "daily" not in stages[i]}:
         raise ValueError("敌方样本必须逐关指定")
     week = _week(day) if weekly else {}
     goals = [dict(id=str(g["id"]), description=g["description"], count=g["count"]) for g in week.get("missions", [])]
@@ -91,15 +101,30 @@ def configure(plan, runner, opts):
         if "phase" in opts and (type(opts["phase"]) is not int or opts["phase"] != stage["phase"]):
             raise ValueError("只允许导航到本关可重复的小节")
         plan.validation["stage"] = stage
+        configure_storm_budget(plan, stage if group else None, opts)
+        if group:
+            plan.validation.update(enemySource=source, enemyHash=quest.get("enemyHash"))
         if stage["ap"] * plan.count > opts["maxAP"]:
             plan.blockers.append("自然 AP 上限不足以完成指定场数")
     if not account:
         plan.blockers.append("须先从国服终端核验好友 ID 并导入 BOX")
         return
-    box = planner._account(runner.root)
+    box = planner._account(runner.root, group)
     caps = sorted(weekly_progress.live_caps(runner.root))
     scope = dict(exclude=sorted(set(caps).union(search.get("exclude", ()))),
                  mysticCodeId=search.get("mysticCodeId", 0))
+    if group:
+        roster = planner.BondPlanner(runner.root, planner.build_catalog(runner.root))
+        scoped = planner.rules.class_pool(box, roster.public, group)
+        planner._exclude_caps(roster, scoped, scope)
+        available_ids = scoped["servants"].keys() - set(scope["exclude"])
+        scope["exclude"] = sorted(set(scope["exclude"]) | (box["servants"].keys() - available_ids))
+        if len(available_ids) < 5 or not scoped["supports"]:
+            plan.blockers.append("需要五名未满绊的同职阶组自有从者和一名同组助战")
+        if "attacker" in search and search["attacker"] not in available_ids | {s["svtId"] for s in scoped["supports"]}:
+            plan.blockers.append("指定冠位打手不可用")
+        if not any(not planner.preset_blocker(scoped["servants"][sid]) for sid in available_ids):
+            plan.blockers.append("请登记可用的本人冠位、三槽礼装和羁绊效果，助战不能替代本人冠位")
     gaps = repair.requests(runner.root, box, scope)
     plan.validation["boxOCR"] = {stage: len(rows) for stage, rows in gaps.items()}
     plan.route = dict(stages=stages, search=search, hashes=hashes, tag=account["tag"], caps=caps,
@@ -107,6 +132,8 @@ def configure(plan, runner, opts):
                       box=_digest(runner.root, box=box, repair_mystic="mystic" in gaps),
                       schedule=planner.fingerprint(week))
     plan.validation["confirmedMaxCount"] = len(plan.route["caps"])
+    if group:
+        plan.route.update(grandClass=group, questDigest=planner.fingerprint(quest))
     if weekly:
         initial, progress = weekly_progress.resolve(home, week, for_battle=True)
         plan.route["initial"] = initial
@@ -115,8 +142,14 @@ def configure(plan, runner, opts):
         plan.validation.update(progress=progress, remaining=initial)
     if strategy == "laplace":
         try:
-            planner.Laplace(planner.PublicData(runner.root, offline=True))
-        except EditorError as exc:
+            if group:
+                if not plan.blockers:
+                    grand = planner.GrandQuest(public, scoped, quest)
+                    planner.GrandLaplace(public, grand, quest)
+                    next(grand.variations({**scope, "_automatic": True}))
+            else:
+                planner.Laplace(planner.PublicData(runner.root, offline=True))
+        except (EditorError, planner.Rejected) as exc:
             plan.blockers.append(str(exc))
 
 
@@ -143,7 +176,7 @@ class Route:
         self.weekly = plan.kind == "weekly"
         self.stages = dict(self.cfg["stages"])
         self.saved, self.excluded = {}, set(self.cfg["caps"])
-        self.done = self.ap = 0
+        self.done = self.ap = self.pods = 0
         self.base = options(self.root, "资源包类型", "资源包类型-cn", "cn")
         self.base["资源包配置"]["attach"]["equip_fusion"] = plan.fusion["equip"]
         self.storage = BattleStorage(self.root)
@@ -151,6 +184,7 @@ class Route:
     def update(self, **values):
         with self.runner.lock:
             self.runner.info.setdefault("route", {}).update(values, completed=self.done, apReserved=self.ap,
+                                                            stormPodsReserved=self.pods,
                                                             stepIndex=self.done,
                                                             requested=self.plan.count, rotatedOut=sorted(self.excluded))
             _checkpoint(self.runner)
@@ -187,6 +221,8 @@ class Route:
             entry, overrides, select = navigation(self.root, stage)
             attach["select"] = select
             end = "迦门-副本选择完毕" if "daily" in stage else "关卡选择-确认进入助战界面"
+            if stage.get("grandClass"):
+                end = "戴冠战-先下滑到最下面"
             overrides.append({end: {"next": [CHECK]}})
         path = self.folder / "route.json"
         path.unlink(missing_ok=True)
@@ -194,6 +230,8 @@ class Route:
         result = json.loads(path.read_text("utf8")) if path.is_file() else {}
         if result.get("nonce") != token:
             raise RuntimeError(f"未取得本次 {step} 画面核验结果")
+        if stage and stage.get("grandClass") and result.get("grandStage") != select:
+            raise RuntimeError("未取得本次冠位关卡与消耗的画面核验结果")
         return result
 
     def read(self, old=None):
@@ -244,6 +282,9 @@ class Route:
         data = result["data"]
         if data["_maaWeekly" if native else "_maaFarm"]["boxDigest"] != self.cfg["box"]:
             raise ValueError("BOX 已变化，未创建作业")
+        if stage.get("grandClass") and (data["_maaFarm"].get("grandStage") != stage or
+                                       data["_maaFarm"]["questDigest"] != self.cfg["questDigest"]):
+            raise ValueError("冠位关卡或敌方样本与预览不一致，请重新预览")
         team = data["team"]
         owned = {m["svtId"] for m in team["onFieldSvts"] + team["backupSvts"] if m["supportType"] == "none"}
         if self.excluded.intersection(owned):
@@ -256,6 +297,12 @@ class Route:
     def battle(self, stage, project):
         data = project["data"]
         args = dict(kind="battle", fusion=self.plan.fusion, options=dict(count=1, automatic=True, stopOnBondMax=True))
+        pods = stage.get("stormPods", 0)
+        if self.pods + pods > self.plan.policy.get("maxStormPods", 0):
+            raise ValueError("本批风暴罐预算不足，未进入关卡")
+        if stage.get("grandClass"):
+            args["options"]["maxStormPods"] = pods
+            planner.check_saved(self.root, "cn", data, 1)
         native = self.weekly and "_maaWeekly" in data
         child = build_job(self.runner, args, project, weekly_native=native)
         if child.blockers:
@@ -280,6 +327,7 @@ class Route:
             self.runner.info["route"].pop("stopReason", None)
             (self.folder / "policy.json").write_text(json.dumps(child.snapshot), "utf8")
             self.ap += stage["ap"]
+            self.pods += pods
             self.update(stage="battle", battle=self.done+1, stepName=child.name)
         self.post(child.entry, [child.override])
         # A login recorded while the battle was in flight cannot prove its outcome.
@@ -305,14 +353,14 @@ class Route:
         self.update(stage="start", weekId=self.preview["weekId"])
         gaps = self.preview["boxOCR"]
         if (self.screen("account").get("tag") != self.cfg["tag"] or
-                _digest(self.root, repair_mystic="mystic" in gaps) != self.cfg["box"]):
+                _digest(self.root, group=self.cfg.get("grandClass"), repair_mystic="mystic" in gaps) != self.cfg["box"]):
             raise ValueError("账号或 BOX 与预览不一致")
         remaining = self.read() if self.weekly else None
         if gaps and (not self.weekly or any(remaining.values())):
             from ..box_management import _revision
             report = self.screen("box")
             self.guard()
-            box = planner._account(self.root)
+            box = planner._account(self.root, self.cfg.get("grandClass"))
             unresolved = repair.requests(self.root, box, self.cfg["repairOptions"])
             if report.get("revision") != _revision(self.root):
                 raise ValueError("补读后 BOX 发生变化，请重新预览")

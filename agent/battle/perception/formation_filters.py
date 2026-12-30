@@ -59,3 +59,54 @@ def verify_grand(image, members, regions):
                 roi = (x, y + idx*h//3 - 6, w, h//3 + 12)
                 require(match(image, roi, template("grand", str(equip_id))) is True,
                         f"自有冠位 {member['slot']+1} 号位第 {idx+1} 格礼装 {equip_id} 未确认")
+
+
+def bond_icon_mask(icon):
+    """助战和本人冠位的效果图标共用绿幕遮罩。"""
+    import numpy as np
+    b, g, r = np.moveaxis(icon[:, :, :3].astype(np.int16), 2, 0)
+    return (~((g > 100) & (g > b + 30) & (g > r + 30))).astype(np.uint8) * 255
+
+
+def grand_effect_templates(load, mode):
+    # 用户裁片应含已选状态，可用于同时显示两种效果的界面。
+    modes = {"np50": "50np.png", "bond": "羁绊.png"}
+    custom = {key: template("grand", key) for key in modes
+              if (TEMPLATES / "grand" / f"{key}.png").is_file()}
+    if mode in custom:
+        return {key: (icon, None) for key, icon in custom.items()}
+    result = {}
+    for key, filename in modes.items():
+        icon = load("skill/" + filename)
+        if icon is None:
+            raise ValueError(f"缺少冠位羁绊效果图标 skill/{filename}")
+        result[key] = icon, bond_icon_mask(icon)
+    return result
+
+
+def verify_grand_effect(image, icons, mode):
+    """仅使用 720p 弹窗的羁绊槽区域，不能以识别不到另一状态推断已选效果。"""
+    import cv2
+    import numpy as np
+    crop = image[218:552, 525:785]
+    matches = []
+    for key, (icon, mask) in icons.items():
+        height, width = icon.shape[:2]
+        if height > crop.shape[0] or width > crop.shape[1]:
+            raise ValueError("冠位羁绊效果模板超出弹窗第二槽")
+        variants = [(crop, icon, mask)]
+        if mask is not None and (height, width) == (24, 24):
+            # CN uses a 29 px badge at the top left of the owner's bond CE.
+            # The support templates are 24 px. Interpolated green-screen
+            # pixels have to be removed from the resized mask as well.
+            badge = cv2.resize(icon, (29, 29), interpolation=cv2.INTER_CUBIC)
+            opaque = cv2.resize(mask, (29, 29), interpolation=cv2.INTER_LINEAR) == 255
+            variants.append((image[256:316, 533:604], badge, opaque.astype(np.uint8)))
+        for region, pattern, alpha in variants:
+            scores = cv2.matchTemplate(region, pattern, cv2.TM_CCOEFF_NORMED, mask=alpha)
+            valid = scores[np.isfinite(scores) & (scores <= 1.001)]
+            if valid.size and valid.max() >= (.92 if mask is None else .80):
+                matches.append(key)
+                break
+    if matches != [mode]:
+        raise ValueError(f"未能唯一确认本人冠位羁绊效果 {mode}，请核对开关或提供已选状态模板 config/Tactics/grand/{mode}.png")

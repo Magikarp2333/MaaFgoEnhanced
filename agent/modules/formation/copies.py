@@ -1,4 +1,4 @@
-"""同名从者的练度排序和共享羁绊。只通过调用方按需获取候选及详情。"""
+"""同名从者的候选、练度排序和共享羁绊规则。仅处理调用方提供的数据。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -33,9 +33,11 @@ class NoAvailableCopy(ValueError):
 
 
 def needs_review(target, *, strict=False, suspect_ids=()):
-    """已确认身份的在队成员，只有作业约束或本任务的异常证据才需要查列表。"""
-    if target["kind"] != "LOCAL" or target.get("grand_svt"):
+    """已确认身份的在队成员，仅按作业要求或本任务的异常记录在编队页复核。"""
+    if target["kind"] != "LOCAL":
         return False
+    if target.get("grand_svt"):
+        return strict and bool(target.get("farm_grand"))
     return (strict or target.get("svt_id") in suspect_ids
             or any(v is not None for v in (target.get("copy_spec") or ()))
             or target.get("copy_np") is not None
@@ -68,19 +70,37 @@ def training_fields(hits):
     """国服能力详情。以技能编号和充能时间定位主动技能，排除职阶、追加和效果说明。"""
     words = []
     for hit in hits:
-        if not .90 <= hit.score <= 1:
-            continue
         x, y, _, height = hit.box
         text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", hit.text))
+        # 国服的“技能 1”因数字前空格常只有 0.89。仅放宽固定列的编号，
+        # 仍须匹配高置信度的充能时间、同行等级，并在下一帧复核。
+        skill_label = 520 <= x <= 555 and re.fullmatch(r"技能[123]", text)
+        if not (.85 if skill_label else .90) <= hit.score <= 1:
+            continue
         words.append((x, y + height / 2, text))
+    def active_row(x, y):
+        return (520 <= x <= 555
+                and any(515 <= cx <= 555 and 21 <= cy-y <= 45 and text == "充能时间"
+                        for cx, cy, text in words))
+
+    # 国服偶尔把“技能 1”截为“技能”。仅用同屏且带充能时间的相邻主动
+    # 技能定位（行距 137~138 px），不能用礼装、追加或职阶技能推测。
+    numbered = [(y, int(t[-1])) for x, y, t in words
+                if re.fullmatch(r"技能[123]", t) and active_row(x, y)]
     fields = {}
     for x, y, label in words:
         if 744 <= x <= 793 and label == "宝具等级":
             key, left, pattern = "np", 900, r"([1-5])/5"
-        elif (520 <= x <= 555 and re.fullmatch(r"技能[123]", label)
-              and any(515 <= cx <= 555 and 21 <= cy-y <= 45 and text == "充能时间"
-                      for cx, cy, text in words)):
-            key, left, pattern = label[-1], 750, r".+等级(10|[1-9])"
+        elif re.fullmatch(r"技能[123]?", label) and active_row(x, y):
+            key = label[-1]
+            if label == "技能":
+                inferred = {n + (1 if y > cy else -1) for cy, n in numbered
+                            if 132 <= abs(y-cy) <= 143}
+                if len(inferred) != 1 or not inferred <= {1, 2, 3}:
+                    continue
+                key = str(inferred.pop())
+            # 强化后的技能名会把金色三角一并识别为行尾的 ▲。
+            left, pattern = 750, r".+等级(10|[1-9])▲?"
         else:
             continue
         values = [int(m[1]) for tx, ty, text in words
@@ -137,7 +157,12 @@ def choose(spec, page, read, *, allow_single=False, require_unmaxed=True, np_lev
             raise ValueError("同一从者的共享羁绊读数不一致，未选择")
         return info
 
-    matches = [(pos, inspect(pos)) for pos, name in original if face is None or face == name]
+    required = {str(i) for i, n in enumerate(skills, 1) if n}
+    if np_level:
+        required.add("np")
+    # 单候选不需要按等级分档，在同一次详情中读完作业要求的练度。
+    first_fields = required if len(original) == 1 and required and not require_unmaxed else None
+    matches = [(pos, inspect(pos, first_fields)) for pos, name in original if face is None or face == name]
     matches = [(pos, info) for pos, info in matches if info.matches(spec)]
     if not matches:
         raise ValueError("没有符合指定等级、再临和头像的同名个体")
@@ -160,9 +185,6 @@ def choose(spec, page, read, *, allow_single=False, require_unmaxed=True, np_lev
             result.append((pos, info))
         return result
 
-    required = {str(i) for i, n in enumerate(skills, 1) if n}
-    if np_level:
-        required.add("np")
     # 先核验最高档，只有这一档都已确认不满足作业条件时才检查下一档。
     # 这样低等级个体的未解锁技能不会阻挡已满足条件的主力。
     for tier in sorted({(v.level, v.ascension) for _, v in matches}, reverse=True):

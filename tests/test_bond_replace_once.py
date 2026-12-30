@@ -111,70 +111,67 @@ class ReserveTests(unittest.TestCase):
         self.assertEqual(self.plan["team"]["onFieldSvts"], copy["team"]["onFieldSvts"])
         self.assertEqual(self.plan["team"]["backupSvts"][:2], copy["team"]["backupSvts"][:2])
 
-    def test_reserve_detail_uses_slot_six_stationary_hold_in_both_views(self):
+    def helper(self):
         helper = action._ReserveEdit()
         helper.context, helper.controller, helper.grant = self.context, self.context.tasker.controller, self.grant
-        helper.controller.info = {"type": "adb", "input_methods": 1}
-        for confirm, name in ((True, action.inspect._OPEN_CONFIRM), (False, action.inspect._OPEN)):
-            self.context.run_task.reset_mock()
-            with patch.object(action.inspect, "_observe", return_value=(8, 10)):
+        helper.region = "CN"
+        helper.expected = [{"svt_id": 501500} for i in range(6)]
+        return helper
+
+    def test_reserve_uses_verified_identity_in_both_views_without_inputs(self):
+        helper = self.helper()
+        data = {501500: action.inspect.BondRecord((8, 10))}
+        with patch.object(action.inspect, "local_bond_records", return_value=data):
+            for confirm, name in ((True, action.inspect._CONFIRM), (False, action.inspect._EDIT)):
+                self.context.run_task.reset_mock()
                 self.assertEqual(helper._candidate(6, confirm), (8, 10, None))
-            calls = [c for c in self.context.run_task.call_args_list if c.args[0] == name]
-            self.assertEqual(len(calls), 1)
-            self.assertEqual(calls[0].kwargs["pipeline_override"][name]["action"], {
-                "type": "Swipe", "param": {"begin": [1149, 298, 1, 1], "end": [1149, 298, 1, 1], "duration": 3000}})
-        helper.controller.post_click.assert_not_called()
+                self.assertEqual([c.args[0] for c in self.context.run_task.call_args_list], [name])
+        self.assertFalse(helper.controller.method_calls)
 
     def test_candidate_levels_and_remaining_points(self):
-        helper = action._ReserveEdit()
-        helper.context, helper.controller, helper.grant = self.context, self.context.tasker.controller, self.grant
-        with patch.object(action.inspect, "_step"), patch.object(action.inspect, "_open"), \
-             patch.object(action.inspect, "_observe") as observe, patch.object(action.inspect, "_close") as close, \
-             patch.object(action, "_remaining", side_effect=[14000, 15000]):
+        helper = self.helper()
+        with patch.object(action, "_remaining", side_effect=[None, 14000, 15000]):
             for pair, ok in (((11, 12), False), ((10, 10), False), ((8, 10), True),
-                             ((9, 10), False), ((9, 10), True)):
-                observe.return_value = pair
+                             ((9, 10), False), ((9, 10), False), ((9, 10), True)):
                 with self.subTest(pair=pair):
-                    self.assertEqual(helper._candidate(5, confirm=False) is not None, ok)
-            self.assertEqual(close.call_count, 5)
+                    row = action.inspect.BondRecord(pair)
+                    self.assertEqual(helper._usable_bond(501500, row) is not None, ok)
+        self.assertIsNone(helper._usable_bond(501500, None))
+        self.assertIsNone(helper._usable_bond(501500, action.inspect.BondRecord(None)))
 
-    def test_extended_candidates_require_opt_in_and_measured_remaining_points(self):
+    def test_extended_candidates_require_opt_in_and_verified_remaining_points(self):
         self.write(includeExtended=True, minNext=0)
         with self.assertRaises(ValueError):
             action._authorization()
         self.write(includeExtended=True)
-        helper = action._ReserveEdit()
-        helper.context, helper.controller = self.context, self.context.tasker.controller
+        helper = self.helper()
         helper.grant = action._authorization()[0]
-        with patch.object(action.inspect, "_step"), patch.object(action.inspect, "_open"), \
-             patch.object(action.inspect, "_observe") as observe, patch.object(action.inspect, "_close"), \
-             patch.object(action, "_remaining", side_effect=[14999, 20000]):
-            observe.return_value = (11, 11)
-            self.assertIsNone(helper._candidate(5, confirm=False))
-            observe.return_value = (11, 12)
-            self.assertIsNone(helper._candidate(5, confirm=False))
-            self.assertEqual(helper._candidate(5, confirm=True), (11, 12, 20000))
+        with patch.object(action, "_remaining", side_effect=[14999, 20000]):
+            self.assertIsNone(helper._usable_bond(501500, action.inspect.BondRecord((11, 11))))
+            row = action.inspect.BondRecord((11, 12))
+            self.assertIsNone(helper._usable_bond(501500, row))
+            self.assertEqual(helper._usable_bond(501500, row), (11, 12, 20000))
 
-    def test_digit_verification_never_treats_unknown_as_sufficient(self):
-        def ocr(value):
-            return NS(hit=True, best_result=NS(text=value))
-        with patch.object(action.inspect, "_step"), patch.object(action.inspect, "_detail_anchor", return_value=(757, 474)):
-            self.context.run_recognition_direct.side_effect = [ocr("7,700"), ocr("21,049"), ocr("21,049")]
-            self.assertEqual(action._remaining(self.context, self.context.tasker.controller), 21049)
-            self.assertEqual(self.context.run_recognition_direct.call_args.args[1].roi, (1079, 528, 126, 31))
-            with patch.object(action.inspect, "_detail_anchor", return_value=(757, 505)):
-                self.context.run_recognition_direct.side_effect = [ocr("25,433"), ocr("25,433")]
-                self.assertEqual(action._remaining(self.context, self.context.tasker.controller), 25433)
-                self.assertEqual(self.context.run_recognition_direct.call_args.args[1].roi, (1079, 559, 126, 31))
-            self.context.run_recognition_direct.side_effect = [ocr("222,2")] * 6
-            with self.assertRaises(ValueError):
-                action._remaining(self.context, self.context.tasker.controller)
+    def test_no_remaining_points_guessed_from_missing_or_inconsistent_records(self):
+        with patch.object(action, "PublicData") as public:
+            read = public.return_value.get
+            read.return_value = {"bondGrowth": list(range(100000, 1500001, 100000))}
+            self.assertEqual(action._remaining(501500, 9, 978951, "CN"), 21049)
+            public.assert_called_once_with(self.root, offline=True)
+            read.assert_called_once_with("servant", 501500, region="CN")
+            for value in (None, True, -1, 14000, 1000000):
+                self.assertIsNone(action._remaining(501500, 9, value, "CN"))
+            read.return_value = {"bondGrowth": [1, 200, 150]}
+            self.assertIsNone(action._remaining(501500, 1, 40, "CN"))
+            read.side_effect = ValueError("离线缓存缺失")
+            self.assertIsNone(action._remaining(501500, 9, 978951, "CN"))
 
     def simulate(self):
         edit = self.edit = action._ReserveEdit()
         self.enterContext(patch.object(action, "_ReserveEdit", return_value=edit))
         self.enterContext(patch.object(action, "resolve_resource_package", return_value="cn"))
-        self.initial = self.enterContext(patch.object(action.inspect, "inspect_confirmed_pair", return_value=(10, 10)))
+        self.initial = {500700: action.inspect.BondRecord((10, 10)), 501500: action.inspect.BondRecord((8, 10))}
+        self.enterContext(patch.object(action.inspect, "local_bond_records", return_value=self.initial))
         self.step = self.enterContext(patch.object(action.inspect, "_step"))
         self.pair = (8, 10, None)
         edit._init_paths = Mock()
@@ -211,10 +208,10 @@ class ReserveTests(unittest.TestCase):
 
     def test_mismatched_original_bond_and_equipment_prevent_selection(self):
         self.simulate()
-        self.initial.return_value = (11, 11)
-        with self.assertRaisesRegex(ValueError, "实测羁绊"):
+        self.initial[500700] = action.inspect.BondRecord((11, 11))
+        with self.assertRaisesRegex(ValueError, "本地羁绊"):
             self.run_action()
-        self.initial.return_value = (10, 10)
+        self.initial[500700] = action.inspect.BondRecord((10, 10))
         self.edit._confirmed_main_equip.return_value = None
         with self.assertRaisesRegex(ValueError, "主礼装"):
             self.run_action()

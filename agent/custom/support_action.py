@@ -347,14 +347,10 @@ def _imread(path, gray=False):
 @lru_cache(maxsize=16)
 def _bond_template_cached(path, mtime_ns, size):
     import cv2
+    from battle.perception.formation_filters import bond_icon_mask
     t_bgr = _imread_cached(path, False, mtime_ns, size)
-    # 以绿幕生成掩膜；不能将绿幕涂白后当成有效特征参与匹配。
-    b = t_bgr[:, :, 0].astype(int)
-    g = t_bgr[:, :, 1].astype(int)
-    r = t_bgr[:, :, 2].astype(int)
-    green = (g > 100) & (g > b + 30) & (g > r + 30)
     t = cv2.cvtColor(t_bgr, cv2.COLOR_BGR2GRAY)
-    mask = (~green).astype(np.uint8) * 255
+    mask = bond_icon_mask(t_bgr)
     t.setflags(write=False)
     mask.setflags(write=False)
     return t, mask
@@ -1258,7 +1254,7 @@ class SupportAction(CustomAction):
         return sid
 
     def _record_selected_support(self, root, token, servant_id, *, image=None,
-                                 face_dir=None, bx=0, by=0):
+                                 face_dir=None, bx=0, by=0, merlin_plus_battle=None):
         if not token:
             return
         if not servant_id and sessions.awaiting_continuous_support(root, token):
@@ -1273,6 +1269,7 @@ class SupportAction(CustomAction):
         snapshot = sessions.support_selected(
             root, token, canonical_servant_id(servant_id),
             confidence=Confidence(score, "support_selection"), matched_template=template,
+            merlin_plus_battle=merlin_plus_battle,
         )
         if snapshot is not None:
             support = next(s for s in snapshot.slots if s.is_support)
@@ -1439,6 +1436,7 @@ class SupportAction(CustomAction):
             max_swipes_before_refresh = _max_swipes_before_refresh(attach)
             policy = SearchPolicy.from_options(attach, source_mode, max_swipes=max_swipes_before_refresh,
                                                refresh_limit=FALLBACK_REFRESH_LIMIT)
+            farm_grand = attach.get("farm_grand") is True
             cn_friend = policy.cn_friend
             root, token = None, ""
             try:
@@ -1450,6 +1448,7 @@ class SupportAction(CustomAction):
             if policy.requires_session and not token:
                 mfaalog.error("[SupportAction] 助战兜底或自动配队需要有效的原生战斗会话")
                 return CustomAction.RunResult(success=False)
+            search_battle = sessions.begin_support_search(root, token) if token else None
             check_npc_only = bool(policy.allow_npc_scan and token
                                   and restriction_settings(context).get("auto_handle_restrictions") is True)
             self._ce_ids = {}
@@ -1476,6 +1475,15 @@ class SupportAction(CustomAction):
                     raise ValueError("自动配队的助战配置已变更")
                 try:
                     criteria = build_support_criteria(share_data, self._get_servant_map(), resolve_name=_support_ce_name)
+                    if farm_grand:
+                        from modules.farm.team import check_grand
+                        check_grand(share_data)
+                        if not criteria["servant_id"] or not criteria["level"] or not criteria["np_level"]:
+                            raise ValueError("冠位自动配队需指定助战从者、等级和宝具等级")
+                        # 未登记冠位的助战只模拟基本练度，现场仍须在冠位行中按相同条件找人。
+                        criteria["support_type"] = "grand"
+                    elif policy.strict and (share_data.get("_maaFarm") or {}).get("grand"):
+                        raise ValueError("未开启冠位助战筛选，不能执行冠位作业")
                 except ValueError as exc:
                     mfaalog.error(f"[SupportAction] Chaldea 助战配置无效: {exc}")
                     return CustomAction.RunResult(success=False)
@@ -1493,6 +1501,17 @@ class SupportAction(CustomAction):
             support_type, class_name = request.support_type, request.class_name
             servant_id, skip_servant = request.servant_id, request.skip_servant
             active, passive = request.active, request.passive
+            pkg = _resolve_resource_package(context)
+            merlin_marker = attach.get("require_merlin_plus") is True and str(servant_id) == "500800"
+            merlin_plus = merlin_marker and pkg == "cn"
+            if merlin_marker:
+                from merlin_skill_guard import upgraded_marker
+            if merlin_plus:
+                if policy.fallback_enabled:
+                    raise ValueError("国服强化梅林检查禁止随机兜底")
+                check_npc_only = False
+                active = list(active)
+                active[1] = 10
             fen_expect = request.fen_expect
             self._ce_ids = request.ce_ids
             ce_targets = [
@@ -1514,7 +1533,6 @@ class SupportAction(CustomAction):
                          f"宝具={request.np_level} 等级={request.level} 分值={fen_text} "
                          f"每轮最多滑动={max_swipes_before_refresh}")
 
-            pkg = _resolve_resource_package(context)
             expected_name = None
             if request.support_form:
                 form = next((item for item in OLGA_FORMS if item.key == request.support_form), None)
@@ -1690,11 +1708,11 @@ class SupportAction(CustomAction):
                     bx, by, *_ = row
                     if active_boxes:
                         # 标题只在自己那一帧上确认过; 另一帧若刚好在交替显示, 数字含义可能相反。
-                        if candidate_img is not img and self._match_view(candidate_img, bx, by, skill_dir) != "active":
+                        if ((merlin_plus or candidate_img is not img)
+                                and self._match_view(candidate_img, bx, by, skill_dir) != "active"):
                             stats.counts["技能视图未确认"] += 1
                             continue
-                        if attach.get("require_merlin_plus") is True and str(servant_id) == "500800":
-                            from merlin_skill_guard import upgraded_marker
+                        if merlin_marker:
                             if not upgraded_marker(candidate_img, bx, by):
                                 stats.counts["梅林强化未确认"] += 1
                                 mfaalog.info("[SupportAction] 未确认梅林二技能强化标志，跳过当前条目")
@@ -1727,6 +1745,9 @@ class SupportAction(CustomAction):
                         if support_type == "grand" and not self._is_grand_row(passive_img, px, py):
                             stats.counts["追加视图冠位未确认"] += 1
                             continue
+                        if farm_grand and not self._match_servant(passive_img, face_dir, px, py, srv["images"], support_type):
+                            stats.counts["追加视图从者未确认"] += 1
+                            continue
                         if all(top <= py + offset_y and py + offset_y + height <= bottom
                                for _, offset_y, _, height in passive_boxes) and self._match_passive(passive_img, px, py, passive):
                             selected = (row, face_evidence, passive_img)
@@ -1739,13 +1760,41 @@ class SupportAction(CustomAction):
 
                 if selected is not None and not context.tasker.stopping:
                     row, face_evidence, selected_img = selected
+                    if farm_grand or merlin_plus:
+                        # 切换技能视图、列表惯性滚动后不能沿用上一帧的命中坐标。
+                        if passive_candidates:
+                            time.sleep(SKILL_VIEW_READ_DELAY_MS / 1000)
+                        selected_img = self._shot_base(controller)
+                        if selected_img is None:
+                            return _PageResult.NO_MATCH
+                        latest = [item for item in candidate_rows(selected_img, detector.detect(selected_img))
+                                  if abs(item[0] - row[0]) <= 5 and abs(item[1] - row[1]) <= 5]
+                        if len(latest) != 1:
+                            return _PageResult.NO_MATCH
+                        checked = next(eligible_rows(selected_img, latest), None)
+                        if checked is None:
+                            return _PageResult.NO_MATCH
+                        row, latest_face = checked
+                        if merlin_plus:
+                            # 只接受点击前同一位置、同一头像、持有技能视图中的二技能强化标志。
+                            if (not latest_face[1] or latest_face[1] != face_evidence[1]
+                                    or not upgraded_marker(selected_img, *row[:2])):
+                                return _PageResult.NO_MATCH
+                        face_evidence = latest_face
+                        if active_boxes and (self._match_view(selected_img, *row[:2], skill_dir) != "active"
+                                             or not self._check_active_skills(selected_img, *row[:2], active)):
+                            return _PageResult.NO_MATCH
+                        if context.tasker.stopping:
+                            return _PageResult.NO_MATCH
                     self._matched_face_evidence = face_evidence
                     bx, by, bx2, by2 = row
                     cx, cy = (bx + bx2) // 2, (by + by2) // 2
-                    if self._tap(controller, cx, cy) is False:
+                    tapped = self._tap(controller, cx, cy)
+                    if tapped is False or (merlin_plus and not tapped):
                         raise ValueError("没有成功点击选中的助战，无法确认本次借用的从者。请检查模拟器连接后重新运行任务。")
                     self._record_selected_support(root, token, servant_id if not skip_servant else None,
-                                                  image=selected_img, face_dir=face_dir, bx=bx, by=by)
+                                                  image=selected_img, face_dir=face_dir, bx=bx, by=by,
+                                                  merlin_plus_battle=search_battle if merlin_plus else None)
                     mfaalog.info(f"[SupportAction] 点击条目 ({cx},{cy})")
                     return _PageResult.SELECTED
 

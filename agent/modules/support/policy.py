@@ -41,6 +41,8 @@ class SearchPolicy:
         if max_swipes is None:
             max_swipes = swipe_limit(attach)
         strict = attach.get("farm_strict") is True
+        if attach.get("farm_grand") is True and (not strict or attach.get("weekly_native") is True):
+            raise ValueError("冠位自动配队必须使用严格的指定助战筛选")
         fallback = attach.get("fallback_after_refresh") is True
         if strict and (source_mode != "chaldea" or fallback):
             raise ValueError("自动配队只允许使用方案中的指定助战")

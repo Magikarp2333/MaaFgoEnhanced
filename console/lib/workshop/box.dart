@@ -530,16 +530,28 @@ Future<Json?> automation(
   BuildContext context,
   Json cfg,
   int quest,
-  int phase,
-) async {
-  String kind = 'weekly', rotation = 'reserve';
+  int phase, {
+  Json? grand,
+}) async {
+  String kind = grand == null ? 'weekly' : 'farm_rotate', rotation = 'reserve';
   int? ap, runs;
+  int pods = 0;
+  final int count = cfg['count'] ?? 1;
+  final int requiredAP = (grand?['ap'] ?? 0) * count;
+  final int requiredPods = (grand?['stormPods'] ?? 0) * count;
   Json request() {
     if ((ap ?? 0) <= 0 ||
         (kind == 'weekly' ? (runs ?? 0) < 1 : quest <= 0 || phase <= 0)) {
       throw const FormatException('请填写有效的上限与任务参数');
     }
-    final search = Map<String, dynamic>.of(cfg);
+    if (grand != null && (ap! < requiredAP || pods < requiredPods)) {
+      throw FormatException(
+        '上限不足。$count 场需要 $requiredAP AP 和 $requiredPods 个风暴罐。',
+      );
+    }
+    final search = Map<String, dynamic>.of(cfg)
+      ..remove('grandClass')
+      ..remove('grandBondMode');
     final hash = search.remove('jpEnemyHash');
     return {
       'kind': kind,
@@ -552,6 +564,7 @@ Future<Json?> automation(
           'questId': quest,
           'phase': phase,
           if (hash != null) 'jpEnemyHashes': {'$quest': hash},
+          if (requiredPods > 0) 'maxStormPods': pods,
         },
         'maxAP': ap,
         'rotation': rotation,
@@ -562,12 +575,23 @@ Future<Json?> automation(
 
   return panel<Json>(
     context,
-    '配置周常与轮换',
+    grand == null ? '配置周常与轮换' : '冠位满绊轮换',
     (ctx, update, run) => stack([
-      chooseField('任务', kind, const {
-        'weekly': '自动周常',
-        'farm_rotate': '同关 BOX 轮换',
-      }, (v) => update(() => kind = v)),
+      if (grand == null)
+        chooseField('任务', kind, const {
+          'weekly': '自动周常',
+          'farm_rotate': '同关 BOX 轮换',
+        }, (v) => update(() => kind = v))
+      else ...[
+        Text(
+          '${grand['questName'] ?? quest} · $count 场，共需 $requiredAP AP 和 $requiredPods 个风暴罐。',
+          style: strong,
+        ),
+        Text(
+          '从国服终端首页开始。轮换按本人登记的冠位和三槽礼装重新配队，换人后重新回放。请在任务中心核对账号和预算。',
+          style: caption,
+        ),
+      ],
       chooseField('满绊处理', rotation, const {
         'reserve': '保留战斗核心，核心满绊即停',
         'replan': '允许重新选择战斗核心',
@@ -575,6 +599,7 @@ Future<Json?> automation(
       flow([
         if (kind == 'weekly') digits('场数上限', runs, (v) => runs = v),
         digits('自然 AP 上限', ap, (v) => ap = v, length: 5),
+        if (requiredPods > 0) digits('风暴罐上限', pods, (v) => pods = v ?? 0),
       ]),
       footer(
         ctx,

@@ -11,6 +11,25 @@ from agent.modules.workshop import drafts, schema, special_choices, validation
 
 
 class ProjectRules(unittest.TestCase):
+    def test_mandatory_pods_must_be_budgeted_separately_from_ap(self):
+        stage = {"ap": 40, "stormPods": 1}
+        for kind in ("farm_rotate", "battle"):
+            for cap in (None, 0, 1, 2, 999):
+                job = native.JobSpec(kind, {}, count=2)
+                native.configure_storm_budget(job, stage, {} if cap is None else {"maxStormPods": cap})
+                self.assertEqual(bool(job.blockers), (cap or 0) < 2)
+                self.assertEqual(job.policy["apRequired"], 80)
+                self.assertEqual(job.policy["stormPodsRequired"], 2)
+                risks = native.preview_risks(kind, job.policy, {})
+                self.assertEqual([r["amount"] for r in risks if r["code"] == "storm"], [2])
+            for cap in (False, True, -1, 1000, "1", 1.0):
+                with self.assertRaises(ValueError):
+                    native.configure_storm_budget(job, stage, {"maxStormPods": cap})
+            with self.assertRaises(ValueError):
+                native.configure_storm_budget(job, None, {"maxStormPods": 1})
+            self.assertIn("maxStormPods", tools.job_forms()[kind]["fields"])
+        self.assertNotIn("maxStormPods", tools.job_forms()["weekly"]["fields"])
+
     def compile_options(self, options, supplied):
         catalog = CatalogRules({"name": "test"}, [{"option": options}])
         step = project.ProjectStep("日常战斗", "entry")

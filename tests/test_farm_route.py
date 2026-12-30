@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "tools"), str(ROOT / "tests")]
-from test_farm_flow import sample_box
+from test_farm_flow import grand_rider_box, sample_box
 from battle_editor.box_accounts import bind
 from battle_editor.farm import automation as auto, planner, routes
 from battle_editor.bond_optimizer import BondPlanner
@@ -135,15 +135,27 @@ class MemoryTasker:
                 response["remaining"] = next(self.readings)
             if cmd["step"] == "support":
                 select = cmd["select"]
-                end, = overrides[-3][select]["next"]
+                if isinstance(select, dict):
+                    assert entry == "冠位戴冠战-开始"
+                    end = "戴冠战-先下滑到最下面"
+                    response["grandStage"] = select
+                else:
+                    end, = overrides[-3][select]["next"]
                 assert overrides[-2][end]["next"] == [auto.CHECK]
             (folder / "route.json").write_text(json.dumps(response), "utf8")
         elif entry == "原生自动战斗_多次入口":
             policy = json.loads((folder / "policy.json").read_text("utf8"))
             self.policies.append(policy)
-            team = BattleStorage(self.runner.root).read_battle(policy["name"])["data"]["team"]
+            data = BattleStorage(self.runner.root).read_battle(policy["name"])["data"]
+            team = data["team"]
             self.lineups.append([m["svtId"] for m in team["onFieldSvts"]+team["backupSvts"]])
             assert overrides[-1]["执行自动编队"]["attach"]["farm_strict"]
+            if any(row.get("grandSvt") for row in team["onFieldSvts"]+team["backupSvts"]):
+                for node in ("执行自动编队", "Chaldea助战action"):
+                    assert overrides[-1][node]["attach"]["farm_grand"]
+                pod = overrides[-1]["原生战斗-风暴罐配置"]["attach"]
+                assert pod["use_storm_pod"] is False
+                assert pod.get("grand_entry_pod", False) is (data["_maaFarm"]["grandStage"]["stormPods"] == 1)
             assert overrides[-1]["结算-羁绊满停止"]["enabled"]
             assert not overrides[-1][entry]["attach"]["bond_flame_enabled"]
             receipt = dict(completed=1, battleResult="victory")
@@ -178,12 +190,75 @@ class AutomationTests(unittest.TestCase):
         self.enterContext(patch.object(auto, "_session", return_value=nullcontext(tasker)))
         preview = self.api.call("preview_job", dict(kind=kind, options={"count": 8, "maxAP": 90, **opts}))
         self.assertTrue(preview["canStart"], preview)
-        self.assertEqual({v["code"] for v in preview["risks"]}, {"ap", "formation"})
+        expected = {"ap", "formation"}
+        if preview["policy"].get("stormPodsRequired"):
+            expected.add("storm")
+        self.assertEqual({v["code"] for v in preview["risks"]}, expected)
         self.assertFalse(tasker.entries)
         self.api.call("start_job", {"planId": preview["planId"]})
         self.runner.thread.join(90)
         self.assertFalse(self.runner.thread.is_alive())
         return tasker, self.runner.status()
+
+    def test_grand_route_preview_requires_budget_available_owner_and_complete_preset(self):
+        self.enterContext(patch.object(auto, "cn_day", side_effect=routes.cn_day))
+        quest = dict(id=94149831, phase=1, warId=8404, name="冠位钻研战〔骑兵〕 Ⅰ",
+                     type="event", afterClear="repeatLast", recommendLv="100", extraDetail={"isUseGrandBoard": 1},
+                     openedAt=0, closedAt=4102444800, consume=40, consumeType="apAndItem",
+                     consumeItem=[{"item": {"id": 49, "type": "stormpod"}, "amount": 1}])
+        public = self.enterContext(patch.object(planner, "PublicData")).return_value
+        public.quest.return_value = quest, "CN"
+        engine = self.enterContext(patch.object(planner, "GrandLaplace"))
+        def preview(**opts):
+            return self.api.call("preview_job", dict(kind="farm_rotate", options=dict(
+                questId=94149831, count=2, maxAP=80, offline=True, **opts)))
+        box = grand_rider_box()
+        self.box.write_text(json.dumps(box), "utf8")
+        denied = preview()
+        self.assertEqual(denied["policy"]["maxStormPods"], 0)
+        self.assertIn("风暴罐", str(denied["blockers"]))
+        self.assertNotIn("planId", denied)
+        full = preview(maxStormPods=2, exclude=[400300])
+        self.assertFalse(full["canStart"])
+        self.assertIn("本人冠位", str(full["blockers"]))
+        del box["servants"][1]["grand"]["equip2"]
+        self.box.write_text(json.dumps(box), "utf8")
+        missing = preview(maxStormPods=2)
+        self.assertIn("三槽礼装", str(missing["blockers"]))
+        self.assertNotIn("planId", missing)
+        engine.assert_not_called()
+
+    def grand_options(self):
+        self.box.write_text(json.dumps(grand_rider_box()), "utf8")
+        public = planner.PublicData(ROOT, offline=True)
+        public.home = Path(os.environ["MAAFGO_TEST_GRAND_PUBLIC"]).resolve().parent
+        self.enterContext(patch.object(planner, "PublicData", return_value=public))
+        self.enterContext(patch.object(auto, "cn_day", side_effect=routes.cn_day))
+        return dict(questId=94149831, phase=1, jpEnemyHashes={"94149831": "1_0613_f3050c0"},
+                    attacker=400300, count=2, maxAP=80, offline=True, maxTrials=1, maxStormPods=2)
+
+    @unittest.skipUnless(os.environ.get("MAAFGO_TEST_GRAND_PUBLIC"), "local Grand Laplace and public cache")
+    def test_grand_rotation_replays_new_reserve_preserves_owner_and_support(self):
+        device, status = self.simulate([], [dict(stopReason="bond_max", bondSlots=[6], bondColumns=[5]), {}],
+                                       kind="farm_rotate", **self.grand_options())
+        self.assertEqual(status["status"], "completed", status)
+        first, second = device.lineups
+        self.assertEqual(first[:3], second[:3])
+        self.assertIn(400300, first[:3])
+        self.assertNotIn(first[-1], second)
+        self.assertEqual(status["progress"]["stormPodsReserved"], 2)
+        self.assertEqual(status["progress"]["apReserved"], 80)
+        saved = self.api.call("job_history", {"runId": status["runId"]})["progress"]
+        self.assertEqual((saved["stormPodsReserved"], saved["apReserved"]), (2, 80))
+
+    @unittest.skipUnless(os.environ.get("MAAFGO_TEST_GRAND_PUBLIC"), "local Grand Laplace and public cache")
+    def test_grand_replan_cannot_replace_capped_owner_with_support(self):
+        device, status = self.simulate([], [dict(stopReason="bond_max", bondSlots=[1], bondColumns=[1])],
+                                       kind="farm_rotate", rotation="replan", **self.grand_options())
+        self.assertEqual(status["status"], "failed", status)
+        self.assertIn("本人冠位", status["reason"])
+        self.assertEqual(len(device.lineups), 1)
+        self.assertEqual(status["progress"]["stormPodsReserved"], 1)
 
     def test_daily_to_free_then_replan_and_finish(self):
         readings = [left(4, 3, 8, 12, 5, 8), left(4, 3, 0, 3, 0, 0),

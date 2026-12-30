@@ -217,8 +217,10 @@ class TeapotRunner:
         return "bar", pod, tea
 
     def _guard_items(self, desired):
-        """A tea-only frame or cached confirmation cannot establish the pod state."""
+        """Require live evidence for optional items, distinct from a mandatory Grand entry fee."""
         check_tea = desired != "skip"
+        config = (self.context.get_node_data(POD_CONFIG_NODE) or {}).get("attach") or {}
+        entry_pod = config.get("grand_entry_pod") is True and desired is False
         used = set()
         close = "风暴罐-关闭设定弹窗"
         saw_item = False
@@ -230,9 +232,13 @@ class TeapotRunner:
             pod_off = False
             tea_ok = not check_tea
             empty = 0
+            tea_only = entry_pod and not used
             for _ in range(OBSERVATION_ROUNDS):
                 kind, pod, tea = self._item_frame(check_tea)
                 self._guard()
+                # 国服固定扣罐关卡没有可选罐开关。完整观察期都只能看到关闭的
+                # 茶壶才接受；弹窗、轮播、未知帧仍走普通双开关保护。
+                tea_only &= kind == "bar" and pod is None and tea is False
                 saw_item |= kind in ("bar", "popup", "unreadable_pod")
                 if kind == "empty" and not saw_item:
                     empty += 1
@@ -282,6 +288,9 @@ class TeapotRunner:
                 used.add(action)
                 break
             else:
+                if tea_only:
+                    mfaalog.info("[风暴罐] 冠位入场固定扣罐，已连续确认仅有茶壶且关闭")
+                    return True
                 raise TeapotUnconfirmed("风暴罐关闭状态或所选茶壶状态未能核实，请检查道具自动使用设定")
 
     def run(self):

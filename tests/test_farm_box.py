@@ -131,6 +131,83 @@ class CapturedFarmTests(unittest.TestCase):
         self.assertEqual(ce["uncertain"], ["lv"])
         self.assertIs(ce["limitBreak"], False)
 
+    def test_grand_snapshot_joins_exact_copy_and_forgets_replaced_presets(self):
+        self.tables["userGame"][0]["userId"] = "93218542"
+        self.tables["userSvt"].append({"id": 9, "svtId": 9400010, "lv": 100, "limitCount": 4})
+        self.tables["userSvtGrand"] = [
+            {"grandGraphId": 10002, "svtId": 0, "userSvtId": 0},
+            {"grandGraphId": "10001", "svtId": 100101, "userSvtId": "7", "userId": 93218542,
+             "equipTarget1": {"userSvtId": 8, "svtId": 9400010, "lv": 1},
+             "equipTarget2": {"userSvtId": 85555777, "svtId": 9400020, "lv": 80, "limitCount": "4"},
+             "equipTarget3": {"svtId": 9400030, "lv": 35},
+             "script": {"equipTarget2SkillChange": "1", "token": "private-secret"}}]
+        self.tables["userClassBoardSquare"] = [
+            {"classBoardBaseId": "1", "classBoardSquareIds": [12, "11", 12], "classBoardUnlockSquareIds": [14]}]
+        self.tables["userClassStatistics"] = [{"classId": "1", "type": 4, "typeVal": "120", "userId": 93218542},
+                                              {"classId": "4", "type": "2", "value": "86", "userId": 93218542}]
+        self.install()
+        box = load_box(self.root)
+        self.assertTrue(box["equips"][9400010]["limitBreak"])
+        grand = box["servants"][100100]["grand"]
+        self.assertEqual(grand, {"grandGraphId": 10001, "grandBondEquipSkillChange": True,
+                                 "equip1": {"id": 9400010, "lv": 12, "limitBreak": False, "uncertain": []},
+                                 "equip2": {"id": 9400020, "lv": 80, "limitBreak": True, "uncertain": []},
+                                 "equip3": {"id": 9400030, "lv": 35, "limitBreak": False, "uncertain": ["limitBreak"]}})
+        self.assertEqual(box["classBoards"], {"1": {"enhancedSquares": [11, 12], "unlockedSquares": [14]}})
+        self.assertEqual(box["classStatistics"], [{"classId": 1, "type": 4, "typeVal": 120},
+                                                  {"classId": 4, "type": 2, "typeVal": 86}])
+        stored = (self.home / "config/Inventory/stat_cn.json").read_text()
+        for secret in ("userId", "userSvtId", "script", "93218542", "85555777", "private-secret"):
+            self.assertNotIn(secret, stored + json.dumps(box))
+        for table in ("userSvtGrand", "userClassBoardSquare", "userClassStatistics"):
+            self.tables.pop(table)
+        self.tables["followerClassStatistics"] = [{"classId": 1, "type": 4, "typeVal": 10000}]
+        self.install()
+        replaced = load_box(self.root)
+        self.assertNotIn("grand", replaced["servants"][100100])
+        self.assertNotIn("classBoards", replaced)
+        self.assertNotIn("classStatistics", replaced)
+
+    def test_grand_login_omits_unmatched_instances_and_unknown_switch(self):
+        row = {"grandGraphId": 10001, "svtId": 100101, "userSvtId": 7,
+               "equipTarget1": None, "equipTarget2": {"svtId": 0}, "equipTarget3": {}}
+        self.tables["userSvtGrand"] = [row]
+        raw = {"response": [{"nid": "login", "resCode": 0}], "cache": {"replaced": self.tables}}
+        box, _ = project_snapshot(raw, "CN", CATALOG, {})
+        self.assertEqual(box["servants"][100100]["grand"], {"grandGraphId": 10001})
+        row["script"] = {"equipTarget2SkillChange": 0}
+        box, _ = project_snapshot(raw, "CN", CATALOG, {})
+        self.assertIs(box["servants"][100100]["grand"]["grandBondEquipSkillChange"], False)
+        row["userSvtId"] = 8
+        box, notes = project_snapshot(raw, "CN", CATALOG, {})
+        self.assertNotIn("grand", box["servants"][100100])
+        self.assertTrue(any("冠位登记" in note for note in notes))
+        row["userSvtId"] = 7
+        self.tables["userSvt"].append({"id": 9, "svtId": 100101, "lv": 5})
+        self.tables["userSvt"].append({"id": 10, "svtId": 200100, "lv": 5})
+        box, _ = project_snapshot(raw, "CN", CATALOG, {})
+        self.assertEqual(set(box["servants"]), {200100})
+        self.assertNotIn("grand", box["servants"][200100])
+
+    def test_grand_login_refuses_mixed_or_ambiguous_records(self):
+        self.tables["userGame"][0]["userId"] = 123
+        row = {"grandGraphId": 10001, "svtId": 100101, "userSvtId": 7}
+        for patch in ({"userSvtGrand": [dict(row, userId=321)]}, {"userSvtGrand": [row, row]},
+                      {"userSvtGrand": [row, dict(row, grandGraphId=10002)]},
+                      {"userSvtGrand": [dict(row, equipTarget1={"svtId": 9400010, "userId": 321})]},
+                      {"userSvtGrand": [dict(row, equipTarget1={"svtId": 9400010, "userSvtId": 7})]},
+                      {"userClassBoardSquare": [{"classBoardBaseId": 1, "userId": 321}]},
+                      {"userClassStatistics": [{"classId": 1, "type": 3, "typeVal": 10, "userId": 321}]}):
+            with self.subTest(patch=patch):
+                source = {"response": [{"nid": "login", "resCode": 0}], "cache": {"replaced": self.tables | patch}}
+                with self.assertRaises(EditorError):
+                    project_snapshot(source, "CN", CATALOG, {})
+                self.tables.update(patch)
+                with self.assertRaises(EditorError):
+                    self.install()
+                for key in patch:
+                    self.tables.pop(key)
+
     def test_missing_bond_can_be_supplemented_without_replacing_held_roster(self):
         original = self.tables.pop("userSvtCollection")
         self.tables["userSvtCollection"] = []
@@ -206,6 +283,40 @@ class FarmBoxTests(unittest.TestCase):
             self.write("overrides.json", patch)
             with self.assertRaises(EditorError):
                 load_box(self.root)
+
+    def test_grand_overrides_and_support_are_independent(self):
+        self.write("box.json", {"region": "CN", "servants": {"1": {"grand": {"grandGraphId": 10001,
+                   "equip1": {"id": 10, "lv": 80}}}}, "classBoards": {"1": {"enhancedSquares": [1]}}})
+        preset = {"grandGraphId": "10001", "equip2": {"id": 20}, "grandBondEquipSkillChange": False,
+                  "userSvtId": "private"}
+        self.write("overrides.json", {"servants": {"1": {"grand": preset}},
+                                      "supports": [{"svtId": 1, "grand": {"grandGraphId": 10001}}],
+                                      "classBoards": {"2": {"unlockedSquares": [9], "account": "private"}},
+                                      "classStatistics": [{"classId": 1, "type": 1, "typeVal": 0, "userId": "private"}]})
+        box = load_box(self.root)
+        self.assertEqual(box["supports"][0]["grand"], {"grandGraphId": 10001})
+        self.assertNotIn("equip1", box["servants"][1]["grand"])
+        self.assertEqual(box["servants"][1]["grand"]["equip2"]["uncertain"], ["limitBreak", "lv"])
+        self.assertEqual(box["classBoards"], {"2": {"enhancedSquares": [], "unlockedSquares": [9]}})
+        self.assertNotIn("private", json.dumps(box))
+        normalized = normalize_box(box)
+        self.assertEqual(normalize_box(json.loads(json.dumps(normalized))), normalized)
+        self.write("overrides.json", {"servants": {"1": {"grand": None}}})
+        self.assertNotIn("grand", load_box(self.root)["servants"][1])
+
+    def test_grand_rejects_invalid_or_duplicate_registration_and_bad_statistics(self):
+        valid = {"grandGraphId": 10001}
+        for grand in (True, {}, {"grandGraphId": 1}, dict(valid, grandBondEquipSkillChange=1),
+                      dict(valid, equip2={"id": 20, "limitBreak": 1}), dict(valid, equip3={"id": 20, "lv": 101})):
+            with self.subTest(grand=grand), self.assertRaises(EditorError):
+                normalize_box({"servants": {"1": {"grand": grand}}})
+        stat = {"classId": 1, "type": 1, "typeVal": 70}
+        for extra in ({"servants": {"1": {"grand": valid}, "2": {"grand": valid}}},
+                      {"classBoards": {"1": {"enhancedSquares": [True]}}},
+                      {"classBoards": {"1": {}, "01": {}}}, {"classStatistics": [stat, stat]},
+                      {"classStatistics": [dict(stat, typeVal=-1)]}):
+            with self.subTest(extra=extra), self.assertRaises(EditorError):
+                normalize_box({"servants": {"1": {}}} | extra)
 
     def inventory(self, kind, rows, region="CN"):
         path = self.root / "config/Inventory" / ("player_" + kind + ".json")

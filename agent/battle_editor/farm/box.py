@@ -51,6 +51,44 @@ def _equip(row):
             "limitBreak": mlb is True, "uncertain": sorted(missing)}
 
 
+def _grand(row):
+    _check(isinstance(row, dict), "冠位登记应为对象。")
+    result = {"grandGraphId": _number(row.get("grandGraphId"), "冠位槽 ID", 10001, 10011)}
+    for key in ("equip1", "equip2", "equip3"):
+        if row.get(key) is not None:
+            result[key] = _equip(row[key])
+    if "grandBondEquipSkillChange" in row:
+        change = row["grandBondEquipSkillChange"]
+        _check(type(change) is bool, "冠位羁绊礼装效果切换标记应为布尔值。")
+        result["grandBondEquipSkillChange"] = change
+    return result
+
+
+def _class_boards(raw):
+    _check(isinstance(raw, dict) and len(raw) <= 1000, "职阶刻痕应按刻痕盘 ID 登记。")
+    boards = {}
+    for key, row in raw.items():
+        board = str(_number(key, "刻痕盘 ID"))
+        _check(isinstance(row, dict) and board not in boards, "职阶刻痕记录无效或重复。")
+        boards[board] = {}
+        for field in ("enhancedSquares", "unlockedSquares"):
+            squares = row.get(field, [])
+            _check(isinstance(squares, list) and len(squares) <= 10000, "刻痕节点应为编号数组。")
+            boards[board][field] = sorted({_number(square, "刻痕节点 ID") for square in squares})
+    return boards
+
+
+def _class_statistics(raw):
+    _check(isinstance(raw, list) and len(raw) <= 10000, "职阶统计应为数组。")
+    values = {}
+    for row in raw:
+        _check(isinstance(row, dict), "职阶统计条目应为对象。")
+        key = (_number(row.get("classId"), "职阶 ID"), _number(row.get("type"), "职阶统计类型", 1, 5))
+        _check(key not in values, "同一职阶的统计类型重复。")
+        values[key] = _number(row.get("typeVal"), "职阶统计值", 0)
+    return [{"classId": cid, "type": kind, "typeVal": values[cid, kind]} for cid, kind in sorted(values)]
+
+
 def _member(row, *, support=False):
     _check(isinstance(row, dict), "从者应为对象。")
     limits = {"lv": (1, 120), "tdLv": (1, 5), "limitCount": (0, 4), "atkFou": (0, 3000), "hpFou": (0, 3000)}
@@ -73,6 +111,8 @@ def _member(row, *, support=False):
            "距 15 绊的点数不能超过距当前上限的点数。")
     if support and row.get("equip1") is not None:
         result["equip1"] = _equip(row["equip1"])
+    if row.get("grand") is not None:
+        result["grand"] = _grand(row["grand"])
     result["uncertain"] = sorted(missing)
     return result
 
@@ -109,8 +149,17 @@ def normalize_box(raw, region="CN", *, allow_empty=False):
               "supports": [_member(row, support=True) for row in supports],
               "warnings": []}
     _check(len(result["mysticCodes"]) == len(codes), "御主礼装 ID 重复。")
+    if "classBoards" in raw:
+        result["classBoards"] = _class_boards(raw["classBoards"])
+    if "classStatistics" in raw:
+        result["classStatistics"] = _class_statistics(raw["classStatistics"])
+    registered = [s["grand"]["grandGraphId"] for s in result["servants"].values() if "grand" in s]
+    _check(len(registered) == len(set(registered)), "同一冠位槽不能登记多位自有从者。")
+    presets = [s["grand"][key] for s in [*result["servants"].values(), *result["supports"]]
+               for key in ("equip1", "equip2", "equip3") if key in s.get("grand", {})]
     for label, rows in (("自有从者", result["servants"].values()), ("礼装", result["equips"].values()),
-                        ("助战", result["supports"]), ("助战礼装", [s["equip1"] for s in result["supports"] if "equip1" in s])):
+                        ("助战", result["supports"]), ("助战礼装", [s["equip1"] for s in result["supports"] if "equip1" in s]),
+                        ("冠位预设礼装", presets)):
         counts = Counter(key for row in rows for key in row["uncertain"])
         if counts:
             fields = "、".join(f"{k} × {n}" for k, n in sorted(counts.items()))
@@ -199,13 +248,24 @@ def _inventory_box(root, region, snapshot):
                     seen.pop(key, None)
                     if ce_status.get("source") != "capture":
                         equips[eid].pop(key, None)
-    return {"region": region, "servants": servants, "equips": equips}, warnings
+    raw = {"region": region, "servants": servants, "equips": equips}
+    if details and "roster" in details:
+        grands = details.get("grands", {})
+        _check(isinstance(grands, dict), "登录快照中的冠位登记无效。")
+        for sid, member in servants.items():
+            if str(sid) in grands:
+                member["grand"] = grands[str(sid)]
+        for field in ("classBoards", "classStatistics"):
+            if field in details:
+                raw[field] = details[field]
+    return raw, warnings
 
 
 def _apply_overrides(raw, patch, region):
     from ..box_scan import discard_stale_points
+    replace = ("supports", "classBoards", "classStatistics")
     _check(isinstance(patch, dict) and _region(patch.get("region", region)) == region and
-           not patch.keys() - {"region", "supports", "mysticCodes", "servants", "equips"}, "覆盖文件区服或字段不符。")
+           not patch.keys() - {"region", "mysticCodes", "servants", "equips", *replace}, "覆盖文件区服或字段不符。")
     result = dict(raw)
     for field, key in (("servants", "svtId"), ("equips", "id")):
         if field not in patch:
@@ -222,8 +282,9 @@ def _apply_overrides(raw, patch, region):
                 discard_stale_points(target, update)
             target.update(update)
         result[field] = base
-    if "supports" in patch:
-        result["supports"] = patch["supports"]
+    for field in replace:
+        if field in patch:
+            result[field] = patch[field]
     if "mysticCodes" in patch:
         _check(isinstance(raw.get("mysticCodes", {}), dict) and isinstance(patch["mysticCodes"], dict),
                "御主礼装应按 ID 指定等级。")

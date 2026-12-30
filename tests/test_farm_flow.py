@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "tools")]
 from project_mcp import Backend, EditorError, NativeRunner
 from battle_editor.farm import planner
-from battle_editor.farm.laplace import PublicData, Rejected, _inspect_effects
+from battle_editor.farm.laplace import PublicData, Rejected, _inspect_effects, check_quest
 from battle_editor.bond_optimizer import BondPlanner
 from battle_editor.catalog import build_catalog
 from farm import run
@@ -27,6 +27,19 @@ def sample_box(mystic_code=210):
                 (2300500, 604200, 100100, 200100, 300100, 600100, 603800, 700500)],
                 equips=[dict(id=9400340, lv=20, limitBreak=True)],
                 supports=[member(604200)], mysticCodes={str(mystic_code): 10})
+
+
+def grand_rider_box():
+    def rider(sid):
+        return dict(svtId=sid, lv=120 if sid == 400300 else 90, tdLv=5, skillLvs=[10]*3,
+                    atkFou=2000, hpFou=2000, limitCount=4, appendLvs=[0, 10, 0, 0, 0])
+    def ce(eid, lv=100):
+        return dict(id=eid, lv=lv, limitBreak=True)
+    team = [rider(i) for i in (400100, 400300, 403200, 403500, 403800, 403900, 404200, 404300)]
+    equips = [ce(9400480), ce(9300320, 80), ce(9401970)]
+    team[1]["grand"] = dict(grandGraphId=10004, equip1=equips[0], equip2=equips[1], equip3=equips[2],
+                            grandBondEquipSkillChange=True)
+    return dict(region="CN", servants=team, supports=[rider(403200)], equips=equips, mysticCodes={"20": 10})
 
 
 class FarmFlowTests(unittest.TestCase):
@@ -67,6 +80,20 @@ class FarmFlowTests(unittest.TestCase):
         self.api.farm.thread.join(timeout=50)
         key = {"searchId": work["searchId"]}
         return key, self.api.call("farm_status", key)
+
+    def test_cli_rotation_only_previews_and_preserves_budget_and_sample(self):
+        self.args.update(questId=94149831, phase=1)
+        self.args["options"].update(attacker=400300, jpEnemyHash="1_0613_f3050c0")
+        with patch.object(self.api, "call", return_value={"canStart": True}) as invoke:
+            self.assertEqual(run(self.api, self.args, rotation="reserve", max_ap=80, emit=lambda _: None), 0)
+            invoke.assert_called_once_with("preview_job", {
+                "kind": "farm_rotate", "options": dict(questId=94149831, phase=1, maxAP=80, count=2,
+                    rotation="reserve", attacker=400300, maxTrials=1, maxStormPods=0, offline=True,
+                    jpEnemyHashes={"94149831": "1_0613_f3050c0"})})
+            with self.assertRaisesRegex(ValueError, "预设"):
+                self.args["options"]["grandBondMode"] = "auto"
+                run(self.api, self.args, rotation="replan", max_ap=80, execute=True)
+            self.assertEqual(invoke.call_count, 1)
 
     def test_verified_flow_and_stale_box(self):
         engine = self.mock_engine()
@@ -173,6 +200,244 @@ class FarmFlowTests(unittest.TestCase):
         self.assertEqual(len(box["supports"]), 5)
         self.assertNotIn(2800100, box["servants"])
         self.assertIn(2800100, {m["svtId"] for m in box["supports"]})
+
+    def lancer_box(self):
+        box = sample_box()
+        del box["supports"]
+        for sid in (300400, 303000, 303500, 304000, 304700, 304800):
+            box["servants"].append(dict(box["servants"][0], svtId=sid))
+        return box
+
+    def test_manual_class_applies_to_both_replays_and_saved_plan(self):
+        engine = self.mock_engine()
+        sample = self.root / "config/Farm/public/CN/quest/93000002_3.json"
+        quest = json.loads(sample.read_text())
+        sample.write_text(json.dumps(dict(quest, stages=quest["stages"][:1])))
+        box = self.lancer_box()
+        self.path.write_text(json.dumps(box))
+        self.args["options"].update(grandClass="lancer", attacker=300400, exclude=[300100])
+        key, state = self.search()
+        self.assertEqual(state["status"], "ready", state)
+        self.assertEqual(engine.verify.call_count, 2)
+        for call in engine.verify.call_args_list:
+            members = call.args[1]
+            self.assertEqual(len(members), 6)
+            self.assertTrue(all(m["svtId"] in {300400, 303000, 303500, 304000, 304700, 304800}
+                                for m in members))
+        self.assertEqual(state["result"]["data"]["_maaFarm"]["grandClass"], "lancer")
+        self.api.call("farm_prepare", key)
+        # A class filter must not silently change what the BOX digest covers.
+        box["servants"][0]["lv"] -= 1
+        self.path.write_text(json.dumps(box))
+        with self.assertRaisesRegex(EditorError, "BOX"):
+            self.api.call("farm_prepare", key)
+
+    def test_grand_quest_preview_requires_matching_sample_and_cannot_execute(self):
+        box = self.lancer_box()
+        box["equips"] = []  # No ordinary NP solution. Do not invent Grand CE charge.
+        self.path.write_text(json.dumps(box))
+        self.args.update(questId=94146801, phase=1)
+        self.args["options"].update(attacker=300400, maxTrials=2)
+        rules = [dict(restriction=dict(type=t, rangeType="equal", targetVals=[101], targetVals2=[]))
+                 for t in ("myGrandSvt", "individuality")]
+        wave = dict(wave=1, fieldAis=[{"id": 1}], originalScript={"startBattleSkip": 1}, enemies=[])
+        q = dict(id=94146801, phase=1, type="event", name="枪冠", afterClear="repeatLast", bond=3164,
+                 restrictions=rules, stages=[wave])
+        enemy = dict(deck="enemy", name="目标", hp=5000, svt={"className": "lancer"},
+                     enemyScript={"deathType": "stand", "appear": True})
+        jp = dict(q, enemyHash="sample", stages=[dict(wave, enemies=[enemy] * 3)])
+        for region, document in (("CN", q), ("JP", jp)):
+            sample = self.root / f"config/Farm/public/{region}/quest/94146801_1.json"
+            sample.parent.mkdir(parents=True)
+            sample.write_text(json.dumps(document))
+        info = self.api.call("farm_quest", {"questId": 94146801, "phase": 1, "offline": True})
+        self.assertEqual(info["grandClass"], "lancer")
+        self.assertTrue(info["previewOnly"] and info["needsJpEnemyHash"])
+        with self.assertRaisesRegex(Rejected, "jpEnemyHash"):
+            PublicData(self.root, offline=True).quest(94146801, 1, "wrong", allow_preview=True)
+        with self.assertRaises(Rejected):
+            PublicData(self.root, offline=True).quest(94146801, 1, "sample")
+        self.args["options"]["jpEnemyHash"] = "sample"
+        with patch.object(planner, "Laplace") as engine:
+            key, state = self.search()
+            engine.assert_not_called()
+        self.assertEqual(state["status"], "ready", state)
+        result = state["result"]
+        self.assertTrue(result["previewOnly"])
+        self.assertEqual(result["stats"]["passed"], 0)
+        self.assertGreater(result["stats"]["candidates"], 0)
+        self.assertEqual(result["turns"], [])
+        self.assertEqual(result["replay"], [])
+        self.assertNotIn("_maaFarm", result["data"])
+        team = result["data"]["team"]
+        lineup = team["onFieldSvts"] + team["backupSvts"]
+        self.assertEqual(len(lineup), 6)
+        self.assertTrue(all(m["svtId"] // 100000 == 3 for m in lineup))
+        with self.assertRaisesRegex(EditorError, "冠位"):
+            self.api.call("farm_prepare", key)
+        self.assertFalse(list((self.root / "config/Battle").glob("*.json")))
+        self.launch.assert_not_called()
+
+        for change in (dict(targetVals=[104]), dict(type="svtNum"), dict(rangeType="notEqual")):
+            wrong = deepcopy(jp)
+            wrong["restrictions"][1]["restriction"].update(change)
+            sample.write_text(json.dumps(wrong))
+            with self.assertRaisesRegex(Rejected, "出战限制"):
+                PublicData(self.root, offline=True).describe(94146801, 1)
+
+    def test_registered_grand_must_survive_both_replays_and_cost_optimization(self):
+        box = self.lancer_box()
+        owner = next(s for s in box["servants"] if s["svtId"] == 300400)
+        def ce(eid):
+            return dict(id=eid, lv=80, limitBreak=True)
+        owner.update(lv=100, grand=dict(grandGraphId=10003, equip1=ce(9400480), equip2=ce(9300630),
+                                       equip3=ce(9401970), grandBondEquipSkillChange=False))
+        box["equips"].extend(ce(eid) for eid in (9400480, 9300630, 9401970))
+        box["supports"] = [dict(owner, lv=100)]
+        self.path.write_text(json.dumps(box))
+        self.args.update(questId=94146801, phase=1)
+        self.args["options"].update(grandBondMode="np50", attacker=300400)
+        wave = dict(wave=1, enemies=[dict(deck="enemy", hp=500, svt={"className": "lancer"})])
+        quest = dict(id=94146801, phase=1, type="event", afterClear="repeatLast", name="枪冠", bond=3164,
+                     extraDetail=dict(isUseGrandBoard=1), stages=[wave])
+        graph = dict(id=10003, condSvtLv=100, condSkillLv=10,
+                     details=[dict(baseClassId=3, grandClassId=10003)])
+        public = self.enterContext(patch.object(planner, "PublicData")).return_value
+        public.quest.return_value = (quest, "CN")
+        def get(kind, identity=None):
+            if kind == "grand_graph":
+                return [graph]
+            if kind == "servant":
+                return dict(classId=3, bondEquip=9300630)
+            self.assertEqual((kind, identity), ("equip", 9401970))
+            return dict(collectionNo=1, skills=[dict(functions=[dict(funcType="servantFriendshipUp")])])
+        public.get.side_effect = get
+        factory = self.enterContext(patch.object(planner, "GrandLaplace"))
+        fake = factory.return_value
+        fake.public = public
+        def engine(source, grand, q):
+            fake.grand = grand
+            return fake
+        factory.side_effect = engine
+        fake.verify.return_value = [dict(damage=[dict(hp=500, damage=1234)])]
+        key, state = self.search()
+        self.assertEqual(state["status"], "ready", state)
+        self.assertEqual(fake.verify.call_count, 2)
+        result = state["result"]
+        self.assertTrue(result["grand"]["verified"] and result["grand"]["switchRequired"])
+        self.assertEqual(result["stats"]["passed"], 1)
+        self.assertTrue(result["previewOnly"])
+        self.assertNotIn("_maaFarm", result["data"])
+        for call in fake.verify.call_args_list:
+            team = call.args[1]
+            self.assertEqual(len(team), 6)
+            own, = [s for s in team if s.get("grandSvt") and s["supportType"] == "none"]
+            support, = [s for s in team if s["supportType"] == "friend"]
+            self.assertTrue(own["classBoardData"]["grandBondEquipSkillChange"])
+            self.assertFalse(support["classBoardData"]["grandBondEquipSkillChange"])
+            self.assertEqual(own["equip3"], ce(9401970))
+        data = result["data"]["team"]
+        members = data["onFieldSvts"] + data["backupSvts"]
+        row = members[result["grand"]["slot"] - 1]
+        self.assertEqual([row[k] for k in ("equip1", "equip2", "equip3")],
+                         [ce(i) for i in (9400480, 9300630, 9401970)])
+        costs = {x["id"]: x["cost"] for x in self.catalog["servants"] + self.catalog["equips"]}
+        self.assertEqual(result["cost"], sum(costs[m["svtId"]] + (costs[m["equip1"]["id"]] if m.get("equip1") else 0)
+                                             for m in members if m["supportType"] == "none"))
+        with self.assertRaisesRegex(EditorError, "冠位"):
+            self.api.call("farm_prepare", key)
+        fake.verify.side_effect = Rejected("开场效果缺失")
+        _, failed = self.search()
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("开场效果缺失", failed["details"]["rejections"])
+        self.launch.assert_not_called()
+
+    def test_invalid_grand_class_and_empty_pools_do_not_widen_search(self):
+        for value in (False, None, [], "unknown", "archer"):
+            with self.subTest(value=value), self.assertRaisesRegex(EditorError, "冠位职阶"):
+                planner.settings("cn", 94146801, 1, {"grandClass": value})
+        self.mock_engine()
+        self.args["options"].update(grandClass="lancer", attacker=300400)
+        box = self.lancer_box()
+        box["supports"] = sample_box()["supports"]
+        self.path.write_text(json.dumps(box))
+        self.assertIn("助战池", self.search()[1]["message"])
+        self.path.write_text(json.dumps(self.lancer_box()))
+        self.args["options"]["exclude"] = [300100, 303000, 304000]
+        self.assertIn("至少五名", self.search()[1]["message"])
+        self.args["options"]["attacker"] = 2300500
+        self.assertIn("指定打手", self.search()[1]["message"])
+
+    def test_six_enemy_field_only_for_grand_preview(self):
+        enemy = dict(deck="enemy", hp=100, enemyScript={"leader": True, "deathType": "stand"})
+        wave = dict(wave=1, enemyFieldPosCount=6, enemies=[enemy] * 6, fieldAis=[{"id": 1}])
+        quest = dict(type="event", afterClear="repeatLast", stages=[wave])
+        check_quest(quest, grand_preview="rider")
+        with self.assertRaises(Rejected):
+            check_quest(quest)
+        for change in (dict(afterClear="close"), dict(isNpcOnly=True),
+                       dict(stages=[dict(wave, enemyFieldPosCount=3)]),
+                       dict(restrictions=[{"restriction": {"type": "svtNum"}}])):
+            with self.assertRaises(Rejected):
+                check_quest({**quest, **change}, grand_preview="rider")
+
+    @unittest.skipUnless(os.environ.get("MAAFGO_TEST_GRAND_PUBLIC"), "local Grand Laplace and public cache")
+    def test_active_grand_prepare_requires_pod_budget_and_unchanged_preset(self):
+        self.path.write_text(json.dumps(grand_rider_box()), "utf8")
+        public = PublicData(ROOT, offline=True)
+        public.home = Path(os.environ["MAAFGO_TEST_GRAND_PUBLIC"]).resolve().parent
+        self.enterContext(patch.object(planner, "PublicData", return_value=public))
+        self.args.update(questId=94149831, phase=1)
+        self.args["options"].update(attacker=400300, jpEnemyHash="1_0613_f3050c0")
+        key, state = self.search()
+        self.assertEqual(state["status"], "ready", state.get("message"))
+        result = state["result"]
+        self.assertTrue(result["grand"]["verified"])
+        self.assertFalse(result["previewOnly"])
+        request = self.api.call("farm_prepare", key)["request"]
+        self.assertTrue(request["options"]["stopOnBondMax"])
+        for extra in ({}, {"maxStormPods": 1}):
+            preview = self.api.call("preview_job", {**request, "options": {**request["options"], **extra}})
+            self.assertFalse(preview["canStart"])
+            self.assertNotIn("planId", preview)
+            self.assertIn("风暴罐", str(preview["blockers"]))
+        request["options"].update(maxStormPods=2, stopOnBondMax=False)
+        preview = self.api.call("preview_job", request)
+        self.assertTrue(preview["canStart"], preview)
+        self.assertTrue(preview["options"]["stopOnBondMax"])
+        self.assertEqual(preview["policy"]["stormPodsRequired"], 2)
+        self.assertEqual(preview["policy"]["apRequired"], 80)
+        self.assertEqual({r["code"] for r in preview["risks"]}, {"ap", "formation", "storm"})
+        preset = grand_rider_box()
+        preset["servants"][1]["grand"]["grandBondEquipSkillChange"] = False
+        self.path.write_text(json.dumps(preset), "utf8")
+        with self.assertRaisesRegex(EditorError, "BOX"):
+            self.api.call("start_job", {"planId": preview["planId"]})
+        self.launch.assert_not_called()
+
+    @unittest.skipUnless(os.environ.get("MAAFGO_TEST_GRAND_PUBLIC"), "local Grand Laplace and public cache")
+    def test_real_grand_rider_three_ce_six_enemies(self):
+        """Use a separate public cache. No live account, network or device."""
+        public = PublicData(ROOT, offline=True)
+        public.home = Path(os.environ["MAAFGO_TEST_GRAND_PUBLIC"]).resolve().parent
+        self.path.write_text(json.dumps(grand_rider_box()))
+        self.args.update(questId=94149801, phase=1)
+        self.args["options"].update(attacker=400300, jpEnemyHash="1_0613_f3050c0")
+        with patch.object(planner, "PublicData", return_value=public):
+            _, state = self.search()
+        self.assertEqual(state["status"], "ready", state.get("details") or state.get("message"))
+        result = state["result"]
+        self.assertTrue(result["grand"]["verified"])
+        self.assertTrue(result["previewOnly"])
+        step, = result["replay"]
+        self.assertEqual(len(step["damage"]), 6)
+        self.assertEqual(step["grand"]["field_skills"], [94149800, 94149805])
+        actor = step["grand"]["players"][result["grand"]["slot"] - 1]
+        self.assertEqual((actor["battle_class_id"], actor["np"], actor["ce2_id"], actor["ce3_id"]),
+                         (10004, 70, 9300320, 9401970))
+        self.assertGreaterEqual(step["npBefore"][0]["np"], 100)
+        self.assertTrue(all(r["damage"] >= r["hp"] for r in step["damage"]))
+        self.launch.assert_not_called()
 
     @unittest.skipUnless(os.environ.get("MAAFGO_TEST_LAPLACE") == "1", "local Laplace")
     def test_two_run_real_replay_and_simulated_launch(self):

@@ -200,7 +200,8 @@ class MxuRotationRuntimeTests(unittest.TestCase):
             if len(teams) < 3:
                 self.assertTrue(bond_stops.request_rotation(self.root, bond_stops.ensure(self.root), "bond_max"))
 
-        with patch.object(planner, "_INVENTORY", Path(__file__).with_suffix(".no-inventory")), \
+        with patch.object(rotation, "_blocked_candidates", return_value=set()), \
+             patch.object(planner, "_INVENTORY", Path(__file__).with_suffix(".no-inventory")), \
              patch.object(rotation, "inspect_bonds", side_effect=[
                  {1: (10, True), 4: (3, False)}, {1: (2, False)},
                  {1: (2, False), 4: (11, True)}, {4: (1, False)}]) as inspect:

@@ -8,6 +8,11 @@ def level_proves_ascension(limits, level, stage, cap=None):
     if (type(level) is not int or not 1 <= level <= 120 or type(stage) is not int or not 0 <= stage <= 4
             or (cap is not None and (type(cap) is not int or not level <= cap <= 120))):
         return False
+    if isinstance(limits, dict) and limits.keys() == {"lvMax"}:
+        # 只有自然满级值时，不能推测中间各阶的上限。
+        maximum = limits["lvMax"]
+        return (type(maximum) is int and maximum in (60, 65, 70, 80, 90)
+                and ((stage == 4 and level >= maximum) or (stage == 0 and level == 1)))
     if not isinstance(limits, list):
         return False
     caps = {}
@@ -38,6 +43,28 @@ def active_skills_visible(image, x):
 
 def needs_skill_row(target):
     return target.get("copy_np") is not None or any(target.get("copy_skills") or ())
+
+
+def list_level(image, point, read):
+    x, y = point
+    if not 57 <= x <= 1201 or not 244 <= y <= 614:
+        return None
+    pair = unicodedata.normalize("NFKC", read(image, (x+4, y-81, 75, 32)) or "")
+    match = re.fullmatch(r"([1-9][0-9]{0,2})/([1-9][0-9]{0,2})", pair)
+    if not match or not int(match[1]) <= int(match[2]) <= 120:
+        return None
+    return int(match[1]), int(match[2])
+
+
+def visible_candidate(image, hit, level, read):
+    """国服六列仓库，限定完整卡位的等级/上限。分差和重复候选由调用方检查。"""
+    score, (x, y), _, _ = hit
+    if score < .94 or read(image, (1060, 0, 220, 76)) != "从者选择":
+        return False
+    pair = list_level(image, (x, y), read)
+    if not pair or pair[0] != level:
+        return False
+    return read(image, (x-57, y+49, 114, 42)) not in ("卸除", "卸下")
 
 
 def _active_skills(image, x, read, preferred):

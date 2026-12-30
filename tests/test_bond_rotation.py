@@ -43,6 +43,7 @@ class RotationTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.enterContext(patch.object(guard, "Path", side_effect=lambda value: Path(self.temp.name) / value))
+        self.enterContext(patch.object(action, "_blocked_candidates", return_value=set()))
         inventory = patch.object(planner, "_INVENTORY", Path(self.temp.name) / "unused.json")
         inventory.start()
         self.addCleanup(inventory.stop)

@@ -55,32 +55,15 @@ class SettlementTests(unittest.TestCase):
 
 class MerlinTests(unittest.TestCase):
     def test_requires_unique_verified_third_support(self):
-        party = [NS(slot=i, status="identified", servant_id="500800", is_support=i == 3) for i in range(1, 7)]
-        guards.verify_merlin_party(party)
+        party = [NS(slot=i, status="identified", servant_id="500800", is_support=i == 3,
+                    matched_template="NarrowFigures/f_5008001.png") for i in range(1, 7)]
+        guards.verify_merlin_party(party, "f_5008001.png")
+        for wrong in ("", "f_5008002.png"):
+            with self.assertRaisesRegex(ValueError, "头像"):
+                guards.verify_merlin_party(party, wrong)
         party[0].is_support = True
         with self.assertRaisesRegex(ValueError, "唯一助战"):
-            guards.verify_merlin_party(party)
-
-    def test_unknown_detail_stops_before_skill_checks(self):
-        brightness, row = Mock(return_value=174), Mock()
-        self.assertIsNone(guards.merlin_detail(lambda *args: .93, brightness, row))
-        brightness.assert_not_called()
-        self.assertIsNone(guards.merlin_detail(lambda *args: .99, brightness, row))
-        row.assert_not_called()
-
-    def test_all_skill_markers_use_same_shift_and_two_distinct_observations(self):
-        scores = Mock(return_value=.99)
-        value = guards.merlin_detail(scores, lambda: 180, lambda: (.96, 31, 30))
-        self.assertEqual(value, (206, .96))
-        self.assertEqual([args.args[-1] for args in scores.call_args_list[4:]], [18] * 4)
-        self.assertIsNone(guards.stable_merlin(None, value))
-        self.assertIsNone(guards.stable_merlin((203, .97), value))
-        self.assertEqual(guards.stable_merlin((204, .97), value), .96)
-        weak = guards.merlin_detail(lambda x, *rest: .89 if x == 847 else .99,
-                                    lambda: 180, lambda: (.96, 31, 30))
-        self.assertIs(weak, False)
-        self.assertIsNone(guards.stable_merlin(weak, None))
-        self.assertIs(guards.stable_merlin(weak, False), False)
+            guards.verify_merlin_party(party, "f_5008001.png")
 
 
 class FinaleTests(unittest.TestCase):

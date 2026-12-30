@@ -14,7 +14,7 @@ from .capture_inventory import _integer, _snapshot_table
 from .farm.box import _apply_overrides, normalize_box, read_snapshot
 from .farm.login import project_login
 from .inventory_storage import save_capture_inventory
-from .stat_fields import MISSION_TABLES, TABLES
+from .stat_fields import GRAND_TABLES, MISSION_TABLES, TABLES
 from .storage import MAX_JSON_BYTES, EditorError, decode_json, utc_now, within
 
 DETAILS = "config/Inventory/stat_cn.json"
@@ -39,7 +39,7 @@ def validate_login(doc):
     _require(len(tables["userGame"]) == 1)
     player = tables["userGame"][0]
     owner = _integer(player.get("userId"))
-    for table in (TABLES.keys() | MISSION_TABLES.keys()) & tables.keys():
+    for table in (TABLES.keys() | MISSION_TABLES.keys() | GRAND_TABLES.keys()) & tables.keys():
         rows = tables[table]
         _require(isinstance(rows, list) and len(rows) <= 100_000)
         for row in rows:
@@ -169,6 +169,15 @@ def build_snapshot(home, doc, catalog, summary, notices):
                "clears": _counts(tables, "userQuest", "questId", "clearNum"),
                "copies": [{"id": r["id"], "name": r["name"], "bond": r["bond_level"], "cards": copies[r["id"]]}
                           for r in summary["servants"] if r["id"] in copies]}
+    # Keep presets bound to this complete roster. Supplementary OCR observations
+    # cannot identify the registered copy or refresh a class board.
+    if "userSvtGrand" in tables:
+        details["grands"] = {str(sid): member["grand"] for sid, member in incoming["servants"].items()
+                             if "grand" in member}
+        notices.append(f"已读取 {len(details['grands'])} 位本人冠位从者及其预设礼装。")
+    for field in ("classBoards", "classStatistics"):
+        if field in incoming:
+            details[field] = incoming[field]
     box, fields = _observations(home, incoming, details["clears"])
     if partial:
         box["partialSkills"] = partial

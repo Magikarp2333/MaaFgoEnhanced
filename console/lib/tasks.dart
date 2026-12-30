@@ -200,7 +200,7 @@ class Workspace {
   String formKey(String kind, {bool quick = false, Json? project}) {
     final key = quick ? 'quick-$kind' : 'job-$kind';
     if (kind != 'battle' && kind != 'formation') return key;
-    final item = quick ? selected : project;
+    final item = project ?? (quick ? selected : null);
     return '$key:${item?['name']}:${item?['hash']}';
   }
 
@@ -302,6 +302,16 @@ class Workspace {
         (multi && preview['instance'] != alias) ||
         (queue && !multi)) {
       throw const FormatException('请为当前实例重新预检');
+    }
+    // A storm pod limit only applies to this batch, including queued jobs.
+    final kind = preview['kind'];
+    if ((kind == 'battle' || kind == 'farm_rotate') &&
+        preview['policy']?['maxStormPods'] != null) {
+      for (final quick in [false, true]) {
+        forms[formKey(kind, quick: quick, project: preview)]?.remove(
+          'maxStormPods',
+        );
+      }
     }
     lastRequestId = requestId();
     return call(queue ? 'enqueue_job' : 'start_job', {

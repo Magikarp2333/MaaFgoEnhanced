@@ -106,9 +106,11 @@ def decide_batch(plan: dict, rotation: BondRotation, readings: dict, *,
     targets = rotation_targets(plan)
     for slot, (level, full) in readings.items():
         if rotation.max_slots and slot in rotation.max_slots and not full:
-            raise ValueError(f"{slot}号位结算时已满羁绊，但详情页未满。请核对队伍与当前上限后重试。")
-        eligible = rotation.can_feed(slot, rotation.previous_ids.get(slot), level)
-        if full and 10 <= level < 15 and eligible:
+            raise ValueError(f"{slot}号位结算时已满羁绊，但编队记录未满。请核对队伍与当前上限后重试。")
+        if level is None and slot in rotation.flame_slots:
+            raise ValueError(f"{slot}号位已满羁绊但等级不明，请更新对应账号库存，未使用梦火。")
+        eligible = level is not None and rotation.can_feed(slot, rotation.previous_ids.get(slot), level)
+        if full and eligible and 10 <= level < 15:
             batch.feed.append(slot)
         elif full and slot in rotation.flame_slots and not eligible:
             rotation.capped_ids[slot] = rotation.previous_ids.get(slot)

@@ -49,9 +49,10 @@ def candidates(root, exclude):
 
 
 def _inspect(edit, own):
-    checks = inspect_bonds(edit.context, list(own), controller=edit.controller, confirm=True)
+    checks = inspect_bonds(edit.context, list(own), own=own, region=edit.region,
+                           capped_ids=edit.excluded, confirm=True)
     if not own or checks.keys() != own.keys() or any(
-            type(level) is not int or not 0 <= level <= 15 or type(full) is not bool
+            type(full) is not bool or not ((level is None and full) or (type(level) is int and 0 <= level <= 15))
             for level, full in checks.values()):
         raise ValueError("未核实所有自有从者的羁绊，停止出击")
     edit._layout()
@@ -124,7 +125,7 @@ class _PartyEdit(_RotationEdit):
         checks = _inspect(self, own)
         full = {slot: value for slot, value in checks.items() if value[1]}
         if any(sid in self.excluded and i not in full for i, sid in own.items()):
-            raise ValueError("结算满绊记录与本次详情相矛盾，未修改队伍")
+            raise ValueError("结算满绊记录与本次编队记录相矛盾，未修改队伍")
         if not full:
             return {}
         names = "、".join(f"{i}号位{self._formation_servant_name(own[i])}" for i in full)

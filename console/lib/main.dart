@@ -493,6 +493,11 @@ class _ConsoleState extends State<Console> {
     draft.project = book.source;
     draft.useCurrent = members(book.document).every((m) => m == null);
     draft.automatic = book.document.containsKey('_maaFarm');
+    final farm = book.document['_maaFarm'];
+    if (farm is Json && farm['grandStage'] != null) {
+      final count = farm['count'];
+      if (count is int && count >= 1 && count <= 999) draft.count = count;
+    }
     navigate(PageId.tasks);
   }
 

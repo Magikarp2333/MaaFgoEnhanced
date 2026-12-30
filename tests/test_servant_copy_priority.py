@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from formation_test_support import formation as formation
 import bond_completion_action as completion
 import bond_rotation_action as rotation
-import servant_copy as copies
+import servant_copy as selection
+from modules.formation import copies
 
 HIGH = copies.CopyInfo(65, 65, 4, 10, 11)
 LOW = copies.CopyInfo(1, 25, 0, 10, 11)
@@ -27,7 +28,15 @@ class CopyPriorityTests(unittest.TestCase):
         self.a.context = Mock()
         self.a.context.tasker.stopping = False
         self.a._in_servant_select = Mock(return_value=True)
-        self.a._shot = Mock()
+        self.frame = np.full((720, 1280, 3), 200, np.uint8)
+        self.frame[410:425] = (80, 190, 220)
+        self.a._shot = Mock(return_value=self.frame)
+        self.ocr = {(1060, 0): "从者选择", (367, 204): "65/65", (555, 204): "1/25",
+                    (80, 650): "取消"}
+        self.a._formation_ocr_line = Mock(side_effect=lambda image, roi: self.ocr.get(roi[:2], ""))
+        self.a._cn_copy_list = True
+        self.a.context.run_recognition.return_value = NS(hit=True)
+        self.enterContext(patch.object(formation.time, "sleep"))
         self.a._wait_for = Mock(return_value=True)
         self.a._fail = Mock(return_value=False)
         self.a._run_pipeline = Mock(return_value=True)
@@ -38,12 +47,15 @@ class CopyPriorityTests(unittest.TestCase):
         self.a._find_servant_in_still_list = Mock(return_value=(*ROWS[0], .014))
         self.servant = dict(id=504400, name="陈宫", copy_slot=5)
         self.rank = self.enterContext(patch.object(formation, "_rank_servant_list_cards", return_value=ROWS))
-        self.details = self.enterContext(patch.object(copies, "inspect_at"))
-        self.enterContext(patch.object(copies.mfaalog, "diagnostic"))
+        self.details = Mock()
+        self.enterContext(patch.object(formation.mfaalog, "diagnostic"))
 
     def choose(self, infos, spec=None, **kwargs):
+        # 已有的离线个体记录仍可用于纯数据排序，组队动作不调用详情读取。
         self.details.side_effect = infos
-        return copies.choose(self.a, (), spec, self.rank, .88, **kwargs)
+        rows = copies.candidates(ROWS, .88)
+        point, info, _ = copies.choose(spec, lambda: rows, self.details, **kwargs)
+        return point, info
 
     def test_default_and_explicit_low_level_ignore_portrait_confidence(self):
         self.assertEqual(self.choose([HIGH, LOW]), (LEFT, HIGH))
@@ -95,48 +107,63 @@ class CopyPriorityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "没有满足"):
             self.choose([HIGH, LOW, weak], spec=(65, None, None), np_level=5)
 
-    def test_default_action_selects_strongest_even_at_bond_cap(self):
-        self.details.side_effect = [replace(HIGH, bond=11), replace(LOW, bond=11)]
+    def test_replacement_uses_list_level_and_face_not_score(self):
         self.assertTrue(self.a._find_and_select_servant(self.servant))
         self.a.controller.post_click.assert_called_once_with(*LEFT)
-        self.assertEqual(self.a._selected_copies[5].level, 65)
+        self.assertEqual(self.a._selected_copies[5], selection.SelectedCopy(65, 65, "f_5044003.png"))
+        self.a.context.run_task.assert_not_called()
 
-    def test_strict_single_candidate_must_meet_skill_and_np_floors_before_tap(self):
-        self.a.farm_strict = True
+    def test_strict_single_candidate_requires_edit_page_skill_and_np_floors(self):
+        a = self.a
+        a.farm_strict = True
         self.rank.return_value = [ROWS[1]]
-        self.a._find_servant_in_still_list.return_value = (*ROWS[1], .30)
-        target = {**self.servant, "copy_spec": (65, 4, None), "copy_np": 5, "copy_skills": (10, 0, 10)}
-        for np, skills, success in ((None, (10, 1, 10), False), (5, (None, 1, 10), False),
-                                      (1, (10, 1, 10), False), (5, (1, 1, 1), False),
-                                    (5, (10, None, 10), True)):
-            self.details.side_effect = [HIGH, replace(HIGH, np_level=np, skills=skills)]
-            self.a.controller.post_click.reset_mock()
-            self.assertEqual(self.a._find_and_select_servant(target), success)
-            self.assertEqual(self.a.controller.post_click.call_count, int(success))
-        self.a.farm_strict = False
-        self.details.side_effect = [HIGH]
-        self.assertTrue(self.a._find_and_select_servant(target))
+        a._find_servant_in_still_list.return_value = (*ROWS[1], .30)
+        a.expected = a._build_expected({"team": {"backupSvts": [None, None, {
+            "svtId": 504400, "lv": 65, "tdLv": 5, "skillLvs": [10, 0, 10]}]}})
+        target = {**self.servant, "copy_spec": (65, None, None), "copy_np": 5, "copy_skills": (10, 0, 10)}
+        layout = list(a.expected)
+        layout[5] = dict(layout[5], template="f_5044003.png", score=.99)
+        a._detect_slots = Mock(return_value=layout)
+        left = formation.EQUIP_TEAM_ROIS[5][0]
+        def read(image, roi):
+            return {(520, 52): "65", (406, 92): "10/1/10", (406, 22): "5" if good else "1"}.get(
+                roi[1:3], self.ocr.get(roi[:2], ""))
+        a._formation_ocr_line.side_effect = read
+        for good in (False, True):
+            a.controller.post_click.reset_mock()
+            self.assertTrue(a._find_and_select_servant(target))
+            if good:
+                a._verify_selected_copy(5)
+                self.assertEqual(a._overview_members, {5: "f_5044003.png"})
+            else:
+                with self.assertRaisesRegex(ValueError, "宝具"):
+                    a._verify_selected_copy(5)
+                with self.assertRaisesRegex(ValueError, "未经编队页"):
+                    a._verify_copy_layout(layout)
+            a.controller.post_click.assert_called_once_with(*LEFT)
+        self.assertIn((left + 141, 406, 22, 30), [c.args[1] for c in a._formation_ocr_line.call_args_list])
+        a.context.run_task.assert_not_called()
 
     def test_strict_already_deployed_cannot_skip_required_training(self):
-        self.a.farm_strict = True
-        self.a.expected = self.a._build_expected({"team": {"backupSvts": [None, None, {
-            "svtId": 504400, "lv": 65, "limitCount": 4, "tdLv": 5, "skillLvs": [10, 10, 10]}]}})
-        self.a._init_scale = Mock(return_value=object())
-        self.a._confirmation_slots = Mock()
-        self.a._cn_copy_list = False
+        a = self.a
+        a.farm_strict = True
+        a.expected = a._build_expected({"team": {"backupSvts": [None, None, {
+            "svtId": 504400, "lv": 65, "tdLv": 5, "skillLvs": [10, 10, 10]}]}})
+        a._init_scale = Mock(return_value=object())
+        a._cn_copy_list = False
         with self.assertRaisesRegex(ValueError, "无法核实"):
-            self.a._initial_formation()
-        self.a._confirmation_slots.assert_not_called()
-        self.a._cn_copy_list = True
-        self.a._detect_slots_stable = Mock(return_value=self.a.expected)
-        self.a._enter_servant_select = Mock(return_value=True)
-        self.a._filter_servant_list = Mock(return_value=True)
-        self.rank.return_value = [ROWS[1]]
-        self.a._find_servant_in_still_list.return_value = (*ROWS[1], .30)
-        self.details.side_effect = [HIGH, replace(HIGH, np_level=1, skills=(1, 1, 1))]
-        self.assertFalse(self.a._replace_local_servants(indices=[5]))
-        self.assertEqual(self.details.call_args.kwargs["required"], {"np", "1", "2", "3"})
-        self.a.controller.post_click.assert_not_called()
+            a._initial_formation()
+        a._cn_copy_list = True
+        layout = list(a.expected)
+        layout[5] = dict(layout[5], template="f_5044003.png", score=.99)
+        a._detect_slots_stable = a._detect_slots = Mock(return_value=layout)
+        a._enter_servant_select = Mock()
+        self.ocr[formation.EQUIP_TEAM_ROIS[5][0], 520] = "65"
+        with self.assertRaisesRegex(ValueError, "技能"):
+            a._replace_local_servants(indices=[5])
+        a._enter_servant_select.assert_not_called()
+        a.controller.post_click.assert_not_called()
+        a.context.run_task.assert_not_called()
 
     def test_matching_unconstrained_member_does_not_open_list(self):
         data = {"team": {"backupSvts": [None, None, {"svtId": 504400, "skillLvs": [0, 0, 0]}]}}
@@ -148,7 +175,7 @@ class CopyPriorityTests(unittest.TestCase):
         self.a._enter_servant_select.assert_not_called()
         self.details.assert_not_called()
 
-    def test_only_explicit_constraints_or_targeted_anomalies_open_the_list(self):
+    def test_only_explicit_constraints_or_targeted_anomalies_need_review(self):
         target = {"kind": "LOCAL", "svt_id": 504400, "copy_spec": (None, None, None)}
         for args in (dict(copy_spec=(1, None, None)), dict(copy_spec=(None, 0, None)),
                      dict(copy_spec=(65, 4, "f_5044003.png")), dict(copy_skills=(0, 10, 0)),
@@ -164,82 +191,73 @@ class CopyPriorityTests(unittest.TestCase):
         self.a._release_run_images()
         self.assertEqual(self.a._suspect_ids, ())
 
-    def test_one_deployed_skill_requirement_only_reviews_that_position(self):
-        self.a.expected = self.a._build_expected({"team": {"onFieldSvts": [
+    def test_one_deployed_skill_requirement_only_reads_that_position(self):
+        a = self.a
+        a.expected = a._build_expected({"team": {"onFieldSvts": [
             {"svtId": 100100}, {"svtId": 504400, "skillLvs": [10, 0, 0]}, {"svtId": 100600}]}})
-        self.a._detect_slots_stable = Mock(return_value=self.a.expected)
-        self.a._enter_servant_select = Mock(return_value=True)
-        self.a._filter_servant_list = Mock(return_value=True)
-        self.rank.return_value = [ROWS[1]]
-        self.a._find_servant_in_still_list.return_value = (*ROWS[1], .30)
-        self.details.side_effect = [HIGH, replace(HIGH, skills=(1, None, None))]
-        self.assertFalse(self.a._replace_local_servants())
-        self.a._enter_servant_select.assert_called_once_with(1)
-        self.assertEqual(self.details.call_args.kwargs["required"], {"1"})
+        layout = list(a.expected)
+        layout[1] = dict(layout[1], template="f_5044003.png", score=.99)
+        a._detect_slots_stable = a._detect_slots = Mock(return_value=layout)
+        a._enter_servant_select = Mock()
+        left = formation.EQUIP_TEAM_ROIS[1][0]
+        self.ocr.update({(left, 520): "65", (left+21, 406): "10/1/2"})
+        self.assertTrue(a._replace_local_servants())
+        self.assertEqual(a._overview_members, {1: "f_5044003.png"})
+        a._enter_servant_select.assert_not_called()
+        a.controller.post_click.assert_not_called()
+
+    def test_suspect_member_only_checks_the_editor(self):
+        a = self.a
+        a._suspect_ids = (504400,)
+        a.expected = a._build_expected({"team": {"backupSvts": [None, None, {"svtId": 504400}]}})
+        layout = list(a.expected)
+        layout[5] = dict(layout[5], template="f_5044003.png", score=.99)
+        a._detect_slots_stable = a._detect_slots = Mock(return_value=layout)
+        a._enter_servant_select = Mock()
+        self.ocr[formation.EQUIP_TEAM_ROIS[5][0], 520] = "65"
+        self.assertTrue(a._replace_local_servants(indices=[5]))
+        a._enter_servant_select.assert_not_called()
+        a.controller.post_click.assert_not_called()
+
+    def test_explicit_copy_only_opens_list_when_wrong_level_or_face_is_proven(self):
+        a = self.a
+        a.expected = a._build_expected({"team": {"backupSvts": [None, None, {
+            "svtId": 504400, "lv": 65, "maaCopyFace": "f_5044003.png"}]}})
+        layout = list(a.expected)
+        layout[5] = dict(layout[5], template="f_5044000.png", score=.99)
+        a._detect_slots_stable = a._detect_slots = Mock(return_value=layout)
+        a._enter_servant_select = Mock(return_value=False)
+        with self.assertRaisesRegex(ValueError, "编队页"):
+            a._replace_local_servants(indices=[5])
+        a._enter_servant_select.assert_not_called()
+        self.ocr[formation.EQUIP_TEAM_ROIS[5][0], 520] = "1"
+        self.assertFalse(a._replace_local_servants(indices=[5]))
+        a._enter_servant_select.assert_called_once_with(5)
+        self.assertGreaterEqual(a._detect_slots.call_count, 2)
+
+    def test_absent_moving_or_matching_unload_marker_cannot_authorize_a_tap(self):
+        target = {**self.servant, "already_deployed": True}
+        for markers in ({}, {(306, 334): "卸除"}, {(306, 334): "卸除", (494, 334): "卸下"}):
+            with patch.dict(self.ocr, markers):
+                self.assertFalse(self.a._find_and_select_servant(target))
         self.a.controller.post_click.assert_not_called()
+        with patch.dict(self.ocr, {(494, 334): "卸除"}):
+            self.assertTrue(self.a._find_and_select_servant(target))
+        self.a.controller.post_click.assert_called_once_with(*LEFT)
 
-    def test_same_id_with_review_does_not_bypass_copy_selection_and_never_deselects_best(self):
-        data = {"team": {"backupSvts": [None, None, {"svtId": 504400}]}}
-        self.a._suspect_ids = (504400,)
-        self.a.expected = self.a._build_expected(data)
-        self.a._detect_slots_stable = Mock(return_value=self.a.expected)
-        self.a._enter_servant_select = Mock(return_value=True)
-        self.a._filter_servant_list = Mock(return_value=True)
-        self.a._wait_for_servant_replace_verify = Mock(return_value=(True, self.a.expected))
-        self.a._confirmed_now = Mock(return_value=True)
-        self.assertTrue(self.a._needs_copy_review(self.a.expected[5]))
-        self.assertFalse(self.a._needs_copy_review(dict(kind="SUPPORT")))
-        for current in (LEFT, RIGHT):
-            self.a.controller.post_click.reset_mock()
-            self.details.side_effect = [HIGH, LOW, HIGH]
-            with patch.object(copies, "deployed_point", return_value=current):
-                self.assertTrue(self.a._replace_local_servants(indices=[5]))
-            if current == LEFT:
-                self.a.controller.post_click.assert_not_called()
-                self.a._run_pipeline.assert_called_with("羁绊补齐-从者选择返回")
-            else:
-                self.a.controller.post_click.assert_called_once_with(*LEFT)
-
-    def test_absent_or_moving_deployed_marker_cannot_authorize_a_tap(self):
-        yes, no = NS(hit=True, best_result=NS(text="卸除")), NS(hit=False)
-        for reads in ([no, no], [yes, yes], [yes, no, no, yes]):
-            self.a.context.run_recognition_direct.side_effect = reads
-            self.details.side_effect = [HIGH, LOW]
-            self.assertFalse(self.a._find_and_select_servant({**self.servant, "already_deployed": True}))
-        self.a.controller.post_click.assert_not_called()
-
-    def test_completion_keeps_separate_candidates_and_checks_bond_room(self):
+    def test_completion_uses_the_same_read_only_list_choice(self):
         fill = completion.CompleteBondFormation()
         fill.sx = fill.sy = 1.
         fill.context, fill.controller = self.a.context, self.a.controller
         fill._run_pipeline = Mock(return_value=True)
         fill._wait_for = Mock(return_value=True)
-        fill._in_servant_select = Mock(return_value=True)
-        fill._shot = Mock()
-        fill._stable_servant_hits = Mock(return_value=({"504400": ROWS[0]}, object()))
+        fill._shot, fill._formation_ocr_line = self.a._shot, self.a._formation_ocr_line
+        fill._stable_servant_hits = Mock(return_value=({"504400": ROWS[0]}, self.frame))
         fill._fast_servant_hits = Mock(return_value={"504400": ROWS})
-        self.details.side_effect = [HIGH, LOW]
         self.assertEqual(fill._select_scanned_servant(self.servant, [self.servant]), "selected")
         fill.controller.post_click.assert_called_once_with(*LEFT)
-        self.assertEqual(fill._pending_bond_copy, HIGH)
-        self.details.side_effect = [replace(HIGH, bond=11), replace(LOW, bond=11)]
-        self.assertEqual(fill._select_scanned_servant(self.servant, [self.servant]), "full")
-        fill.controller.post_click.assert_called_once()
-
-    def test_training_requires_active_skill_labels_and_aligned_np(self):
-        def h(text, x, y):
-            return NS(text=text, score=.99, box=(x, y, 70, 24))
-        words = [h("技能 1", 533, 376), h("充能时间", 533, 409), h("替罪羊 E 等级10", 762, 372),
-                 h("技能2", 533, 514), h("魔力装填 等级10", 762, 511),
-                 h("宝具等级", 762, 230), h("5/5", 910, 225), h("1/5", 910, 280)]
-        self.assertEqual(copies.training_fields(words), {"1": 10, "np": 5})
-        ref = np.zeros((720, 1280, 3), np.uint8)
-        self.a._shot.return_value = ref
-        self.a.context.run_recognition.return_value = NS(hit=True)
-        self.a.context.run_recognition_direct.side_effect = [
-            NS(all_results=words), NS(all_results=[*words[:5], h("4/5", 910, 225), words[5]])]
-        with self.assertRaisesRegex(ValueError, "冲突"):
-            copies._training(self.a, ref, {"np"})
+        self.assertEqual(fill._pending_bond_copy, selection.SelectedCopy(65, 65, "f_5044003.png"))
+        fill.context.run_task.assert_not_called()
 
 
 if __name__ == "__main__":

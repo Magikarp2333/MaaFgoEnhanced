@@ -12,12 +12,12 @@ from .storage import within
 if __package__ and __package__.endswith(".battle_editor"):
     from ..modules.jobs.native import (
         KINDS, JobSpec, policy_info, preview_risks, configure_task, _guarded_quest, _spectrum_alpha,
-        _strict_farm, _tactical_checks, _verified_formation
+        _strict_farm, _tactical_checks, _verified_formation, configure_storm_budget
     )
 else:
     from modules.jobs.native import (
         KINDS, JobSpec, policy_info, preview_risks, configure_task, _guarded_quest, _spectrum_alpha,
-        _strict_farm, _tactical_checks, _verified_formation
+        _strict_farm, _tactical_checks, _verified_formation, configure_storm_budget
     )
 
 
@@ -44,7 +44,12 @@ class Job(JobSpec):
 
 
 def _battle(plan, project, runner, opts, members):
-    fields(opts, "count automatic limits useCurrentTeam stopOnBondMax supportRefreshInterval spectrumAlpha")
+    fields(opts, "count automatic limits useCurrentTeam stopOnBondMax supportRefreshInterval spectrumAlpha maxStormPods")
+    farm = project["data"].get("_maaFarm")
+    stage = farm.get("grandStage") if isinstance(farm, dict) else None
+    if stage:
+        require(not opts.get("spectrumAlpha"), "冠位钻研战不能使用光谱模式")
+        opts = {**opts, "stopOnBondMax": True}
     plan.count = opts.get("count", 1)
     use_current = opts.get("useCurrentTeam", False)
     require(type(use_current) is bool and use_current == (not any(members)),
@@ -106,11 +111,13 @@ def _battle(plan, project, runner, opts, members):
     effective = restrict_policy(raw, limits, plan.hash)
     plan.snapshot = {"name": plan.name, "hash": plan.hash, "policy": raw, "limits": limits}
     if effective is None:
+        configure_storm_budget(plan, stage, opts)
         return
     policy = parse_policy(effective, runner.root / "config/Battle" / plan.name)
     if opts.get("spectrumAlpha"):
         verify_raid_policy(policy)
     plan.policy = policy_info(policy)
+    configure_storm_budget(plan, stage, opts)
     if policy.flame_targets and any(policy.flame_limits.values()):
         attach = plan.override[plan.entry]["attach"]
         attach["bond_flame_enabled"] = True

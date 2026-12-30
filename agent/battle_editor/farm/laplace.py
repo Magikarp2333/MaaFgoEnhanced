@@ -12,6 +12,7 @@ import tempfile
 import uuid
 from urllib.request import urlopen
 
+from ..common_teams import grand_quest_class
 from ..storage import EditorError, program_root, within
 if __package__ and __package__.endswith(".battle_editor.farm"):
     from ...modules.farm import replay
@@ -43,6 +44,25 @@ MAC_PIN = {
 }
 PIN = MAC_PIN if sys.platform == "darwin" else WINDOWS_PIN
 MAX_PUBLIC = 16 * 1024 * 1024
+EXPORTS = {"class_board", "grand_graph"}
+AI_PATHS = {"field_ai": "ai/field", "svt_ai": "ai/svt"}
+
+
+def _matches(kind, obj, identity, phase):
+    if kind in EXPORTS:
+        return (isinstance(obj, list) and bool(obj)
+                and all(isinstance(row, dict) and type(row.get("id")) is int
+                        and isinstance(row.get("details" if kind == "grand_graph" else "squares"), list)
+                        for row in obj)
+                and len({row["id"] for row in obj}) == len(obj))
+    if not isinstance(obj, dict):
+        return False
+    if kind in AI_PATHS:
+        rows = obj.get("mainAis")
+        return isinstance(rows, list) and bool(rows) and all(
+            isinstance(row, dict) and row.get("id") == identity for row in rows)
+    return (obj.get("funcId" if kind == "function" else "id") == identity
+            and (not phase or obj.get("phase") == phase))
 
 
 def _read(path):
@@ -82,12 +102,19 @@ class PublicData:
         self.offline = offline
         self.loaded = {}
 
-    def get(self, kind, identity, phase=None, *, region="CN"):
-        if (kind not in ("servant", "equip", "MC", "quest", "skill", "function")
-                or region not in ("CN", "JP") or type(identity) is not int or identity <= 0
-                or (kind == "quest" and (type(phase) is not int or phase <= 0))):
+    def get(self, kind, identity=None, phase=None, *, region="CN"):
+        valid_id = identity is None if kind in EXPORTS else type(identity) is int and identity > 0
+        valid_phase = type(phase) is int and phase > 0 if kind == "quest" else phase is None
+        if (kind not in ("servant", "equip", "MC", "quest", "skill", "function", *EXPORTS, *AI_PATHS)
+                or region not in ("CN", "JP") or not valid_id or not valid_phase):
             raise Rejected("公开资料编号错误")
-        key = f"{region}/{kind}/{identity}" + (f"_{phase}" if phase else "") + ".json"
+        if kind in EXPORTS:
+            key = f"{region}/nice_{kind}.json"
+            endpoint = f"export/{key}"
+        else:
+            path = f"{identity}" + (f"_{phase}" if phase else "")
+            key = f"{region}/{kind}/{path}.json"
+            endpoint = f"nice/{region}/{AI_PATHS.get(kind, kind)}/{identity}" + (f"/{phase}" if phase else "")
         if key in self.loaded:
             value = self.loaded[key]
             if isinstance(value, str):
@@ -102,14 +129,12 @@ class PublicData:
             else:
                 if self.offline:
                     raise Rejected(f"本地缺少 {key}")
-                url = f"https://api.atlasacademy.io/nice/{region}/{kind}/{identity}"
-                with urlopen(url + (f"/{phase}" if phase else ""), timeout=10) as response:
+                with urlopen(f"https://api.atlasacademy.io/{endpoint}", timeout=10) as response:
                     raw = response.read(MAX_PUBLIC + 1)
                 if len(raw) > MAX_PUBLIC:
                     raise ValueError("响应过大")
                 obj = json.loads(raw)
-            if (not isinstance(obj, dict) or obj.get("funcId" if kind == "function" else "id") != identity
-                    or (phase and obj.get("phase") != phase)):
+            if not _matches(kind, obj, identity, phase):
                 raise ValueError("数据编号或阶段不符")
             if not cached:
                 cache.parent.mkdir(parents=True, exist_ok=True)
@@ -122,8 +147,9 @@ class PublicData:
         self.loaded[key] = obj
         return obj
 
-    def quest(self, identity, phase, enemy_hash=None, *, inspect=False):
+    def quest(self, identity, phase, enemy_hash=None, *, inspect=False, allow_preview=False):
         cn = self.get("quest", identity, phase)
+        preview = grand_quest_class(identity, phase) if inspect or allow_preview else None
         source = "CN"
         if not _complete(cn):
             # Atlas CN often has only quest metadata. Require an explicit, pinned
@@ -132,10 +158,14 @@ class PublicData:
             fields = ("id", "phase", "warId", "spotId", "type", "afterClear", "className", "bond", "recommendLv")
             if (not _complete(jp) or not jp.get("enemyHash") or len(_waves(cn)) != len(_waves(jp))
                     or any(cn.get(k) != jp.get(k) for k in fields)
-                    or any(s.get("enemies") or s.get("fieldAis") or s.get("call") or s.get("originalScript")
-                           for s in _waves(cn))
-                    or jp.get("restrictions")):
+                    or any(s.get("enemies") or s.get("call") for s in _waves(cn))
+                    or (not preview and (jp.get("restrictions")
+                                         or any(s.get("fieldAis") or s.get("originalScript") for s in _waves(cn))))):
                 raise Rejected("国服没有完整敌人，日服样本也不匹配。请提供本关国服 NiceQuestPhase")
+            if preview:
+                check_quest(jp, grand_preview=preview)
+                if replay.grand_restrictions(cn, preview) != replay.grand_restrictions(jp, preview):
+                    raise Rejected("两服冠位出战限制不匹配，请提供本关国服 NiceQuestPhase")
             if not inspect and enemy_hash != jp["enemyHash"]:
                 raise Rejected(f"国服仅有关卡元数据。核对同关日服敌人后可明确指定 jpEnemyHash={jp['enemyHash']}")
             stages = [dict(local, enemies=foreign["enemies"]) for local, foreign in zip(_waves(cn), _waves(jp))]
@@ -144,19 +174,27 @@ class PublicData:
             source = "JP"
         elif enemy_hash:
             raise Rejected("已有关卡国服敌人，请移除 jpEnemyHash")
-        check_quest(cn)
+        check_quest(cn, grand_preview=preview)
         return cn, source
 
     def describe(self, identity, phase):
         q, source = self.quest(identity, phase, inspect=True)
+        group = grand_quest_class(identity, phase)
+        extra = {}
+        if group:
+            from .grand import stage_info
+            stage, extra = stage_info(q)
+            extra.update(grandClass=group, previewOnly=stage is None)
         return dict(questId=identity, phase=phase, name=q["name"], region="CN",
                     enemySource=source, enemyHash=q.get("enemyHash"), bondBase=q["bond"],
                     waves=[[{"name": e.get("name"), "hp": e["hp"], "class": e["svt"]["className"]}
                             for e in wave["enemies"]] for wave in q["stages"]],
-                    needsJpEnemyHash=source == "JP")
+                    needsJpEnemyHash=source == "JP", **extra)
 
 
 class Laplace:
+    grand = None
+
     def __init__(self, public):
         self.public = public
         self.engine = public.release / "engine"
@@ -206,11 +244,16 @@ class Laplace:
             sid = row["svtId"]
             svts[sid] = self.public.get("servant", sid)
             player = _player(row, svts[sid])
-            ce = row.get("equip1")
-            if ce:
+            if self.grand:
+                self.grand.add_player(player, row, svts[sid])
+            slots = ("ce", "ce2", "ce3") if self.grand and player["grand_svt"] else ("ce",)
+            for index, key in enumerate(slots, 1):
+                ce = row.get(f"equip{index}")
+                if not ce:
+                    continue
                 eid = ce["id"]
                 ces[eid] = self.public.get("equip", eid)
-                player["ce"] = dict(ce_id=eid, lv=ce["lv"], is_mlb=ce["limitBreak"])
+                player[key] = dict(ce_id=eid, lv=ce["lv"], is_mlb=ce["limitBreak"])
             players.append(player)
         for turn in turns:
             for action in turn["actions"]:
@@ -230,6 +273,14 @@ class Laplace:
         data = dict(quest=quest, servants=list(svts.values()), craft_essences=list(ces.values()),
                     mystic_codes=[self.public.get("MC", mc_id)], const_data=self.constants,
                     base_skills=[], base_functions=[])
+        if self.grand:
+            data.update(self.field, class_boards=self.grand.boards,
+                        grand_graph_details=list(self.grand.details.values()))
+            for kind, records in self.resolved.items():
+                data[f"base_{kind}s"].extend(records.values())
+            if any(p["class_board_data"].get("grandBondEquipSkillChange") for p in players):
+                skill = self.constants["constants"]["GRAND_FRIENDSHIP_EQUIP_SKILL_ID"]
+                data["base_skills"].append(self.public.get("skill", skill))
         seen = set()
         for _ in range(4):
             out = self._execute(request, data)
@@ -242,7 +293,10 @@ class Laplace:
                     raise Rejected(f"引擎所需国服数据不全，{str(url)[:140]}")
                 seen.add(url)
                 kind, code = match.groups()
-                data[f"base_{kind}s"].append(self.public.get(kind, int(code)))
+                record = self.public.get(kind, int(code))
+                data[f"base_{kind}s"].append(record)
+                if self.grand:
+                    self.resolved[kind][code] = record
         result = out.get("manual") or {}
         steps = result.get("steps", [])
         if (out.get("success") is not True or out.get("mode") != "manual" or missing
@@ -254,5 +308,75 @@ class Laplace:
                        [a["actor"] for a in turns[i-1]["actions"] if a["kind"] == "np"]
                        for i, step in enumerate(steps, 1))):
             raise Rejected(str(result.get("message") or out.get("message") or "未能逐面清场")[:260])
-        return [{"wave": s["wave"], "npBefore": s["np_before"], "damage": s["damage"],
-                 "after": s["after"]} for s in steps]
+        replayed = [{"wave": s["wave"], "npBefore": s["np_before"], "damage": s["damage"],
+                     "after": s["after"]} for s in steps]
+        if self.grand:
+            replayed[0]["grand"] = self._evidence(result.get("grand"), players, data)
+        return replayed
+
+
+def verify_grand_runtime(release, *, mac):
+    """Use only the installation's own offline build. Instances supply data, never binaries."""
+    engine = within(release.parent / "grand-engine", release.parent)
+    manifest = _read(within(engine / "manifest.json", engine))
+    worker = "flutter_tester" if mac else "flutter_tester.exe"
+    if (not isinstance(manifest, dict) or manifest.get("protocol") != 4
+            or "grand_v1" not in (manifest.get("features") or [])
+            or manifest.get("source_sha256") != "bff8cb5d1d7e13394a6d4e0d5780e973a598e18450c6f1f6fc586657eab9c573"
+            or not isinstance(manifest.get("files"), dict)):
+        raise ValueError("冠位引擎来源或版本不匹配")
+    build_tools = release.parents[2] / "tools"
+    for key, name in (("builder_sha256", "build_grand_laplace.py"), ("adapter_sha256", "grand_laplace.dart")):
+        if hashlib.sha256((build_tools / name).read_bytes()).hexdigest() != manifest.get(key):
+            raise ValueError("冠位回放适配器已更新，请重新构建")
+    for name in (worker, "assets/kernel_blob.bin", "icudtl.dat"):
+        with within(engine / name, engine).open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != manifest["files"].get(name):
+                raise ValueError(f"冠位 Laplace 文件校验失败：{name}")
+    if mac and not os.access(engine / worker, os.X_OK):
+        raise ValueError("冠位 Laplace 缺少执行权限")
+    return engine
+
+
+class GrandLaplace(Laplace):
+    def __init__(self, public, grand, quest):
+        from .grand_field import prepare_field
+        super().__init__(public)
+        try:
+            self.engine = verify_grand_runtime(public.release, mac=self.mac)
+        except (OSError, ValueError) as exc:
+            raise EditorError("farm_runtime", "请先运行 tools/build_grand_laplace.py 构建独立冠位回放引擎。") from exc
+        self.grand = grand
+        self.resolved = {"skill": {}, "function": {}}
+        self.field = prepare_field(public, quest)
+
+    def _evidence(self, evidence, players, data):
+        from .grand_field import verify_field
+        if (not isinstance(evidence, dict) or evidence.get("is_use_grand_board") is not True
+                or len(evidence.get("players", [])) != len(players)):
+            raise Rejected("缺少冠位开场回放记录")
+        verify_field(data, evidence)
+        enemies = data["quest"]["stages"][0]["enemies"]
+        if len(evidence.get("enemies", [])) != len(enemies):
+            raise Rejected("冠位关卡实际入场敌人数不匹配")
+        for enemy, actual in zip(enemies, evidence["enemies"]):
+            is_grand = (enemy.get("originalEnemyScript") or {}).get("isGrandSvt") == 1
+            if (actual.get("grand_svt") is not is_grand or actual.get("base_class_id") != enemy["svt"].get("classId")):
+                raise Rejected("敌方冠位状态或职阶与关卡不符")
+        for slot, (actor, expected) in enumerate(zip(evidence["players"], players), 1):
+            if (actor.get("slot") != slot or actor.get("svt_id") != expected["svt_id"]
+                    or actor.get("is_friend") is not expected["is_friend"]
+                    or actor.get("grand_svt") is not expected["grand_svt"]
+                    or any(actor.get(k + "_id") != expected.get(k, {}).get("ce_id") for k in ("ce", "ce2", "ce3"))
+                    or actor.get("grand_bond_equip_skill_change") is not
+                    expected["class_board_data"].get("grandBondEquipSkillChange", False)):
+                raise Rejected("冠位或礼装实际生效状态与请求不符")
+            if expected["grand_svt"]:
+                detail = self.grand.details.get(actor.get("base_class_id"))
+                if not detail or actor.get("battle_class_id") != detail["grandClassId"]:
+                    raise Rejected("冠位战斗职阶未生效")
+            board = actor.get("class_board_data") or {}
+            for key in ("classBoardSquares", "grandClassBoardSquares", "classStatistics"):
+                if board.get(key, []) != expected["class_board_data"].get(key, []):
+                    raise Rejected("实际应用的刻痕与登记数据不符")
+        return evidence

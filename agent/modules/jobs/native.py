@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 from ..box.stages import stage_for
 from ..events.plan import EventPlan, MODES
+from ..farm.team import check_grand
 
 if __package__ and __package__.endswith(".modules.jobs"):
     from ...battle.core.tactics import fields, require
@@ -12,7 +13,7 @@ else:
 
 KINDS = {
     "weekly": "国服终端读取周常并逐场复核、换本和配队。会另存作业、调整游戏队伍并消耗自然 AP，不领奖。",
-    "farm_rotate": "国服终端按指定关卡自动编队，满绊后重新模拟并调整队伍。会另存作业和消耗自然 AP。",
+    "farm_rotate": "国服终端按指定关卡自动编队，满绊后重新模拟并调整队伍。会另存作业和消耗自然 AP，部分冠位关卡还需风暴罐。",
     "project": "按顺序执行本机项目任务或内置任务。核对 validation.steps、所需资源和风险后再启动。",
     "story": "国服当前主线地图或队伍页按 NEXT 推进，可跳过剧情，按关前满绊设置检查或修改当前队伍。只用自然 AP。",
     "strengthening": "国服强化列表、助战或队伍页起步，按关前满绊设置检查或修改当前队伍。只用自然 AP。",
@@ -32,6 +33,19 @@ def policy_info(policy):
             "flameLimits": policy.flame_limits, "drops": policy.drop_goals, "recovery": policy.recovery}
 
 
+def configure_storm_budget(plan, stage, options):
+    """Bound mandatory entry fees. Optional storm pod use stays disabled."""
+    limit = options.get("maxStormPods", 0)
+    require(type(limit) is int and 0 <= limit <= 999, "风暴罐上限须为 0～999 的整数")
+    if not stage:
+        require(limit == 0, "仅已验证的冠位钻研战可指定风暴罐额度")
+        return
+    total = stage["stormPods"] * plan.count
+    plan.policy.update(maxStormPods=limit, stormPodsRequired=total, apRequired=stage["ap"] * plan.count)
+    if total > limit:
+        plan.blockers.append(f"本批需 {total} 个风暴罐，超过上限 {limit}，请核对 maxStormPods")
+
+
 def preview_risks(kind, policy, options):
     """Describe potential effects using the effective, restricted policy, never a spending grant."""
     rows = []
@@ -40,7 +54,13 @@ def preview_risks(kind, policy, options):
         rows.append({"code": code, "label": label, **details})
 
     if kind in ("battle", "story", "strengthening", "tower", "ooku", "weekly", "farm_rotate"):
-        add("ap", "出击可能消耗 AP")
+        if "apRequired" in policy:
+            add("ap", f"本批出击最多消耗 {policy['apRequired']} AP", amount=policy["apRequired"])
+        else:
+            add("ap", "出击可能消耗 AP")
+    if policy.get("stormPodsRequired"):
+        add("storm", f"本批冠位出击需 {policy['stormPodsRequired']} 个风暴罐",
+            amount=policy["stormPodsRequired"], limit=policy["maxStormPods"])
     if kind in ("formation", "battle", "tower", "weekly", "farm_rotate") or (
             kind in ("story", "strengthening") and options.get("bondHandling") != "check"):
         add("formation", "可能改变当前编队或站位")
@@ -97,6 +117,8 @@ class JobSpec:
     def describe(self, options, *, configured, state, layer, device):
         if self.kind in ("story", "strengthening"):
             options = self.battle_options.copy()
+        elif self.kind == "battle" and "stormPodsRequired" in self.policy:
+            options = {**options, "stopOnBondMax": True, "maxStormPods": self.policy["maxStormPods"]}
         blocked = self.blockers.copy()
         if not configured:
             blocked.append("未绑定设备，当前只能预览")
@@ -144,7 +166,11 @@ def _strict_farm(plan, data, layer, members):
             and sum(m.get("supportType") == "friend" for m in members) == 1
             and all(m.get("supportType", "none") in ("friend", "none") for m in members),
             "自动配队作业需要六名指定从者和唯一指定助战")
-    require(not any(m.get("grandSvt") for m in members), "自动配队暂不能核验冠位礼装")
+    grand = "grand" in farm or "grandStage" in farm
+    if grand:
+        check_grand(data)
+    else:
+        require(not any(m.get("grandSvt") for m in members), "自动配队缺少已核验的冠位预设")
     require(not any((m.get("equip1") or {}).get("candidates") for m in members),
             "自动配队作业不能随意替换已核验的礼装")
     attacks = [a for a in data.get("actions", []) if a.get("type") == "attack"]
@@ -154,11 +180,15 @@ def _strict_farm(plan, data, layer, members):
             ) for a in attacks) and not (data.get("delegate") or {}).get("maaTactics"),
             "自动配队仅支持每波一回合且指定宝具的固定作业")
 
-    _verified_formation(plan)
+    require(not grand or len(attacks) == 1, "冠位自动出击仅支持已验证的一回合宝具链")
+    _verified_formation(plan, grand=grand)
+    if grand and farm["grandStage"]["stormPods"] == 1:
+        # 入场固定扣罐的冠位关卡，队伍确认页可能只有茶壶开关。
+        plan.override["原生战斗-风暴罐配置"]["attach"]["grand_entry_pod"] = True
     plan.override[plan.entry]["action"]["param"]["custom_action_param"]["farm_strict"] = True
 
 
-def _verified_formation(plan, *, weekly=False):
+def _verified_formation(plan, *, weekly=False, grand=False):
     # Starting on a preselected formation would bypass checks on the support's
     # skills, NP, CE and level. Re-entry must use the same support filter.
     nodes = plan.override
@@ -178,6 +208,12 @@ def _verified_formation(plan, *, weekly=False):
     formation["next"] = ["自动编队完成"]
     nodes["执行羁绊补齐自动编队"]["attach"]["bond_completion_enabled"] = False
     nodes[plan.entry]["attach"].update(bond_rotation_mode="off", bond_flame_enabled=False)
+    if grand:
+        # Only the first, manually selected support page proves the fixed route.
+        # Re-entering via "last quest" would bypass the exact stage check.
+        nodes[plan.entry]["attach"]["verify_party_each_battle"] = False
+        for node in ("Chaldea助战action", "执行自动编队"):
+            nodes[node]["attach"]["farm_grand"] = True
     if weekly:
         nodes[plan.entry]["action"]["param"]["custom_action_param"]["weekly_native"] = True
         for node in ("Chaldea助战action", "执行自动编队"):

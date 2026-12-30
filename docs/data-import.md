@@ -60,6 +60,7 @@ python -B -X utf8 tools/audit_capture_coverage.py "登录快照.txt"
 | --- | --- |
 | 手持从者、礼装、御主礼装及练度 | 使用当前账号确认导入的清单和直接读数。手工修正优先。自动任务预检的 `validation.boxOCR` 列出仍需补读的页面及目标数。启动后只进入缺项所在页面，可能调整排序和筛选。 |
 | 羁绊等级、当前上限和累计点数 | 等级和上限明确时直接排除满绊自有从者。点数缺失时保持未知，等级发生变化后不沿用旧点数。 |
+| 本人冠位及刻痕 | 完整导入会读取可选的 `userSvtGrand`、`userClassBoardSquare` 与 `userClassStatistics`。保留匹配的本人冠位、三槽预设、羁绊效果和刻痕。旧版已导入的清单需要重新完整导入或[手动补录](farm-box.md#本人冠位和刻痕)。仅补缺不会更新冠位。 |
 | 关卡通关次数 | 优先选择已打过的自由本。明确为零的强化、幕间任务不会仅按开放时间推断已打完。累计次数不计入本周进度。 |
 | 本周任务 | 对应 `userEventMission`、`userEventMissionFix`、`userEventMissionConditionDetail`。导出文件不一定保留这些表，预览可见匹配项数。按任务编号、条件明细编号和当周目标分别核算。 |
 

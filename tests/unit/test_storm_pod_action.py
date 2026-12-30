@@ -114,6 +114,18 @@ class StormPodTests(unittest.TestCase):
         self.replay([EMPTY] * 3, True, [])
         self.replay([POD_OFF, UNKNOWN, TEA_OFF], False, [])
 
+    def test_fixed_grand_entry_accepts_only_a_full_tea_off_observation(self):
+        for middle, ok in ((TEA_OFF, True), (TEA_ON, False), (UNKNOWN, False),
+                           (("unreadable_pod", None, None), False)):
+            ctx = context()
+            ctx.nodes[tea.POD_CONFIG_NODE]["attach"]["grand_entry_pod"] = True
+            runner = tea.TeapotRunner(ctx)
+            runner._item_frame = Mock(side_effect=[TEA_OFF] * 3 + [middle] + [TEA_OFF] * 4)
+            runner._act = Mock()
+            self.assertIs(runner.run(), ok)
+            self.assertEqual(runner._item_frame.call_count, tea.OBSERVATION_ROUNDS)
+            runner._act.assert_not_called()
+
     def test_missing_recognition_or_conflicting_switches_are_not_a_negative(self):
         runner = tea.TeapotRunner(context())
         runner._capture = Mock(return_value=object())

@@ -158,6 +158,7 @@ class StoryPartyTests(unittest.TestCase):
         self.blank = {i: (7, False) for i in (1,3,4,5,6)}
         self.capped = {**self.blank, 3: (10, True), 6: (11, True)}
         self.read = self.enterContext(patch.object(party, "inspect_bonds", side_effect=[self.capped, self.blank]))
+        self.enterContext(patch.object(rotation, "_blocked_candidates", return_value=set()))
         self.after = self.enterContext(patch.object(rotation, "inspect_bonds",
                                       side_effect=[{6: (5, False)}, {3: (4, False)}]))
         self.flame = self.enterContext(patch.object(rotation, "use_flame", side_effect=AssertionError))
@@ -165,7 +166,7 @@ class StoryPartyTests(unittest.TestCase):
     def test_two_capped_members_keep_support_and_confirm_again_after_save(self):
         party.check_party(self.runner, "box")
         self.assertEqual(self.read.call_count, 2)
-        self.assertTrue(all(c.args[1] == [1,3,4,5,6] and c.kwargs["controller"] is self.runner.controller
+        self.assertTrue(all(c.args[1] == [1,3,4,5,6] and list(c.kwargs["own"]) == [1,3,4,5,6]
                             and c.kwargs["confirm"] for c in self.read.call_args_list))
         self.assertEqual([c.kwargs["indices"] for c in self.r._replace_local_servants.call_args_list], [[5], [2]])
         self.assertEqual([s.servant_id for s in sessions.verified_snapshot(self.root, self.session).slots],

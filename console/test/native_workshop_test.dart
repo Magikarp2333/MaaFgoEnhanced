@@ -44,10 +44,98 @@ class NativeFixture extends Documents implements WorkshopGateway {
   };
 
   final calls = <String>[];
+  bool registeredGrand = false;
+  bool executableGrand = false;
+  @override
+  Future<Json> call(String name, Json args) async {
+    if (name == 'read_project' && executableGrand) {
+      final project = await super.call(name, args);
+      project['hash'] = 'version';
+      project['data']['_maaFarm'] = {
+        'count': 2,
+        'grandStage': {'ap': 40, 'stormPods': 1},
+      };
+      return project;
+    }
+    if (name == 'farm_prepare') {
+      log.add((name, args));
+      return {
+        'request': {
+          'kind': 'battle',
+          'name': '甲.json',
+          'hash': 'version',
+          'options': {'count': 2, 'automatic': true, 'stopOnBondMax': true},
+        },
+      };
+    }
+    if (name != 'farm_search') return super.call(name, args);
+    log.add((name, args));
+    return {
+      'searchId': 'mock',
+      'status': 'ready',
+      'result': {
+        'data': example(),
+        'stats': registeredGrand ? {'passed': 2} : {'candidates': 3},
+        if (args['questId'] == 94145437) ...{
+          'previewOnly': !executableGrand,
+          if (executableGrand) ...{'ap': 40, 'stormPods': 1},
+          'grand': {
+            'verified': registeredGrand,
+            if (registeredGrand) ...{
+              'svtId': 100100,
+              'slot': 1,
+              'grandGraphId': 10001,
+              'bondMode': 'np50',
+              'switchRequired': !executableGrand,
+              'equip1': {'id': 9, 'lv': 100, 'limitBreak': true},
+              'equip2': {'id': 10, 'lv': 80, 'limitBreak': true},
+              if (executableGrand)
+                'equip3': {'id': 11, 'lv': 80, 'limitBreak': true},
+              'baseSquares': 51,
+              'grandSquares': 8,
+            },
+          },
+          if (registeredGrand) ...{
+            'turns': [
+              {
+                'turn': 1,
+                'actions': [
+                  {'kind': 'skill', 'actor': 3, 'skill': 1, 'target': 1},
+                  {'kind': 'swap', 'out': 3, 'in': 4},
+                  {'kind': 'master', 'skill': 1, 'target': null},
+                  {'kind': 'skill', 'actor': 4, 'skill': 2, 'target': 1},
+                  {'kind': 'np', 'actor': 1},
+                ],
+              },
+            ],
+            'replay': [
+              {
+                'wave': 1,
+                'damage': [
+                  {'damage': 135000, 'hp': 126000},
+                ],
+              },
+            ],
+          },
+        },
+      },
+    };
+  }
+
   @override
   Future<Json> workshop(Json device, String method, Json args) async {
     calls.add(method);
     return switch (method) {
+      'box' when args['route'] == 'quest' => {
+        'grandClass': 'saber',
+        'previewOnly': !executableGrand,
+        if (executableGrand) ...{
+          'ap': 40,
+          'stormPods': 1,
+          'enemySource': 'JP',
+          'enemyHash': 'sample',
+        },
+      },
       'box' => {
         'fields': {
           'servants': ['lv', 'skillLvs', 'appendLvs'],
@@ -297,6 +385,178 @@ void main() {
       expect(api.log.map((e) => e.$1), isNot(contains('start_job')));
     });
   }
+
+  testWidgets('Grand quest auto-detection and manual class restrict farming', (
+    t,
+  ) async {
+    await start(t, api);
+    await click(t, '编队工坊');
+    await click(t, '组队助手');
+    await click(t, '自动配队');
+    await t.enterText(find.byType(TextField).first, '94145437');
+    await click(t, '关卡资料');
+    expect(find.text('关卡限定职阶 · 剑阶'), findsOneWidget);
+    expect(find.text('周常与轮换'), findsNothing);
+    await click(t, '搜索队伍');
+    expect(api.log.last.$2['options'], isNot(contains('grandClass')));
+    expect(api.log.last.$2['options']['grandBondMode'], 'preset');
+    expect(find.textContaining('仅按职阶试算'), findsOneWidget);
+    expect(find.textContaining('按初始站位'), findsNothing);
+    expect(find.textContaining('候选 3 组'), findsOneWidget);
+    expect(find.text('另存并打开'), findsNothing);
+    expect(find.text('冠位满绊轮换'), findsNothing);
+    await click(t, '关闭');
+    expect(api.log.map((e) => e.$1), isNot(contains('farm_prepare')));
+
+    await click(t, '组队助手');
+    await click(t, '自动配队');
+    expect(find.text('周常与轮换'), findsOneWidget);
+    await t.enterText(find.byType(TextField).first, '93000003');
+    await click(t, '按关卡自动识别');
+    await click(t, '剑阶');
+    expect(find.text('周常与轮换'), findsNothing);
+    await click(t, '搜索队伍');
+    expect(api.log.last.$2['options']['grandClass'], 'saber');
+    expect(api.log.last.$2['options'], isNot(contains('grandBondMode')));
+    expect(find.text('另存并打开'), findsOneWidget);
+    expect(find.text('冠位满绊轮换'), findsNothing);
+    await click(t, '关闭');
+  });
+
+  testWidgets(
+    'Grand replay presents the selected effect, CEs and damage without save',
+    (t) async {
+      api.registeredGrand = true;
+      await start(t, api);
+      await click(t, '编队工坊');
+      await click(t, '组队助手');
+      await click(t, '自动配队');
+      await t.enterText(find.byType(TextField).first, '94145437');
+      await click(t, '关卡资料');
+      await click(t, '按本人预设');
+      await click(t, '比较两种效果');
+      await click(t, '搜索队伍');
+      expect(api.log.last.$2['options']['grandBondMode'], 'auto');
+      for (final text in [
+        '通过 2 组',
+        '本人冠位 · 1 号位　测试剑士',
+        '羁绊礼装效果 · 初始 NP 50%（请在游戏内核对）',
+        '职阶刻痕 51 格　冠位刻痕 8 格',
+        '普通礼装　测试礼装 · Lv.100 · 满破',
+        '羁绊礼装　礼装 #10 · Lv.80 · 满破',
+        '报酬礼装　未装备',
+        '第 1 回合（按初始站位）',
+        '3 号位技能 1 给 1 号位 → 换人 3 ↔ 4 → 御主技能 1 → 4 号位技能 2 给 1 号位 → 1 号位宝具',
+        '135000 / 126000',
+        '不能另存作业',
+      ]) {
+        expect(find.textContaining(text), findsOneWidget, reason: text);
+      }
+      expect(find.textContaining('未验证伤害'), findsNothing);
+      expect(find.text('另存并打开'), findsNothing);
+      expect(find.text('冠位满绊轮换'), findsNothing);
+      await click(t, '关闭');
+      expect(api.log.map((e) => e.$1), isNot(contains('farm_prepare')));
+    },
+  );
+
+  for (final rotate in [false, true]) {
+    testWidgets(
+      'Grand replay prepares ${rotate ? "rotation" : "fixed battle"} without starting',
+      (t) async {
+        api.registeredGrand = api.executableGrand = true;
+        Json? request;
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = const Size(1200, 850);
+        addTearDown(t.view.reset);
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => TextButton(
+                  onPressed: () async {
+                    request = await farmTeam(
+                      ctx,
+                      m,
+                      step: {'runs': 2, 'questId': 94145437, 'phase': 1},
+                    );
+                  },
+                  child: const Text('打开'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await click(t, '打开');
+        await click(t, '关卡资料');
+        expect(find.text('按本人预设'), findsOneWidget);
+        expect(find.text('周常与轮换'), findsNothing);
+        await click(t, '确认使用日服敌方数据');
+        await click(t, '搜索队伍');
+        expect(api.log.last.$2['options']['grandBondMode'], 'preset');
+        expect(find.text('冠位满绊轮换'), findsOneWidget);
+        expect(find.text('另存并打开'), findsOneWidget);
+        if (rotate) {
+          await click(t, '冠位满绊轮换');
+          expect(find.text('自动周常'), findsNothing);
+          expect(find.textContaining('共需 80 AP 和 2 个风暴罐'), findsOneWidget);
+          expect(
+            t.widget<TextField>(find.byType(TextField).last).controller!.text,
+            '0',
+          );
+          await t.enterText(find.byType(TextField).first, '80');
+          await click(t, '带入任务中心');
+          expect(find.textContaining('上限不足'), findsOneWidget);
+          expect(request, isNull);
+          await t.enterText(find.byType(TextField).last, '2');
+          await click(t, '带入任务中心');
+          expect(request?['kind'], 'farm_rotate');
+          final options = request!['options'];
+          expect(options['count'], 2);
+          expect(options['questId'], 94145437);
+          expect(options['maxAP'], 80);
+          expect(options['maxStormPods'], 2);
+          expect(options['rotation'], 'reserve');
+          expect(options['jpEnemyHashes'], {'94145437': 'sample'});
+          expect(options, isNot(contains('grandClass')));
+          expect(options, isNot(contains('grandBondMode')));
+          expect(api.log.map((e) => e.$1), isNot(contains('farm_prepare')));
+        } else {
+          await click(t, '另存并打开');
+          expect(request?['kind'], 'battle');
+          expect(request?['hash'], 'version');
+          expect(request?['options']['stopOnBondMax'], true);
+          expect(request?['options'], isNot(contains('maxStormPods')));
+          expect(
+            api.log.singleWhere((e) => e.$1 == 'farm_prepare').$2['searchId'],
+            'mock',
+          );
+        }
+        expect(api.log.map((e) => e.$1), isNot(contains('start_job')));
+      },
+    );
+  }
+
+  testWidgets(
+    'Using a saved Grand project keeps its verified count and automatic formation',
+    (t) async {
+      api.executableGrand = true;
+      await start(t, api);
+      await click(t, '方案库');
+      await t.tap(find.byTooltip('在工坊编辑'));
+      await t.pumpAndSettle();
+      await click(t, '检查方案');
+      await click(t, '用于周回');
+      await click(t, '预检任务');
+      final request = api.log.singleWhere((e) => e.$1 == 'preview_job').$2;
+      expect(request['options']['count'], 2);
+      expect(request['options']['automatic'], true);
+      expect(request['options']['stopOnBondMax'], true);
+      expect(request['options'], isNot(contains('maxStormPods')));
+      await click(t, '返回修改');
+      expect(api.log.map((e) => e.$1), isNot(contains('start_job')));
+    },
+  );
 
   testWidgets('nested dynamic rule editor retains action data and conditions', (
     t,

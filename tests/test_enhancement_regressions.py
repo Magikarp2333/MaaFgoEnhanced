@@ -29,20 +29,20 @@ def job(image, *, success=True):
 
 
 class FreshFrameTests(unittest.TestCase):
-    def test_copy_inspection_uses_a_stationary_hold_without_selecting(self):
-        ctx = self.action.context
-        ctx.run_task = Mock(return_value=NS(status=NS(succeeded=True)))
-        self.action.controller.info = {"type": "adb", "input_methods": 1}
-        self.action.sx = self.action.sy = 1.
-        info = servant_copy.CopyInfo(65, 65, 4, 10, 11)
-        with patch.object(self.action, "_shot"), patch.object(servant_copy, "read_detail", return_value=info):
-            self.assertEqual(servant_copy.inspect_at(self.action, (363, 285)), info)
-        node = "羁绊补齐-打开从者详情"
-        first = ctx.run_task.call_args_list[0]
-        self.assertEqual(first.args, (node,))
-        self.assertEqual(first.kwargs["pipeline_override"][node]["action"], {
-            "type": "Swipe", "param": {"begin": [363, 285, 1, 1], "end": [363, 285, 1, 1], "duration": 3000}})
-        self.action.controller.post_click.assert_not_called()
+    def test_copy_selection_uses_only_two_list_images_without_inputs(self):
+        a = self.action
+        a.sx = a.sy = 1.
+        a.context.run_task = Mock()
+        a._shot = Mock(return_value=a.controller.cached_image)
+        a._formation_ocr_line = Mock(side_effect=lambda image, roi: {
+            (1060, 0): "从者选择", (367, 204): "65/65"}.get(roi[:2], ""))
+        rows = [(.99, (363, 285), "f_5044003.png")]
+        point, info = servant_copy.choose(a, (), (65, 4, None), Mock(return_value=rows), .88, allow_single=True)
+        self.assertEqual((point, info.level), ((363, 285), 65))
+        self.assertEqual(a._shot.call_count, 2)
+        a.context.run_task.assert_not_called()
+        a.controller.post_click.assert_not_called()
+        a.controller.post_swipe.assert_not_called()
 
     def test_detail_press_is_stationary_only_for_adb_shell(self):
         point = [363, 285, 1, 1]
@@ -103,17 +103,16 @@ class FreshFrameTests(unittest.TestCase):
 
 
 class ExactSelectionTests(unittest.TestCase):
-    def test_grey_star_highlights_are_not_ambiguous_or_blank(self):
-        frame = np.full((720, 1280, 3), 50, np.uint8)
-        self.assertIsNone(servant_copy._ascension(frame))
-        for x in (789, 819, 849, 879):
-            frame[288:291, x-3:x+3] = [154, 152, 154]
-            frame[291:294, x-3:x+3] = [114, 115, 114]
-        self.assertEqual(servant_copy._ascension(frame), 0)
-        frame[288:294, 786:792] = [137, 222, 217]
-        self.assertEqual(servant_copy._ascension(frame), 1)
-        frame[288:294, 846:852] = [137, 222, 217]
-        self.assertIsNone(servant_copy._ascension(frame))
+    def test_ascension_boundary_requires_evidence_of_visible_cap(self):
+        from battle.perception.formation_training import level_proves_ascension
+        limits = [dict(limitCount=i, lvMax=25+10*i) for i in range(5)]
+        self.assertFalse(level_proves_ascension(limits, 55, 4))
+        self.assertFalse(level_proves_ascension(limits, 55, 3))
+        self.assertTrue(level_proves_ascension(limits, 55, 3, 55))
+        self.assertTrue(level_proves_ascension(limits, 55, 4, 65))
+        self.assertTrue(level_proves_ascension(limits, 1, 0))
+        self.assertFalse(level_proves_ascension(limits, 1, 4, 65))
+        self.assertFalse(level_proves_ascension(limits, 65, 3, 55))
 
     def test_bound_plan_never_replaces_unknown_card_by_generic_fallback(self):
         score = Confidence(.99, "composed_card")
@@ -131,56 +130,53 @@ class ExactSelectionTests(unittest.TestCase):
             self.assertFalse(verdict.ok)
             self.assertTrue(verdict.fatal)
 
-    def test_duplicate_selection_requires_unique_detail_and_stable_page(self):
+    @patch.object(servant_copy.time, "sleep")
+    def test_duplicate_selection_requires_unique_visible_candidate_and_stable_page(self, _sleep):
         a = Mock(sx=1., sy=1.)
         a.context.tasker.stopping = False
+        a._shot.return_value = np.zeros((720, 1280, 3), np.uint8)
         rows = [(.991, (551, 285), "f_5044000.png"), (.977, (363, 285), "f_5044003.png")]
-        target = servant_copy.CopyInfo(65, 65, 4, 10, 11)
-        other = servant_copy.CopyInfo(40, 45, 2, 10, 11)
-        full = servant_copy.CopyInfo(65, 65, 4, 10, 10)
-        for infos, spec, expected in (
-            ([target, other], (65, 4, None), (363, 285)),
-            ([target, full], (65, None, None), None),
-            ([target, target], (65, 4, "f_5044000.png"), (551, 285)),
-            ([target, target, target], (65, 4, None), None),
-            ([target, full], (65, 1, None), None),
+        for right, spec, expected in (
+            ("40/45", (65, 4, None), (363, 285)),
+            ("", (65, None, None), None),
+            ("65/65", (65, 4, "f_5044000.png"), (551, 285)),
+            ("65/65", (65, 4, None), None),
+            ("65/65", (1, 0, None), None),
         ):
-            with patch.object(servant_copy, "inspect_at", side_effect=infos):
-                if expected:
-                    chosen, _ = servant_copy.choose(a, (), spec, Mock(return_value=rows), .88)
-                    self.assertEqual(chosen, expected)
-                else:
-                    with self.assertRaises(ValueError):
-                        servant_copy.choose(a, (), spec, Mock(return_value=rows), .88)
-        with patch.object(servant_copy, "inspect_at", return_value=target):
-            with self.assertRaisesRegex(ValueError, "发生变化"):
-                servant_copy.choose(a, (), (65, 4, None), Mock(side_effect=[rows, rows, rows[:1]]), .88)
+            a._formation_ocr_line.side_effect = lambda image, roi: {
+                (1060, 0): "从者选择", (367, 204): "65/65", (555, 204): right}.get(roi[:2], "")
+            if expected:
+                chosen, _ = servant_copy.choose(a, (), spec, Mock(return_value=rows), .88)
+                self.assertEqual(chosen, expected)
+            else:
+                with self.assertRaises(ValueError):
+                    servant_copy.choose(a, (), spec, Mock(return_value=rows), .88)
+        with self.assertRaisesRegex(ValueError, "不稳定"):
+            servant_copy.choose(a, (), (65, 4, None), Mock(side_effect=[rows, rows[:1]]), .88)
         a.controller.post_click.assert_not_called()
+        a.context.run_task.assert_not_called()
 
-    def test_changed_level_or_conflicting_shared_bond_after_selection_is_rejected(self):
+    def test_changed_level_after_selection_is_rejected(self):
         a = f.AutoFormationFromChaldea()
-        a.sx = a.sy = 1.
-        a._selected_copies = {5: servant_copy.CopyInfo(65, 65, 4, 10, 11)}
-        a._confirmed_now = Mock(return_value=True)
-        for observed in (servant_copy.CopyInfo(1, 25, 0, 10, 11), servant_copy.CopyInfo(65, 65, 4, 10, 10)):
-            with patch.object(servant_copy, "inspect_at", return_value=observed):
-                with self.assertRaisesRegex(ValueError, "不一致"):
-                    a._verify_selected_copy(5)
+        a.expected = [{}]*5 + [dict(slot=5, copy_spec=(65, None, None))]
+        a._selected_copies = {5: servant_copy.SelectedCopy(40, 45, "f_5044003.png")}
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            a._verify_selected_copy(5)
 
     def test_confirmed_copy_rechecks_its_slot_and_equipment(self):
         a = f.AutoFormationFromChaldea()
-        a._selected_copies = {5: servant_copy.CopyInfo(65, 65, 4, 10, 11)}
-        a.expected = [{}] * 5 + [{"copy_spec": (65, 4, "f_5044003.png"), "equip_id": 9403990}]
-        a.auto_equip = True
-        layout = [{}] * 5 + [{"template": "f_5044000.png"}]
+        a._overview_members = {5: "f_5044003.png"}
+        a.expected = [{}]*5 + [dict(kind="LOCAL", svt_id=504400, equip_id=9403990)]
+        a._shot = Mock()
+        layout = [{}]*5 + [dict(kind="LOCAL", svt_id=504400, template="f_5044000.png")]
         with self.assertRaisesRegex(ValueError, "头像"):
             a._verify_copy_layout(layout)
         layout[5]["template"] = "f_5044003.png"
-        a._equip_matches_slot_stable = Mock(side_effect=[(False, None), (True, None)])
+        a._farm_equip_matches = Mock(side_effect=[False, True])
         with self.assertRaisesRegex(ValueError, "礼装"):
             a._verify_copy_layout(layout)
         a._verify_copy_layout(layout)
-        a._equip_matches_slot_stable.assert_called_with(5, 9403990)
+        a._farm_equip_matches.assert_called_with(a._shot.return_value, 5, check_star=False)
 
 
 class ReportingTests(unittest.TestCase):

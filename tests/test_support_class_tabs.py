@@ -118,6 +118,42 @@ class SupportClassTabActionTests(unittest.TestCase):
         self.assertEqual(guard.upgraded_marker.call_args_list, [call(latest, 0, 180), call(first, 0, 180)])
         self.action._check_active_skills.assert_called_once_with(first, 0, 180, [10, 10, 10])
 
+    def _select_merlin_cn(self, markers, *, tapped=True):
+        self.servant_map["500800"] = {"images": ["f_5008000.png"]}
+        self.context.attach.update(servant="500800", require_merlin_plus=True, max_swipes_before_refresh=1)
+        self.context.fail_entry = "助战刷新"
+        self.action._tap.return_value = tapped
+        self.action._match_view = Mock(return_value="active")
+        del self.action._record_selected_support
+
+        def portrait(*args):
+            self.action._matched_face_evidence = (.98, "f_5008000.png")
+            return True
+
+        self.action._match_servant.side_effect = portrait
+        guard = NS(upgraded_marker=Mock(side_effect=markers))
+        with patch.dict(sys.modules, {"merlin_skill_guard": guard}), \
+                patch.object(support, "_resolve_resource_package", return_value="cn"):
+            return self.run_search().success
+
+    def test_merlin_cn_records_only_after_second_marker_and_level_ten_check(self):
+        self.assertTrue(self._select_merlin_cn([True, True]))
+        checks = self.action._check_active_skills.call_args_list
+        self.assertEqual([args.args[-1] for args in checks], [[0, 10, 0]] * 2)
+        self.assertEqual(self.action._shot_base.call_count, 3)
+        self.assertEqual(support.sessions.take_merlin_plus_face(
+            self.context.root, self.context.token), "f_5008000.png")
+
+    def test_merlin_cn_marker_lost_before_tap_prevents_selection(self):
+        self.assertFalse(self._select_merlin_cn([True, False, False, False]))
+        self.assertEqual(self.context.entries, ["助战刷新"])
+        self.assertEqual(self.action._tap.call_count, 3)  # 只有职阶页签。
+        self.assertFalse(support.sessions.take_merlin_plus_face(self.context.root, self.context.token))
+
+    def test_merlin_cn_unconfirmed_tap_records_no_evidence(self):
+        self.assertFalse(self._select_merlin_cn([True, True], tapped=False))
+        self.assertFalse(support.sessions.take_merlin_plus_face(self.context.root, self.context.token))
+
     def test_chaldea_attach_selects_mix_and_preserves_all_friend_requirements(self):
         self.context.attach.update({FLAG: True, "chaldea_enabled": True, "chaldea_import_source": "fixture"})
         with patch.object(support, "fetch_share_data", return_value=(self.share(), None, None)), \

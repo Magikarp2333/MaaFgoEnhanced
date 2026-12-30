@@ -23,6 +23,7 @@ import test_bond_flame_framework as flame
 from auto_battle_repeat_action import AutoBattleRepeatAction
 from battle.runtime.bond_stop_state import bond_stops
 from bond_rotation_action import OnlyQuest, RotateBondFormation, _RotationEdit
+from bond_rotation_inspect import BondRecord
 from bond_stop_action import NativeBondMax, NativeBondRotationPending, NativeBondUpgradeContinue
 
 with patch.object(AgentServer, "context_sink", lambda: lambda cls: cls):
@@ -82,7 +83,8 @@ class RotationRoutingTests(unittest.TestCase):
             cls.source.update(json.loads((ROOT / f"assets/resource/base/pipeline/{name}.json").read_text("utf8")))
 
     def replay(self, *, support=SUPPORTS[-1], route=PREVIOUS, reason="bond_max", left=True, succeeds=True,
-               allow_adjust=True, close_template="close_botton", stop_max=True, flame_pages=None, flame_only=False):
+               allow_adjust=True, close_template="close_botton", stop_max=True, flame_pages=None, flame_only=False,
+               local_pair=None):
         temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch("bond_stop_action.Path", side_effect=lambda value: temp / value))
         # 真实结算模板、左右按钮和关卡定位。两个信息图标同时出现时，应只按“上次执行”定位。
@@ -209,6 +211,8 @@ class RotationRoutingTests(unittest.TestCase):
         override[REPEAT] = {"action": {"param": {"custom_action_param": {"battle_count": 2, "chaldea_share": plan}}}}
         if flame_pages:
             # 结果栏第 5 列对应编队第 6 位。
+            records = {roster[5]: BondRecord(local_pair)} if local_pair else {}
+            self.enterContext(patch("bond_rotation_inspect.local_bond_records", return_value=records))
             override["梦火-等待演出"] = {"pre_delay": 0, "post_delay": 0}
             if flame_only:
                 plan.pop("maaBondRotation")
@@ -285,10 +289,12 @@ class RotationRoutingTests(unittest.TestCase):
             self.assertFalse(saved)
         return seen, clicks
 
-    def replay_flame(self, *, raised, flame_only=False):
-        route = [] if flame_only else [flame.DETAIL, flame.CLOSE]
-        route += [flame.DETAIL, flame.OPEN, flame.ASK]
-        if raised:
+    def replay_flame(self, *, raised, flame_only=False, local_pair=(11, 11)):
+        # 编队复核本身不打开详情。只有进入道具流程才允许一次长按。
+        route = [flame.DETAIL, flame.OPEN, flame.ASK]
+        if not flame_only and local_pair is None:
+            route = []
+        elif raised:
             route += [flame.SUBMIT, flame.DISMISS, flame.BACK, flame.CLOSE]
         else:
             route.append((flame.SUBMIT[0], "confirm"))
@@ -297,16 +303,16 @@ class RotationRoutingTests(unittest.TestCase):
             frames["before"][448:504, 817:941] = 0
         pages = flame.Pages(frames, route)
 
-        # 回放页没有肖像。只替代肖像识别，保留正式的站位核对、羁绊读数和开放流程。
+        # 回放页没有肖像。模拟肖像与本地库存，保留站位核对和梦火流程。
         def layout(edit):
             return [dict(row, score=.99) for row in edit.expected]
 
         with patch.object(_RotationEdit, "_detect_slots_stable", layout):
             seen, clicks = self.replay(flame_pages=pages, succeeds=raised, flame_only=flame_only,
-                                       stop_max=not flame_only)
+                                       stop_max=not flame_only, local_pair=None if flame_only else local_pair)
         self.assertEqual(len(clicks), 2)
         self.assertEqual(len(pages.presses), len(route), pages.presses)
-        self.assertIs(pages.image, pages.frames_by_name[route[-1][1]])
+        self.assertIs(pages.image, pages.frames_by_name[route[-1][1] if route else "team"])
         self.assertNotIn(CONTINUE, seen)
         return seen
 
@@ -318,6 +324,12 @@ class RotationRoutingTests(unittest.TestCase):
     def test_flame_only_enters_detail_once_with_unreadable_level(self):
         seen = self.replay_flame(raised=True, flame_only=True)
         self.assertEqual(seen.count(BATTLE), 2)
+
+    def test_max_alone_cannot_authorize_flame(self):
+        seen = self.replay_flame(raised=False, local_pair=None)
+        self.assertEqual(seen.count(BATTLE), 1)
+        self.assertEqual(seen[-1], ADJUST)
+        self.assertNotIn("进本-实际点击队伍确认", seen)
 
     def test_unverified_flame_blocks_second_battle_even_when_swap_enabled(self):
         seen = self.replay_flame(raised=False)

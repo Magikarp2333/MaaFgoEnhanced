@@ -115,6 +115,18 @@ def common_team_catalog() -> dict:
     })
 
 
+def grand_quest_class(quest_id, phase):
+    """Match local quest IDs including reruns. Enemy classes do not define the party."""
+    groups = {row["classId"] for row in _catalogue()["quests"]
+              if row["phase"] == phase and quest_id in row["questIds"]}
+    # The two EX groups share some non-farming quest IDs.
+    if groups == {"ex1", "ex2"}:
+        return "extra"
+    if len(groups) > 1:
+        raise CommonTeamsError("common_teams_catalogue", "冠位关卡目录中的职阶冲突，请核对关卡编号。")
+    return next(iter(groups), None)
+
+
 class _ChaldeaRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         target = urllib.parse.urlsplit(newurl)

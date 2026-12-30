@@ -26,7 +26,7 @@ class OrdinaryOverviewTests(unittest.TestCase):
         a = self.a = f.AutoFormationFromChaldea()
         a.sx = a.sy = 1.
         a._cn_copy_list = a.auto_equip = True
-        a.farm_strict = a.trial_grand_slot_repair_enabled = False
+        a.farm_strict = a.farm_grand = a.trial_grand_slot_repair_enabled = False
         a.use_support_substitution = False
         a.context = self.ctx
         a._init_paths = a._load_equip_database = Mock()
@@ -77,6 +77,27 @@ class OrdinaryOverviewTests(unittest.TestCase):
         self.members[0].update(lv=100, ceId=1)
         self.check_read_only()
         self.a._match_equip.assert_not_called()
+
+    def test_exact_face_and_equip_card_do_not_require_reading_equip_level(self):
+        self.members[0].update(lv=100, maaCopyFace="f_3048003.png",
+                               equip1={"id": 9401970, "lv": 100})
+        self.layout[0]["template"] = "f_3048003.png"
+        self.check_read_only()
+        self.assertEqual(self.a._match_equip.call_count, 2)
+        servant_level = (f.EQUIP_TEAM_ROIS[0][0], 520, 52, 34)
+        self.assertEqual([call.args[1] for call in self.a._formation_ocr_line.call_args_list],
+                         [servant_level, servant_level])
+        self.ctx.run_task.assert_not_called()
+
+    def test_ordinary_max_level_needs_no_download_or_detail(self):
+        self.members[0].update(lv=100, limitCount=4)
+        with patch("battle_editor.farm.laplace.PublicData.get", side_effect=ValueError("offline")):
+            self.check_read_only()
+
+    def test_missing_ascension_table_cannot_prove_intermediate_stage(self):
+        from battle.perception.formation_training import level_proves_ascension
+        self.assertFalse(level_proves_ascension({"lvMax": 90}, 70, 3))
+        self.assertFalse(level_proves_ascension({"lvMax": 90}, 80, 4))
 
     def test_empty_slot_already_seen_twice_needs_no_extra_frames(self):
         self.members[0].update(lv=100, maaEmptyEquip=True)

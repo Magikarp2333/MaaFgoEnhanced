@@ -9,6 +9,11 @@ MISSION_TABLES = {
     "userEventMissionFix": "missionId num",
     "userEventMissionConditionDetail": "conditionDetailId missionTargetId progressNum",
 }
+GRAND_TABLES = {
+    "userSvtGrand": "grandGraphId userSvtId svtId equipTarget1 equipTarget2 equipTarget3 script",
+    "userClassBoardSquare": "classBoardBaseId classBoardSquareIds classBoardUnlockSquareIds",
+    "userClassStatistics": "classId type typeVal",
+}
 TABLES = {
     "userGame": "friendCode userId rkchannel qp",
     "userSvt": CARD,

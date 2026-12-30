@@ -34,6 +34,50 @@ def extract_equip(item):
     return equip_id, bool(limit_break)
 
 
+def farm_grand_preset(data):
+    """出击和重新读取作业时核对同一份本人冠位预设。助战可与本人同 ID。"""
+    meta = data.get("_maaFarm")
+    proof = meta.get("grand") if isinstance(meta, dict) else None
+    if (not isinstance(proof, dict) or proof.get("verified") is not True
+            or proof.get("switchRequired") is not False or proof.get("bondMode") not in ("np50", "bond")
+            or type(proof.get("grandGraphId")) is not int or not 10001 <= proof["grandGraphId"] <= 10011
+            or type(proof.get("slot")) is not int or not 1 <= proof["slot"] <= 6):
+        raise FormationPlanError("冠位作业缺少已核验的本人预设，或仍需手动切换羁绊礼装效果")
+    team = data.get("team")
+    parts = [team.get(key) if isinstance(team, dict) else None for key in ("onFieldSvts", "backupSvts")]
+    if not all(isinstance(part, list) and len(part) == 3 for part in parts):
+        raise FormationPlanError("冠位作业需要完整的六人阵容")
+    rows = parts[0] + parts[1]
+    if (not all(isinstance(m, dict) and type(m.get("svtId")) is int and m["svtId"] > 0
+                and m.get("supportType") in ("none", "friend") for m in rows)
+            or sum(m.get("supportType") == "friend" for m in rows) != 1):
+        raise FormationPlanError("冠位作业需要六位指定从者和唯一指定助战")
+    for slot, member in enumerate(rows, 1):
+        if member.get("supportType") == "friend":
+            if slot == proof["slot"] or member.get("maaSwapCE"):
+                raise FormationPlanError("冠位作业不能用助战替代本人冠位或互换助战礼装")
+        elif bool(member.get("grandSvt")) != (slot == proof["slot"]):
+            raise FormationPlanError("本人冠位从者位置与方案不符")
+        for key in ("equip1", "equip2", "equip3"):
+            ce = member.get(key)
+            if ce is not None and (not isinstance(ce, dict) or ce.get("candidates")):
+                raise FormationPlanError("冠位作业不能替换已核验的礼装")
+    owner = rows[proof["slot"] - 1]
+    board = owner.get("classBoardData")
+    if (owner.get("grandSvt") is not True or type(proof.get("svtId")) is not int or owner["svtId"] != proof["svtId"]
+            or not isinstance(board, dict) or board.get("grandBondEquipSkillChange") is not (proof["bondMode"] == "np50")):
+        raise FormationPlanError("本人冠位从者或羁绊效果与方案不符")
+    for key in ("equip1", "equip2", "equip3"):
+        ce = owner.get(key)
+        if (not isinstance(ce, dict) or type(ce.get("id")) is not int or ce["id"] <= 0
+                or type(ce.get("lv")) is not int or not 1 <= ce["lv"] <= 100
+                or type(ce.get("limitBreak")) is not bool
+                or proof.get(key) != {k: ce[k] for k in ("id", "lv", "limitBreak")}
+                or any(type(proof[key][k]) is not type(ce[k]) for k in ("id", "lv", "limitBreak"))):
+            raise FormationPlanError(f"本人冠位 {key} 的礼装、等级或满破状态与预设不符")
+    return proof
+
+
 def build_expected(share_data, servant_info, *, read_equip=extract_equip) -> list[dict]:
     """前排、候补分别填充至三格，保留旧礼装字段及同名副本、冠位要求。"""
     if not isinstance(share_data, dict):

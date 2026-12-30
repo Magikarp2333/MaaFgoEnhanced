@@ -12,6 +12,7 @@ from agent.battle_editor.farm.search import candidates
 
 ROOT = Path(__file__).resolve().parents[1]
 ARC, MORGAN, FOX, OBERON, CASTORIA, IBUKI = 2300500, 704000, 604200, 2800100, 504500, 704300
+TONELICO, RULER_SKADI, KUKULKAN = 505300, 901400, 2501100
 KALEIDOSCOPE, PAINTING, GRAIL = 9400340, 9403340, 9400480
 
 
@@ -90,6 +91,53 @@ class FarmSearchTests(unittest.TestCase):
         self.assertTrue(routes)
         self.assertIsNone(routes[0]["team"][0].get("equip1"))
         self.assertTrue(any(s["team"][0].get("equip1", {}).get("id") == GRAIL for s in routes))
+
+    def test_grand_caster_filters_support_and_swap_before_trial_budget(self):
+        box = roster((TONELICO, CASTORIA, ARC, OBERON), CASTORIA)
+        box["supports"].append(member(FOX))
+        original = copy.deepcopy(box)
+        for quest, options in (
+            (waves(1), {"grandClass": "caster"}),
+            (dict(waves(1), id=94151247, phase=1), {}),
+            (dict(waves(1), id=94151207, phase=1), {}),
+        ):
+            with self.subTest(quest=quest.get("id")):
+                options["attacker"] = TONELICO
+                plans = list(candidates(box, quest, self.catalog, options))
+                self.assertTrue(plans)
+                for plan in plans:
+                    self.assertCountEqual([(m["svtId"], m["supportType"]) for m in plan["team"]],
+                                          [(TONELICO, "none"), (CASTORIA, "none"), (CASTORIA, "friend")])
+                limited = list(candidates(box, quest, self.catalog, dict(options, maxTrials=1)))
+                self.assertEqual(limited, plans[:1])
+        self.assertEqual(box, original)
+
+    def test_grand_class_never_relaxes_missing_attacker_or_support(self):
+        for box, attacker in (
+            (roster((TONELICO, CASTORIA, ARC), CASTORIA), ARC),
+            (roster((TONELICO, CASTORIA), FOX), TONELICO),
+        ):
+            with self.subTest(attacker=attacker):
+                self.assertTrue(self.routes(box, count=1, attacker=attacker))
+                self.assertFalse(self.routes(box, count=1, attacker=attacker, grandClass="caster"))
+
+    def test_manual_class_cannot_override_known_grand_quest(self):
+        box = roster((ARC, RULER_SKADI), RULER_SKADI)
+        quest = dict(waves(1), id=94151247, phase=1)
+        self.assertFalse(list(candidates(box, quest, self.catalog, {"grandClass": "ex1"})))
+
+    def test_grand_extra_groups_and_combined_extra(self):
+        for attacker, helper, allowed in (
+            (ARC, RULER_SKADI, {"ex1", "extra"}),
+            (KUKULKAN, OBERON, {"ex2", "extra"}),
+            (ARC, OBERON, {"extra"}),
+            (TONELICO, CASTORIA, set()),
+        ):
+            box = roster((attacker, helper), helper)
+            for group in ("ex1", "ex2", "extra"):
+                with self.subTest(attacker=attacker, helper=helper, group=group):
+                    plans = self.routes(box, count=1, attacker=attacker, grandClass=group)
+                    self.assertEqual(bool(plans), group in allowed)
 
     def test_partial_two_wave_and_distinct_outputs(self):
         box = roster((ARC, FOX, MORGAN))

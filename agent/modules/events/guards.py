@@ -6,7 +6,6 @@ LIMIT = 9_800_000_000
 NODES = ("作战成功_结束战斗", "作战成功_结束战斗_继续")
 ROI = (920, 580, 340, 120)
 ACTION = "raid_loot_guard"
-MERLIN_SWIPES = 5
 
 
 def require(test, reason):
@@ -59,40 +58,11 @@ def verify_balance(balance, previous, *, limit):
         require(previous is None or balance > previous, "重复结算或持有量子未递增")
 
 
-def verify_merlin_party(slots):
+def verify_merlin_party(slots, expected_face):
+    require(len(slots) == 6, "编队号位不全，停止出击")
     third = slots[2]
     require(third.slot == 3 and third.status == "identified" and third.servant_id == "500800"
-            and third.is_support is True and sum(s.is_support is True for s in slots) == 1,
+            and all(s.is_support is (index == 2) for index, s in enumerate(slots)),
             "三号位未核实为唯一助战梅林，停止出击")
-
-
-def merlin_detail(score_at, brightness, locate_row):
-    """Return None for an uncertain page, False for no match, or the matched skill row and score.
-
-    Query the close button and servant details before looking for skill 2. Read each part of
-    the row at the same shift. An arrow from the support list alone cannot authorize entry.
-    """
-    if (score_at(1142, 5, 108, 55) < .95 or
-            score_at(1183, 62, 68, 25) < .92 or
-            score_at(4, 5, 67, 71) < .94 or
-            score_at(500, 104, 167, 60) < .90 or
-            brightness() < 175):
-        return None
-    score, left, top = locate_row()
-    shift = top + 176 - 188
-    if (score < .93 or abs(left - 31) > 2 or
-            score_at(535, 191, 76, 28, shift) < .89 or  # 第二技能
-            score_at(847, 189, 27, 29, shift) < .90 or  # A+
-            score_at(927, 189, 41, 30, shift) < .90 or  # 10
-            score_at(968, 188, 34, 31, shift) < .89):   # 强化标识
-        return False
-    return top + 176, score
-
-
-def stable_merlin(previous, value):
-    """Only two consecutive matching readings may request a swipe or pass the detail check."""
-    if value is False and previous is False:
-        return False
-    if value and previous and abs(value[0] - previous[0]) <= 2:
-        return min(value[1], previous[1])
-    return None
+    require(expected_face and third.matched_template.rsplit("/", 1)[-1] == expected_face,
+            "三号位头像与本场助战选择不符，停止出击")

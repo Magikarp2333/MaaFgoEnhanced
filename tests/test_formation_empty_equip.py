@@ -36,6 +36,18 @@ class ExplicitEmptyEquipTests(unittest.TestCase):
         self.empty[455:495, 530:540] = 140
         a._shot = Mock(return_value=self.occupied)
 
+    def test_colored_background_requires_both_edges_of_empty_diamond(self):
+        frame = self.empty.copy()
+        slot = frame[436:516, 854:1041]
+        slot[:] = (67, 80, 106)
+        slot[:12] = (76, 85, 96)
+        self.assertFalse(self.action._is_empty_equip_slot(frame, 4))
+        for direction in (-1, 1):
+            for y in range(50, 68):
+                x = 95 + direction * round((68 - y) * .75)
+                slot[y, x-1:x+2] = 145
+            self.assertEqual(self.action._is_empty_equip_slot(frame, 4), direction == 1)
+
     def test_local_import_and_validation_preserve_empty_request(self):
         data = team(maaEmptyEquip=True)
         with tempfile.TemporaryDirectory() as tmp:

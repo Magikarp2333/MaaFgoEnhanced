@@ -24,10 +24,10 @@ sys.path[:0]=[str(Path('agent').resolve()),str(Path('agent/custom').resolve())]
 import formation_action as f, bond_completion_action as b, inventory_scan_action as i, box_action as box
 from battle.runtime import runtime as r
 print('BUDGETS='+json.dumps([f.FORMATION_LOAD_SECONDS,f.SLOT_LAYOUT_VERIFY_TIMEOUT_SECONDS,f.FORMATION_CONFIRM_APPEAR_TIMEOUT_SECONDS,
-    b.SERVANT_BOND_OCR_TIMEOUT_SECONDS,b.COST_VERIFY_TIMEOUT_SECONDS,i.ICON_LAYOUT_TRANSITION_TIMEOUT_SECONDS,
+    b.SERVANT_SLOT_VERIFY_TIMEOUT_SECONDS,b.COST_VERIFY_TIMEOUT_SECONDS,i.ICON_LAYOUT_TRANSITION_TIMEOUT_SECONDS,
     box.LJBH_NAV_TIMEOUT,r._SKILL_ANIM_TIMEOUT_S,r.AutoBattleRuntime._wait_until_enemy_targeted.__defaults__[0]]))
 """
-        for platform, expected in [("desktop", [3,5,3,5,5,2,10,60,3]), ("android", [5,30,4,30,20,8,20,60,20])]:
+        for platform, expected in [("desktop", [3,5,3,6,5,2,10,60,3]), ("android", [5,30,4,20,20,8,20,60,20])]:
             with self.subTest(platform=platform):
                 env = dict(os.environ, MAAFGO_PLATFORM=platform, PYTHONUTF8="1")
                 output = subprocess.check_output([sys.executable, "-X", "utf8", "-c", script], cwd=ROOT, env=env, text=True)
@@ -151,18 +151,14 @@ print('BUDGETS='+json.dumps([f.FORMATION_LOAD_SECONDS,f.SLOT_LAYOUT_VERIFY_TIMEO
             self.assertEqual(action._read_cost_consistent(), (100, 114))
         self.assertEqual(action._ocr_cost_once.call_count, 2)
 
-    def test_bond_ocr_allows_nested_stability_checks(self):
+    def test_bond_evidence_never_waits_for_detail_ocr(self):
         action = bond.CompleteBondFormation()
-        action.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
-        now, sleep = self.clock()
-        def ocr():
-            now[0] += 6
-            return ("available", "1234")
-        action._read_servant_bond_state_once = Mock(side_effect=ocr)
-        # 内层两帧一致后，外层还须再确认一次，总计至少三轮。
-        with patch.object(bond, "SERVANT_BOND_OCR_TIMEOUT_SECONDS", 30), patch.object(bond.time, "monotonic", lambda: now[0]), patch.object(bond.time, "sleep", sleep):
-            self.assertEqual(action._read_servant_bond_state(), ("available", "1234"))
-        self.assertEqual(action._read_servant_bond_state_once.call_count, 3)
+        action._bond_states = {303200: "available"}
+        action._shot = Mock(side_effect=AssertionError("羁绊记录无需打开详情或读屏"))
+        with patch.object(bond.time, "sleep") as sleep:
+            self.assertEqual(action._check_new_servant_bond(2, {"id": "303200"}), "available")
+            self.assertEqual(action._check_new_servant_bond(3, {"id": "301200"}), "failed")
+        sleep.assert_not_called()
 
     def test_wait_still_returns_immediately_when_stopped(self):
         action = formation.AutoFormationFromChaldea()

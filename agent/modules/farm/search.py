@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from itertools import combinations, product, zip_longest
 from typing import Callable
 
+from .team import class_pool
+
 
 @dataclass(frozen=True)
 class SearchData:
@@ -124,7 +126,7 @@ def _unit(row, friend, meta, data):
     growth = data.planner_data()["servants"].get(str(sid), {}).get("atkGrowth", [])
     attack = growth[row["lv"] - 1] if 1 <= row["lv"] <= len(growth) else row["lv"] * 100
     color = _COLOR.get(np.get("cardType"))
-    attack = (attack + row.get("atkFou", 0)) * power * {"B": 1.5, "Q": 0.8}.get(color, 1)
+    attack = (attack + row.get("atkFou", 0) + (1000 if row.get("grandSvt") else 0)) * power * {"B": 1.5, "Q": 0.8}.get(color, 1)
     return _Unit(dict(row, supportType="friend" if friend else "none"), 0 if friend else meta["cost"],
                  meta["classKey"], attack, area, color, tuple(_skills(facts, row)), refund)
 
@@ -142,9 +144,14 @@ def _rank(unit, waves, data):
 def _initial(member, equips):
     append = member["appendLvs"][1]
     # Magic Load. Exact gauge including special passives is left to the verifier.
-    start = (0, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20)[append]
-    ce = member.get("equip1")
-    if ce:
+    start = (0, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20)[append] + member.get("_boardNp", 0)
+    for key in (("equip1", "equip2", "equip3") if member.get("grandSvt") else ("equip1",)):
+        ce = member.get(key)
+        if not ce:
+            continue
+        if key == "equip2" and member.get("classBoardData", {}).get("grandBondEquipSkillChange") is True:
+            start += 50
+            continue
         filters = equips.get(ce["id"], {}).get("filters") or {}
         start += (filters.get("mlb" if ce.get("limitBreak") else "base") or {}).get("initialNp") or 0
     return start
@@ -325,7 +332,8 @@ def _valid(team):
 def _single(units, waves, attacker, swap, data):
     """Per attacker, alternate no-swap and last-wave Oberon formations."""
     main = [u for u in units if not attacker or u.sid == attacker]
-    ranked = sorted(((u, _rank(u, waves, data)) for u in main), key=lambda item: -item[1])
+    ranked = sorted(((u, _rank(u, waves, data)) for u in main),
+                    key=lambda item: (not (item[0].member.get("grandSvt") and not item[0].friend), -item[1]))
     pools = []
     for hero, score in ranked[:10]:
         if not score:
@@ -397,7 +405,7 @@ def _orders(team, slots, waves, codes, equips, box, limit, data):
                        "team": party, "mysticCodeId": code, "turns": turns}
 
 
-def candidates(box, quest, catalog, options, *, data: SearchData):
+def candidates(box, quest, catalog, options, *, data: SearchData, lineup_fallback=False):
     """Yield up to maxTrials distinct routes from the user's confirmed pool."""
     waves = [stage.get("enemies", []) for stage in quest["stages"]]
     if not 1 <= len(waves) <= 3 or any(not w for w in waves):
@@ -407,9 +415,16 @@ def candidates(box, quest, catalog, options, *, data: SearchData):
     limit = options.get("costLimit", 117)
     max_trials = options.get("maxTrials", 24)
     metadata = {s["id"]: s for s in catalog["servants"]}
+    box = class_pool(box, metadata, options.get("grandClass"))
     # The initial (headless) catalog intentionally omits CE effects.
     index = data.equip_filters().get("equips", {})
     equips = {ce["id"]: {"filters": index.get(str(ce["id"])), **ce} for ce in catalog["equips"]}
+    if grand_id := options.get("_grandId"):
+        grand = box["servants"][grand_id]
+        locked = {grand[k]["id"] for k in ("equip1", "equip2", "equip3") if grand.get(k)}
+        box = {**box, "equips": {i: ce for i, ce in box["equips"].items() if i not in locked}}
+        if grand.get("equip1"):
+            limit -= equips.get(grand["equip1"]["id"], {}).get("cost") or 0
     units = [_unit(m, False, metadata.get(i), data) for i, m in box["servants"].items() if i not in exclude]
     units += [_unit(m, True, metadata.get(m["svtId"]), data) for m in box["supports"]]
     units = [u for u in units if u]
@@ -424,6 +439,7 @@ def candidates(box, quest, catalog, options, *, data: SearchData):
     single = _single(units, waves, attacker, bool(data.order_change_ids.intersection(codes)), data)
     multi = _multi(units, waves, attacker, data)
     variants = []
+    lineups = []
     # First visit different lineups, then try different skill orders and CEs.
     # Give looping teams a larger share of the budget. A triple-attack
     # rotation has many permutations that would otherwise crowd them out.
@@ -434,6 +450,8 @@ def candidates(box, quest, catalog, options, *, data: SearchData):
             if entry:
                 team, slots = entry
                 variants.append(_orders(team, slots, waves, codes, equips, box, limit, data))
+                if lineup_fallback and len(team) == 3 and sum(u.cost for u in team) <= limit:
+                    lineups.append(team)
     seen = set()
     while variants:
         alive = []
@@ -449,3 +467,8 @@ def candidates(box, quest, catalog, options, *, data: SearchData):
                 if len(seen) >= max_trials:
                     return
         variants = alive
+    # Missing registration allows a class preview without inventing NP gains.
+    if not seen:
+        for trio in lineups[:max_trials]:
+            yield {"label": "仅阵容 · 需核对宝具充能", "team": [u.member for u in trio],
+                   "mysticCodeId": codes[0], "turns": []}

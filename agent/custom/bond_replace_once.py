@@ -7,18 +7,17 @@ import time
 
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
-from maa.pipeline import JOCR
 
+from battle_editor.farm.laplace import PublicData
 from battle_editor.instance_lock import acquire, standalone_binding
 from battle_editor.storage import battle_name, project_identity
-from bond_completion_action import bond_remaining_roi
 from bond_rotation_action import _CandidateMissing, _RotationEdit, _check_bound_actions
 import bond_rotation_inspect as inspect
 from bond_rotation_planner import (_canonical, _inventory, _servant_cost, check_cost_change,
                                    rotation_slots)
 import mfaalog
+from core.accounts import data_root
 from core.paths import instance_root
-from fresh_frame import capture
 from modules.bond import once
 from resource_package import resolve_resource_package
 
@@ -54,27 +53,25 @@ def _eligible(grant, region, cost):
     return once.eligible_reserves(grant, cost, owned, full, _servant_cost)
 
 
-def _remaining(ctx, controller):
-    previous = None
-    for attempt in range(6):
-        if attempt:
-            inspect._step(ctx, inspect._WAIT, "未能等待羁绊余量")
-        _require(not ctx.tasker.stopping, "已停止")
-        image = capture(controller)
-        anchor = inspect._detail_anchor(ctx, image)
-        _require(anchor is not None, "从者详情已改变")
-        result = ctx.run_recognition_direct("OCR", JOCR(roi=bond_remaining_roi(anchor),
-                                                       only_rec=True, threshold=.93), image)
-        value = once.parse_remaining(result.best_result.text) if result and result.hit else None
-        if value is not None and previous == value:
-            return value
-        previous = value
-    raise ValueError("无法连续核对羁绊升级余量")
+def _remaining(sid, level, value, region):
+    """从本地累计点数和离线羁绊表核对距下一级的点数，不进详情。"""
+    if type(value) is not int or value < 0:
+        return None
+    try:
+        growth = PublicData(ROOT, offline=True).get("servant", sid, region=region).get("bondGrowth")
+    except (ValueError, OSError):
+        return None
+    if (not isinstance(growth, list) or level >= len(growth)
+            or not all(type(n) is int and n > 0 for n in growth)
+            or growth != sorted(growth) or sum(value >= n for n in growth) != level):
+        return None
+    return growth[level] - value
 
 
 class _ReserveEdit(_RotationEdit):
     def _ensure(self):
         _require(not self.context.tasker.stopping, "已停止")
+        _require(self._bond_home == data_root(ROOT), "本机账号发生变化，停止换人")
         _require(_authorization(check_actions=False)[0] == self.grant, "本机授权发生变化")
 
     def _verify_party(self, plan):
@@ -110,25 +107,30 @@ class _ReserveEdit(_RotationEdit):
         self._ensure()
         _require(self._find_and_select_servant(servant), "候选从者选择后状态不确定")
 
-    def _candidate(self, slot, confirm):
-        ctx, controller = self.context, self.controller
-        inspect._step(ctx, inspect._CONFIRM if confirm else inspect._EDIT, "队伍画面不正确")
-        inspect._open(ctx, slot, confirm=confirm, controller=controller)
-        level, limit = inspect._observe(ctx, controller, slot, confirm=confirm)
+    def _usable_bond(self, sid, row):
+        if row is None or row.full:
+            return None
+        level, limit = row.pair
         minimum = self.grant["minNext"]
         extended = self.grant.get("includeExtended") and 10 <= level < limit <= 15
-        try:
-            remaining = _remaining(ctx, controller) if (level == 9 or extended) and minimum else None
-        finally:
-            if not ctx.tasker.stopping:
-                inspect._close(ctx, slot, confirm=confirm)
-        mfaalog.progress(f"候选 {slot} 号位羁绊 {level}/{limit}，升级余量 {remaining}。")
-        if not ((level < 10 <= limit or extended) and (remaining is None or remaining >= minimum)):
+        if not (level < 10 <= limit or extended):
             return None
+        remaining = None
+        if (level == 9 or extended) and minimum:
+            remaining = _remaining(sid, level, row.value, self.region)
+            if remaining is None or remaining < minimum:
+                return None
         return level, limit, remaining
+
+    def _candidate(self, slot, confirm):
+        inspect._step(self.context, inspect._CONFIRM if confirm else inspect._EDIT, "队伍画面不正确")
+        sid = self.expected[slot-1]["svt_id"]
+        row = inspect.local_bond_records(region=self.region, root=ROOT).get(sid)
+        return self._usable_bond(sid, row)
 
     def change(self, context, grant, plan):
         self.context, self.controller, self.grant = context, context.tasker.controller, grant
+        self._bond_home = data_root(ROOT)
         self.region = "CN" if resolve_resource_package(context, caller="单次后排替换") == "cn" else "JP"
         self.auto_equip = self.list_view_prepared = self.direct_formation_mode = False
         self.use_support_substitution = False
@@ -142,8 +144,11 @@ class _ReserveEdit(_RotationEdit):
         original_cost = self._cost()
         choices = _eligible(grant, self.region, original_cost)
         slot = grant["slot"]
-        before = inspect.inspect_confirmed_pair(context, self.controller, slot)
-        _require(before == (grant["level"], grant["limit"]), f"原成员实测羁绊 {before}，不符合指定值")
+        records = inspect.local_bond_records(region=self.region, root=ROOT)
+        before = records.get(grant["servantId"])
+        _require(before and before.pair == (grant["level"], grant["limit"]), "原成员本地羁绊未确认或不符合指定值")
+        choices = [sid for sid in choices if self._usable_bond(sid, records.get(sid))]
+        _require(choices, "白名单中无可核实羁绊余量的候选，请更新库存")
         self._verify_party(plan)
         self._ensure()
         _require(self._open_initial_configuration() == "edit", "本队无法进入配置变更，未操作队伍")
@@ -154,6 +159,7 @@ class _ReserveEdit(_RotationEdit):
             if current is not plan:
                 self._verify_party(current)
             proposal = _with_member(plan, slot, sid)
+            proposal["team"]["backupSvts"][slot-4].update(grant.get("candidateCopies", {}).get(str(sid), {}))
             try:
                 self._select(slot, sid)
             except _CandidateMissing:

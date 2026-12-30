@@ -57,6 +57,8 @@ class FarmSearch:
         snapshot = self.status()
         if snapshot["status"] != "ready":
             raise EditorError("farm_pending", "搜索没有可保存的已验证结果")
+        if snapshot["result"].get("previewOnly"):
+            raise EditorError("farm_preview", snapshot["result"].get("executionBlocker") or "冠位配队仅供试算。")
         data = snapshot["result"]["data"]
         count = self.options["count"]
         check_saved(self.root, self.layer, data, count)
@@ -64,6 +66,11 @@ class FarmSearch:
             name = f"Farm-CN-{self.args['questId']}-{snapshot['searchId'][:12]}.json"
             saved = backend.call("create_project", {"name": name, "data": data})
             self.stored = {"name": saved["name"], "hash": saved["hash"]}
-        return {"request": {"kind": "battle", **self.stored,
-                            "options": {"count": count, "automatic": True}},
-                "entry": "在目标关卡的助战选择页启动，执行前核对关卡与账号。"}
+        options = {"count": count, "automatic": True}
+        entry = "在目标关卡的助战选择页启动，执行前核对关卡与账号。"
+        if stage := data["_maaFarm"].get("grandStage"):
+            options["stopOnBondMax"] = True
+            entry += f"本批最多消耗 {stage['ap'] * count} AP。满绊即停。"
+            if stage["stormPods"]:
+                entry += f"需明确设置 maxStormPods 至少为 {stage['stormPods'] * count}，默认 0。"
+        return {"request": {"kind": "battle", **self.stored, "options": options}, "entry": entry}
