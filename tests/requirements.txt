@@ -2,6 +2,7 @@
 opencv-python-headless
 onnxruntime==1.23.2
 numpy
+highspy
 Pillow
 imagequant==1.1.5
 jsonschema==4.26.0
