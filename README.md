@@ -6,7 +6,7 @@ MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化�
 
 [识别率与耗时](#识别率与耗时) · [快速开始](#快速开始) · [个人 BOX 与配队](#个人-box-与配队) · [满绊换人](#满绊换人) · [动态战术](#动态战术与战斗识别) · [接入 MCP](#接入-mcp) · [模块与验证](#模块与验证)
 
-> **当前提供源码预览。** 本仓库尚未发布 Enhanced 安装包。上游安装包不包含本分支的增强功能。设备连接、日常任务和安卓操作请看[基础使用指南](docs/base-guide.md)。
+> **[下载 Enhanced 自动构建包](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml)**　登录 GitHub，选择 `main` 最近一次成功的完整构建，在 **Artifacts** 中下载对应架构的压缩包。构建包供预览测试，安装说明见[快速开始](#快速开始)。
 
 下面是工坊用[模拟 BOX](tests/test_farm_flow.py)试算冬木「爆炸中心地」第 3 小节的结果。Archetype：Earth 担任打手，两名光之高扬斯卡娅中有一名是助战。每波列出「模拟伤害 / 敌人 HP」。这次离线回放用的是同关日服敌方样本，未在游戏中出击。
 
@@ -37,6 +37,21 @@ MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化�
 **自由本周回**　[双模拟器实测](docs/live-easy-free-20261229.md)共 5 场，全部通关。18 手普攻的任务完成和剧情跳过识别实际调用 356 次，按相同画面估算旧逻辑会调用 720 次，减少 **50.56%**。冬木 XF 仍多打了两回合。后续加入的[伤害估计与按需补技能](docs/easy-free-damage.md)已经过离线回放，实战耗时待复测。
 
 ## 快速开始
+
+### 安装自动构建包
+
+每次推送到 `main` 都会运行 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml)。维护者也可选 **Run workflow**，指定分支并选择全部或单个平台。下载后先解压 GitHub 的压缩包。
+
+| 系统 | Artifacts 中的名称 | 安装方式 |
+| --- | --- | --- |
+| Windows x64 | `MaaFgoEnhanced-Windows-x64` | 运行其中的 `Setup.exe` 安装程序 |
+| Windows 11 ARM64 | `MaaFgoEnhanced-Windows-arm64` | 运行 ARM64 版安装程序，应用和 Python 均为原生 ARM64 |
+| Android ARM64 | `MaaFGO-android-arm64-v8a-debug` | 安装 APK，按 [Android 指南](Android/README.md)配置 |
+| Apple Silicon Mac，macOS 15 及以上 | `MaaFgoEnhanced-macOS-arm64` | 打开 DMG，把整个 `MaaFgo Enhanced` 文件夹复制到可写位置，推出磁盘映像后打开其中的 `MaaFgo Console.app` |
+
+桌面包内含 Flutter 控制台、Python 和 MaaFramework。连接模拟器需另备 ADB，[Laplace 回放引擎](docs/farm.md)按需安装。升级前请备份配置和存档。Windows 安装程序没有发行者签名，Mac 使用临时签名，未经 Apple 公证。桌面包附 SHA-256 校验文件。Android 使用调试签名，不同构建间可能无法直接覆盖安装。自动构建不会创建 GitHub Release。
+
+### 从源码构建
 
 Windows 和 Apple Silicon Mac 共用 [Flutter 增强控制台](console/README.md)、编队工坊、任务和 Python Agent。编辑方案和离线试算无需连接模拟器。
 

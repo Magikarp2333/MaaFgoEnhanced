@@ -91,10 +91,10 @@ def install_bundle(app, target):
             raise
 
 
-def package():
+def package(*, destination=ROOT, minimum_macos="13.0"):
     from PIL import Image
 
-    target = ROOT / f"{NAME}.app"
+    target = destination / f"{NAME}.app"
     version = re.search(r"^version:\s*([\d.]+)\+(\d+)", (CONSOLE / "pubspec.yaml").read_text(), re.M)
     if not version:
         raise ValueError("无法读取 console/pubspec.yaml 版本号")
@@ -108,14 +108,14 @@ def package():
                     CFBundleName=NAME, CFBundleExecutable="MaaFgoConsole", CFBundleIdentifier=BUNDLE_ID,
                     CFBundleVersion=version[2], CFBundleShortVersionString=version[1],
                     NSHumanReadableCopyright="MaaFgo Enhanced contributors",
-                    CFBundleIconFile="AppIcon.icns", LSMinimumSystemVersion="13.0")
+                    CFBundleIconFile="AppIcon.icns", LSMinimumSystemVersion=minimum_macos)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         with Image.open(ROOT / "assets/resource/icon.png") as icon:
             icon.save(contents / "Resources/AppIcon.icns", format="ICNS")
         cache = CONSOLE / "build/swiftcache"
         cache.mkdir(parents=True, exist_ok=True)
         run("xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-O",
-            "-target", f"{platform.machine()}-apple-macosx13.0", "-F", OUTPUT,
+            "-target", f"{platform.machine()}-apple-macosx{minimum_macos}", "-F", OUTPUT,
             "-framework", "FlutterMacOS", "-framework", "Cocoa",
             "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
             "-module-cache-path", cache, *sorted(RUNNER.glob("*.swift")),

@@ -1,0 +1,8 @@
+MaaFgo Enhanced · Apple Silicon · macOS 15 或更高版本
+
+1. 将整个「MaaFgo Enhanced」文件夹拖到个人主目录下可写的位置。请勿直接在只读磁盘映像中运行，也不要单独拖出应用。升级时保留旧文件夹，避免覆盖配置和存档。
+2. 推出磁盘映像，打开复制后的文件夹，双击「MaaFgo Console.app」。已包含 Flutter 和 Python 运行环境。
+3. 编辑编队无需连接设备。连接模拟器需另备 ADB，详见文件夹中的 docs/macos.md。
+
+本构建采用临时签名，未经 Apple 开发者 ID 签名或公证。请核对来源及随附的 SHA-256。若 macOS 阻止打开，请参考 Apple 的说明，仅在确认可信后继续。
+https://support.apple.com/zh-cn/102445

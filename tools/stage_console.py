@@ -1,0 +1,46 @@
+"""Stage the project files shared by the Windows and macOS Flutter installers."""
+import argparse
+from pathlib import Path
+import subprocess
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# Only indexed files belong in a package. In particular, don't copy local
+# instances, credentials, build caches or the entire OCR model submodule.
+PATHS = (
+    "agent", "assets", ":(exclude)assets/MaaCommonAssets",
+    ":(glob)console/*.py", "console/README.md", "console/WORKSHOP.md",
+    ":(glob)docs/*.md", "docs/images", "LICENSE", "README.md",
+    "requirements.txt", "requirements-maafw.txt",
+    "tools/evaluate_battle_state.py", "tools/verify_enhanced_mcp.py",
+    "tools/install_farm_laplace.py", "tools/build_grand_laplace.py",
+    "tools/grand_laplace.dart",
+)
+REQUIRED = (
+    "agent/project_mcp.py", "agent/main.py", "console/stdio_host.py",
+    "console/workshop_service.py", "agent/battle_editor/data/catalog.json",
+    "assets/interface.json", "assets/resource/model/ocr/det.onnx",
+    "assets/resource/model/ocr/rec.onnx", "assets/resource/model/ocr/keys.txt",
+)
+
+
+def stage(root: Path, output: Path) -> None:
+    if output.is_symlink() or (output.exists() and any(output.iterdir())):
+        raise ValueError(f"安装包暂存目录必须为空：{output}")
+    output.mkdir(parents=True, exist_ok=True)
+    files = subprocess.check_output(["git", "ls-files", "-z", "--", *PATHS], cwd=root)
+    subprocess.run(
+        ["git", "checkout-index", "-z", "--stdin", f"--prefix={output.resolve().as_posix()}/"],
+        input=files, cwd=root, check=True,
+    )
+    for name in REQUIRED:
+        path = output / name
+        if not path.is_file() or not path.stat().st_size:
+            raise FileNotFoundError(f"安装包缺少运行文件：{name}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    stage(ROOT, parser.parse_args().output)

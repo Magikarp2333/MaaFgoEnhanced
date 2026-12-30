@@ -1,0 +1,40 @@
+name: Enhanced installers
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Installers to build
+        type: choice
+        options: [all, windows, android, macos]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}-${{ inputs.platform || 'all' }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    if: github.ref_type == 'branch' && (github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows')
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    uses: ./.github/workflows/windows-console.yml
+    with:
+      arch: ${{ matrix.arch }}
+
+  macos:
+    if: github.ref_type == 'branch' && (github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos')
+    uses: ./.github/workflows/macos-console.yml
+
+  android:
+    if: github.ref_type == 'branch' && (github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'android')
+    uses: ./.github/workflows/android.yml
+    with:
+      arm64_only: true

@@ -6,15 +6,19 @@ on:
       release:
         type: boolean
         default: false
+      arm64_only:
+        description: Build only the arm64-v8a APK for branch packages
+        type: boolean
+        default: false
     secrets:
       ANDROID_KEYSTORE_BASE64:
-        required: true
+        required: false
       ANDROID_KEYSTORE_PASSWORD:
-        required: true
+        required: false
       ANDROID_KEY_ALIAS:
-        required: true
+        required: false
       ANDROID_KEY_PASSWORD:
-        required: true
+        required: false
   workflow_dispatch:
     inputs:
       release:
@@ -34,7 +38,7 @@ on:
       - ".github/workflows/android.yml"
       - ".github/actions/install-native-deps/**"
       - ".github/actions/restore-android-opencv-downloads/**"
-  # 与 MXU 一致：普通分支 push 不打包；v* tag 由 install.yml 调用本流程发布。
+  # 分支包由 packages.yml 调用；v* 标签仍由 install.yml 调用并签名发布。
 
 permissions:
   contents: read
@@ -45,6 +49,7 @@ concurrency:
 
 jobs:
   apk:
+    if: ${{ !inputs.arm64_only || github.ref_type == 'branch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -52,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        abi: [arm64-v8a, x86_64]
+        abi: ${{ fromJSON(inputs.arm64_only && '["arm64-v8a"]' || '["arm64-v8a","x86_64"]') }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -113,6 +118,16 @@ jobs:
           # 下载器读取此环境变量，以认证方式查询 MaaFramework Release。
           GITHUB_TOKEN: ${{ github.token }}
         run: python tools/build_android.py --abi "$BUILD_ABI"
+      - name: Verify branch APK signature and native ABI
+        if: inputs.arm64_only && env.APK_BUILD_TYPE == 'debug'
+        env:
+          BUILD_ABI: ${{ matrix.abi }}
+        shell: bash
+        run: |
+          apk="Android/out/MaaFGO-android-${BUILD_ABI}-debug.apk"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/aapt" dump badging "$apk" | grep -Ex "native-code:[[:space:]]*'${BUILD_ABI}'[[:space:]]*"
       - name: Build signed release APK
         if: env.APK_BUILD_TYPE == 'release'
         env:

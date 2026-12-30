@@ -1,6 +1,6 @@
 # MaaFgo Enhanced 控制台
 
-首次运行前先构建。Windows 双击根目录的 **`打开增强控制台.cmd`**，Apple Silicon Mac 打开 **`MaaFgo Console.app`** 或 **`打开增强控制台.command`**。两端共用 `lib/` 下的 Flutter 界面，通过标准输入输出调用现有的 Enhanced MCP 服务，无需开放网络端口。
+推荐下载[自动构建的安装包](../README.md#安装自动构建包)。Windows 安装后从开始菜单打开 **MaaFgo Enhanced**，Apple Silicon Mac 从复制出的完整文件夹中打开 **`MaaFgo Console.app`**。两端共用 `lib/` 下的 Flutter 界面，通过标准输入输出调用现有的 Enhanced MCP 服务，无需开放网络端口。
 
 ## 从源码构建
 

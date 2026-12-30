@@ -1,0 +1,55 @@
+"""Check an installed console with its own Python, without contacting a device."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+RUNTIME_CHECK = """
+from pathlib import Path
+import sys
+import cv2, highspy, maa, numpy, onnxruntime, PIL.Image, psutil
+from maa.library import Library
+
+root = Path.cwd()
+for module in (cv2, highspy, maa, numpy, onnxruntime, PIL.Image, psutil):
+    if not Path(module.__file__).resolve().is_relative_to(root):
+        raise RuntimeError(f"Dependency outside installation: {module.__file__}")
+pin = (root / 'requirements-maafw.txt').read_text().strip()
+if pin != 'maafw==' + Library.version().removeprefix('v'):
+    raise RuntimeError(f"Expected {pin}, got {Library.version()}")
+print(sys.executable, Library.version())
+"""
+
+
+def verify(root: Path) -> None:
+    python = root / "python" / ("python.exe" if os.name == "nt" else "python3")
+    if not python.resolve(strict=True).is_relative_to(root):
+        raise ValueError("Python interpreter must be bundled with the console")
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("PYTHON", "MAAFGO_", "MAAFW_", "VIRTUAL_ENV"))}
+
+    def run(*args, **kwargs):
+        return subprocess.run([python, "-B", "-X", "utf8", *args], cwd=root, env=env,
+                              check=True, timeout=120, encoding="utf-8", **kwargs)
+
+    with tempfile.TemporaryDirectory() as home:
+        env.update(HOME=home, USERPROFILE=home, PYTHONNOUSERSITE="1")
+        run("-c", RUNTIME_CHECK)
+        manifest = Path(home) / "instances.json"
+        manifest.write_text(json.dumps({"instances": [{"root": str(root), "alias": "smoke"}]}),
+                            encoding="utf-8")
+        run("tools/verify_enhanced_mcp.py", manifest, "--entry", root / "console/stdio_host.py")
+        request = {"id": 1, "method": "projectMetadata", "params": {"task": "截图"}}
+        reply = run("console/workshop_service.py", root, "cn",
+                    input=json.dumps(request) + "\n", stdout=subprocess.PIPE)
+        if json.loads(reply.stdout).get("result", {}).get("task") != "截图":
+            raise RuntimeError(f"Failed to read the offline task catalogue: {reply.stdout}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", required=True, type=Path)
+    verify(parser.parse_args().root.resolve(strict=True))

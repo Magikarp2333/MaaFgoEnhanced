@@ -17,7 +17,7 @@
 
 文件名中的 `<版本号>` 对应所选版本。正式版和 beta 均使用同一证书签名的 Release APK；旧版调试包可能带有 `-debug` 后缀。新版 APK 的更新来源可选 Mirror酱或 GitHub：Mirror酱下载需要有效 CDK；GitHub 下载不需要。旧包若提示更新源未配置，请先手动安装已接入更新配置的新版 APK。
 
-需要开发版时，可从 [GitHub Actions](https://github.com/xlxyvergil/MaaFgo/actions/workflows/android.yml) 下载：登录 GitHub，选择一次成功的 PR 或手动构建，在 **Artifacts** 中下载 `MaaFGO-android-<架构>-debug` 附件，解压后安装其中的 APK。维护者可通过“Run workflow”选择分支手动构建；普通分支 push 不再自动生成 APK。
+需要手机开发版时，登录 GitHub，打开[分支打包工作流](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml)，选择一次成功的构建，在 **Artifacts** 中下载 `MaaFGO-android-arm64-v8a-debug`，解压后安装其中的 APK。需要 x86_64 模拟器版本时，可从 [Android 双架构工作流](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/android.yml) 的相关 PR 或手动构建中下载 `MaaFGO-android-x86_64-debug`。
 
 外壳安装下限为 Android 9 / API 28，后台模式要求 Android 10 / API 29 以上；当前支持和测试目标为 Android 10+，能安装不代表所有功能已验收。MuMu 对普通 ARM 应用的兼容不能代替原生库兼容：本机 ARM64 包在 x86_64 MuMu 上虽能安装和打开界面，特权服务及部分推理未通过，请使用 x86_64 包。
 
@@ -189,7 +189,7 @@ python tools/build_android.py --abi x86_64 --skip-runtime
 
 安卓下载文件为 `MaaFGO-android-arm64-v8a-<tag>.apk` 和 `MaaFGO-android-x86_64-<tag>.apk`，手机选 ARM64，MuMu 等 x86_64 模拟器选 x86_64。正式版和 beta tag 均使用正式签名的 Release APK，并验证签名、非调试标志、架构及版本。
 
-与 MXU 一致，普通分支 push 不打包，相关 PR 保留 debug APK 构建；`v*` tag 通过统一发布流程构建正式签名包。手动安卓构建默认 debug，维护者可启用 `release` 输入验证正式签名构建，产物保存在 Actions 附件。已发布的旧 tag 不会自动补上 APK；该流程在修改合入后推送的新 tag 上生效，也可在包含修改的 tag 上手动运行统一发布流程。
+推送到 `main` 或手动运行分支打包工作流时，Android 任务只构建 `arm64-v8a` 调试包，无需生产签名密钥。相关 PR 和单独运行的 Android 工作流仍默认构建两种架构的调试包。维护者可在 Android 工作流中启用 `release` 验证正式签名，产物保存在 Actions 附件。已发布的旧标签不会自动补上 APK。
 
 ## 从 MXU 移植时的维护要点
 

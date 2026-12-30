@@ -112,6 +112,17 @@ class AndroidWorkflowTriggerTests(unittest.TestCase):
         events = set(re.findall(r"^  ([a-z_]+):", block, re.MULTILINE))
         self.assertEqual(events, {"pull_request", "workflow_dispatch", "workflow_call"})
 
+    def test_arm64_branch_packages_do_not_require_release_secrets(self):
+        path = ROOT / ".github/workflows/android.yml"
+        call = self.trigger_block(path).split("  workflow_dispatch:", 1)[0]
+        self.assertRegex(call, r"arm64_only:\n(?: +description: .*\n)? +type: boolean\n +default: false")
+        self.assertNotIn("required: true", call.split("    secrets:", 1)[1])
+        workflow = path.read_text(encoding="utf-8")
+        self.assertIn("!inputs.arm64_only || github.ref_type == 'branch'", workflow)
+        self.assertIn("""fromJSON(inputs.arm64_only && '["arm64-v8a"]' || '["arm64-v8a","x86_64"]')""", workflow)
+        self.assertIn("startsWith(github.ref, 'refs/tags/v') || inputs.release", workflow)
+        self.assertIn("path: Android/out/MaaFGO-android-${{ matrix.abi }}-${{ env.APK_BUILD_TYPE }}.apk", workflow)
+
     def test_unified_release_still_builds_android_only_for_v_tags(self):
         workflow = (ROOT / ".github/workflows/install.yml").read_text(encoding="utf-8")
         block = self.trigger_block(ROOT / ".github/workflows/install.yml")

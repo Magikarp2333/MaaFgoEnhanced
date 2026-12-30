@@ -4,6 +4,10 @@
 
 ## 安装与打开
 
+**使用自动构建包**　Apple Silicon 和 macOS 15 及以上可在 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 下载 `MaaFgoEnhanced-macOS-arm64`。解压、打开 DMG，把整个 `MaaFgo Enhanced` 目录复制到个人主目录等可写位置。推出 DMG 后打开复制出的 `MaaFgo Console.app`。它使用随包提供的 Python，连接模拟器时另需 ADB。不要只移动应用，也不要直接在磁盘映像内运行。
+
+### 从源码安装
+
 Mac 与 Windows 共用 Flutter 界面、编队工坊、任务资源和 Python Agent。已构建好时，直接双击项目根目录的 **`MaaFgo Console.app`** 或 **`打开增强控制台.command`**。只编辑方案或试算时无需启动模拟器，双击 **`打开编队编辑器.command`** 即可直达工坊，等同于 `./打开增强控制台.command --workshop`。
 
 从源码构建需要 Apple Silicon、macOS 13 或更高版本、Xcode Command Line Tools（含 Git）、Python 3.12、ADB 和带 macOS 引擎的 Flutter SDK。本机使用 Flutter 3.50.3 ARM64。已有工具可跳过相应安装步骤。
