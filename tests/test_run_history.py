@@ -157,7 +157,7 @@ class HistoryTests(unittest.TestCase):
         history.begin(self.runner, self.plan, self.info)
         (self.root / "run.id").write_text("abc", "ascii")
         with patch.dict(os.environ, MAAFGO_PROGRESS_DIR=str(self.root)), \
-             patch.object(progress, "__file__", str(self.root / "agent/battle/runtime/progress.py")):
+             patch.object(progress, "instance_root", return_value=self.root):
             progress.publish(battle=3, completed=2, state={"scene": "main_battle"}, hud={"turn": 2},
                              message="token-in-exception", other="token-in-cmd", identity={"members": [1]})
         server = self.backend()
