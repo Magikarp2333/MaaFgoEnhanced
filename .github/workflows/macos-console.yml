@@ -49,7 +49,15 @@ jobs:
           builder="$(command -v python)"
           export PATH=/usr/bin:/bin:/usr/sbin:/sbin
           "$builder" tools/verify_console.py --root "$RUNNER_TEMP/mfe/installed"
-          /bin/bash desktop/mac/check_gui.sh "$RUNNER_TEMP/mfe/installed"
+
+      - name: Launch the installed Flutter app on hosts with Metal
+        run: |
+          metal=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() == nil ? "none" : "available")')
+          if [[ "$metal" == none ]]; then
+            echo "::warning::No Metal device on this runner. The graphical launch check was skipped."
+          else
+            /bin/bash desktop/mac/check_gui.sh "$RUNNER_TEMP/mfe/installed"
+          fi
 
       - uses: actions/upload-artifact@v7
         with:

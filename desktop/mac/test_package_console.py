@@ -21,6 +21,16 @@ class MacPackageTests(unittest.TestCase):
             package.bundle_python(self.root, archive)
         self.assertFalse(self.runtime.exists())
 
+    def test_xcode_16_lipo_requires_filename_before_architecture_list(self):
+        app = self.root / "MaaFgo Console.app/Contents"
+        (app / "Frameworks/App.framework").mkdir(parents=True)
+        with patch.object(package, "run") as run:
+            package.verify_installation(self.root)
+        binaries = [app / "MacOS/MaaFgoConsole", app / "Frameworks/App.framework/App",
+                    self.runtime / "bin/python3.12"]
+        for binary in binaries:
+            run.assert_any_call("lipo", binary, "-verify_arch", "arm64")
+
     def test_runtime_requires_native_libraries_but_not_android_helpers(self):
         files = ("lib/libpython3.12.dylib", "lib/maa/bin/libMaaFramework.dylib",
                  "lib/numpy/module.so", "lib/MaaAgentBinary/minicap/arm64-v8a/minicap.so")

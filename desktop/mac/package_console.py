@@ -65,11 +65,12 @@ def verify_installation(root):
                                       or not link.resolve(strict=True).is_relative_to(tree)):
                 raise ValueError(f"Non-portable link: {link}")
     run("codesign", "--verify", "--deep", "--strict", app)
-    run("lipo", "-verify_arch", "arm64", app / "Contents/MacOS/MaaFgoConsole")
+    # Xcode 16's lipo treats every argument after -verify_arch as an architecture.
+    run("lipo", app / "Contents/MacOS/MaaFgoConsole", "-verify_arch", "arm64")
     for framework in (app / "Contents/Frameworks").glob("*.framework"):
-        run("lipo", "-verify_arch", "arm64", framework / framework.stem)
+        run("lipo", framework / framework.stem, "-verify_arch", "arm64")
     for binary in native_python_files(runtime):
-        run("lipo", "-verify_arch", "arm64", binary)
+        run("lipo", binary, "-verify_arch", "arm64")
         run("codesign", "--verify", "--strict", binary)
     with tempfile.TemporaryDirectory(dir=root, prefix=".writable-"):
         pass
