@@ -26,6 +26,13 @@ CMAKE_ARGS = (
 )
 
 
+def _wheels(directory: Path) -> list[Path]:
+    # Python.org's interpreter tags the wheel universal2 even with arm64 CMake
+    # flags. The installer checks the actual Mach-O slices after extraction.
+    return [path for path in directory.glob("opencv_python_headless-*.whl")
+            if path.name.endswith(("_arm64.whl", "_universal2.whl"))]
+
+
 def wheel() -> Path:
     if sys.platform != "darwin" or platform.machine() != "arm64" or sys.version_info[:2] != (3, 12):
         raise RuntimeError("Use native Apple Silicon Python 3.12 to build the Mac OpenCV wheel")
@@ -34,8 +41,7 @@ def wheel() -> Path:
     macos = platform.mac_ver()[0].split(".")[0]
     cache = ROOT / "build/mac/opencv" / f"macos-{macos}-{key}"
     cache.mkdir(parents=True, exist_ok=True)
-    pattern = "opencv_python_headless-*_arm64.whl"
-    cached = list(cache.glob(pattern))
+    cached = _wheels(cache)
     if cached:
         path, = cached
         return path
@@ -47,7 +53,10 @@ def wheel() -> Path:
     with tempfile.TemporaryDirectory(dir=cache) as directory:
         subprocess.run([sys.executable, "-I", "-m", "pip", "wheel", "--no-cache-dir", "--no-deps",
                         "--wheel-dir", directory, SOURCE], env=env, check=True)
-        built, = Path(directory).glob(pattern)
+        outputs = _wheels(Path(directory))
+        if len(outputs) != 1:
+            raise RuntimeError(f"Expected one Apple Silicon OpenCV wheel, found {list(Path(directory).glob('*.whl'))}")
+        built = outputs[0]
         return built.replace(cache / built.name)
 
 

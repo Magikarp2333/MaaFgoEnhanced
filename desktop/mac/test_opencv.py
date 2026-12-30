@@ -11,13 +11,15 @@ from desktop.mac import opencv
 
 class MacOpenCVTests(unittest.TestCase):
     def test_private_wheel_avoids_the_standard_pip_cache_and_is_reused(self):
+        tags = iter(("macosx_15_0_arm64", "macosx_13_0_universal2"))
+
         def build(command, *, env, check):
             self.assertIn("--no-cache-dir", command)
             self.assertIn("-DWITH_AVFOUNDATION=OFF", env["CMAKE_ARGS"])
             self.assertIn("objdetect", env["CMAKE_ARGS"])
             self.assertIn("#sha256=", command[-1])
             folder = Path(command[command.index("--wheel-dir") + 1])
-            (folder / "opencv_python_headless-5.1.0.95-cp312-cp312-macosx_15_0_arm64.whl").touch()
+            (folder / f"opencv_python_headless-5.1.0.95-cp312-cp312-{next(tags)}.whl").touch()
 
         with tempfile.TemporaryDirectory() as root, patch.object(opencv, "ROOT", Path(root)), \
                 patch.object(opencv.sys, "platform", "darwin"), \
@@ -30,7 +32,10 @@ class MacOpenCVTests(unittest.TestCase):
             self.assertEqual(opencv.wheel(), first)
             run.assert_called_once()
             mac.return_value = ("14.0", (), "arm64")
-            self.assertNotEqual(opencv.wheel().parent, first.parent)
+            other = opencv.wheel()
+            self.assertNotEqual(other.parent, first.parent)
+            self.assertTrue(other.name.endswith("_universal2.whl"))
+            self.assertEqual(opencv.wheel(), other)
             self.assertEqual(run.call_count, 2)
 
     def test_duplicate_class_warning_fails_even_with_zero_exit_code(self):
