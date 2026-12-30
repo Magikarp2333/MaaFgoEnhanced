@@ -437,6 +437,13 @@ Future<Decision?> confirmPreview(
   final riskLabels = {
     for (final r in rows(plan['risks'])) r['code']: r['label'],
   };
+  // A project can mix native battles with BBC steps. Check each step separately.
+  final nativeBattle =
+      !project ||
+      steps.any((step) {
+        final codes = rows(step['risks']).map((r) => r['code']).toSet();
+        return codes.contains('ap') && !codes.contains('bbc');
+      });
   final ready =
       plan['canStart'] == true &&
       blockers.isEmpty &&
@@ -484,6 +491,23 @@ Future<Decision?> confirmPreview(
                 style: heading,
               ),
               if (plan['name'] != null) Text(titleOf(plan)),
+              if (riskLabels.containsKey('ap')) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '字幕可能干扰战斗识别。请在「个人空间 → 游戏设置」关闭'
+                  '「战斗中宝具语音字幕显示」和「战斗中语音字幕显示」。',
+                  style: strong.copyWith(color: amber),
+                ),
+                if (nativeBattle &&
+                    (plan['layer'] ?? w.device['layer']) == 'cn')
+                  Text(
+                    '每次任务首次进入国服战斗时，程序会尝试关闭「技能使用确认」、'
+                    '开启「缩短敌人消失时间」，并在首次选卡时开启二倍速。'
+                    '设置会保留到任务结束后。',
+                    style: caption,
+                  ),
+                const SizedBox(height: 8),
+              ],
               if (kind == 'battle') ...[
                 Text(
                   options['automatic'] == true

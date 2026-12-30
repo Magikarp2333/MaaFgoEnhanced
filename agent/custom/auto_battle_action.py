@@ -316,9 +316,9 @@ class AutoBattleAction(CustomAction):
 
         if not context.tasker.stopping and skill_confirmation_reminders.claim(root):
             mfaalog.warning(
-                "[原生战斗提醒] 请在游戏内关闭“技能使用确认”（技能二次确认）；"
-                "开启时可能取消或跳过技能。若已开启，请停止任务，关闭后重新运行。"
-                "如已关闭弹窗可以无视。"
+                "[原生战斗] 每次任务首次进入国服战斗时尝试关闭「技能使用确认」、"
+                "开启「缩短敌人消失时间」，首次选卡时检查二倍速。"
+                "字幕可能干扰识别，建议在个人空间 → 游戏设置关闭「战斗中宝具语音字幕显示」和「战斗中语音字幕显示」。"
             )
 
         # Agent 控制器代理仅在当前回调内复用；重复获取会使旧代理失效，
@@ -338,6 +338,7 @@ class AutoBattleAction(CustomAction):
                 roster_servant_ids=roster_servant_ids,
             )
             runtime.bond_result_observer = save_visible_bond_max
+            runtime.battle_settings = skill_confirmation_reminders.settings(root)
             if strict:
                 runtime.farm_strict = True
             elif plan is None and trial_config is None and not (formation_reset or support_fallback):
@@ -462,6 +463,7 @@ def _continue_without_preset(context, controller, runtime, result, profile, *,
         initial_formation=None, roster_servant_ids=(None,) * 6,
     )
     fallback.bond_result_observer = save_visible_bond_max
+    fallback.battle_settings = getattr(runtime, "battle_settings", None)
     # Old IDs are unordered visual candidates only. No original frontline slots,
     # retired instances, actor bindings or special-choice queues survive.
     # 延后识别的候补可能已经上场，回退时保持候选为空以全量识别当前前排。

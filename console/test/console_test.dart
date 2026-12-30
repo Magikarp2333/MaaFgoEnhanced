@@ -64,7 +64,12 @@ class Agent implements Gateway {
         'instance': args['instance'],
         'kind': args['kind'],
         'count': args['options']['count'],
-        'riskLabels': ['将消耗 AP'],
+        if (args['kind'] == 'battle') ...{
+          'risks': [
+            {'code': 'ap', 'label': '将消耗 AP'},
+          ],
+          'riskLabels': ['将消耗 AP'],
+        },
         'blockers': [if (blocked) '无设备'],
         'canStart': !blocked,
         'planId': 'single-use',
@@ -179,6 +184,11 @@ void main() {
     expect(a.log.last.$2['options']['count'], 17);
     expect(a.log.last.$2['hash'], 'version');
     expect(find.text('确认任务'), findsOneWidget);
+    expect(find.textContaining('个人空间 → 游戏设置'), findsOneWidget);
+    expect(find.textContaining('战斗中宝具语音字幕显示'), findsOneWidget);
+    expect(find.textContaining('战斗中语音字幕显示'), findsOneWidget);
+    expect(find.textContaining('缩短敌人消失时间'), findsOneWidget);
+    expect(find.textContaining('技能使用确认'), findsOneWidget);
     await click(t, '确认启动');
     final sent = a.log.where((e) => e.$1 == 'start_job').single.$2;
     expect(sent['instance'], 'mumu0');
@@ -246,6 +256,7 @@ void main() {
         expect(t.takeException(), isNull);
       }
       await click(t, '预检任务');
+      expect(find.textContaining('战斗中语音字幕显示'), findsNothing);
       await click(t, '确认排队');
       expect(a.log.where((e) => e.$1 == 'enqueue_job').length, 1);
       expect(a.log.any((e) => e.$1 == 'start_job'), false);

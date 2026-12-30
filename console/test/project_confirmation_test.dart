@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maafgo_enhanced/configure.dart';
 import 'package:maafgo_enhanced/session.dart';
+import 'package:maafgo_enhanced/tasks.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'console_test.dart' show Agent, click, start;
@@ -57,6 +59,44 @@ class _ProjectService extends Agent {
 }
 
 void main() {
+  testWidgets('Only CN native battles advertise automatic game settings', (
+    t,
+  ) async {
+    await t.pumpWidget(const MaterialApp(home: Scaffold()));
+    final ctx = t.element(find.byType(Scaffold));
+    final w = Workspace(Agent(), false, {'instance': 'mumu0', 'layer': 'cn'});
+    const ap = {'code': 'ap', 'label': '战斗'};
+    const bbc = {'code': 'bbc', 'label': '外置 BBC'};
+    for (final (layer, mixed) in [('cn', false), ('cn', true), ('jp', true)]) {
+      final decision = confirmPreview(ctx, w, {
+        'kind': 'project',
+        'layer': layer,
+        'risks': [ap, bbc],
+        'validation': {
+          'steps': [
+            {
+              'name': '外置战斗',
+              'risks': [ap, bbc],
+            },
+            if (mixed)
+              {
+                'name': '原生战斗',
+                'risks': [ap],
+              },
+          ],
+        },
+      }, {});
+      await t.pumpAndSettle();
+      expect(find.textContaining('战斗中语音字幕显示'), findsOneWidget);
+      expect(
+        find.textContaining('技能使用确认'),
+        mixed && layer == 'cn' ? findsOneWidget : findsNothing,
+      );
+      await click(t, '返回修改');
+      expect(await decision, isNull);
+    }
+  });
+
   for (final stale in [false, true]) {
     testWidgets(
       'project requires each risk and a separate start, changed step = $stale',

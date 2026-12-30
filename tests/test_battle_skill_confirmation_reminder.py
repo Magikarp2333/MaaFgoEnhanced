@@ -46,9 +46,10 @@ class SkillConfirmationReminderTests(unittest.TestCase):
         prefix, text = self.gui.call_args.args
         self.assertEqual(prefix, "warn:")
         self.assertIn("技能使用确认", text)
-        self.assertIn("停止任务", text)
-        self.assertIn("关闭后重新运行", text)
-        self.assertIn("如已关闭弹窗可以无视", text)
+        self.assertIn("缩短敌人消失时间", text)
+        self.assertIn("二倍速", text)
+        self.assertIn("战斗中宝具语音字幕显示", text)
+        self.assertIn("战斗中语音字幕显示", text)
 
     def test_new_task_and_reused_id_after_completion_remind_again(self):
         self.event(11)

@@ -1,22 +1,30 @@
-"""技能二次确认提醒按根任务去重，不随每场编队会话重建。"""
+"""战斗设置与提醒按根任务去重，不随每场编队会话重建。"""
 from threading import RLock
+
+from .battle_settings import BattleSettings
 
 
 class SkillConfirmationReminders:
     def __init__(self):
         self._lock = RLock()
-        self._tasks: dict[int, tuple[str, bool]] = {}
+        self._tasks: dict[int, tuple[str, BattleSettings]] = {}
 
     def task_started(self, task_id: int, owner: str) -> None:
         with self._lock:
-            self._tasks[task_id] = (owner, False)
+            self._tasks[task_id] = (owner, BattleSettings())
+
+    def settings(self, task_id: int) -> BattleSettings:
+        with self._lock:
+            if task_id not in self._tasks:
+                self._tasks[task_id] = ("", BattleSettings())
+            return self._tasks[task_id][1]
 
     def claim(self, task_id: int) -> bool:
         with self._lock:
-            owner, shown = self._tasks.get(task_id, ("", False))
-            if shown:
+            settings = self.settings(task_id)
+            if settings.reminded:
                 return False
-            self._tasks[task_id] = (owner, True)
+            settings.reminded = True
             return True
 
     def finish(self, task_id: int) -> None:

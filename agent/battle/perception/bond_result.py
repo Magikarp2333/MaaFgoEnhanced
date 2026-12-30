@@ -66,7 +66,7 @@ def read_upgrade_panel(context, image) -> tuple[str | None, tuple[int, int] | No
     """A positive MAX marker or an exact CN level pair. Neither identifies a slot."""
     panel = context.run_recognition(BOND_UPGRADE_NODE, image)
     box = getattr(panel, "box", None)
-    if not box or not panel.hit:
+    if not box or getattr(panel, "hit", None) is not True:
         return None, None
     x, y, w, h = box
     # The extra skill-unlock line moves the entire panel up by 28 pixels.

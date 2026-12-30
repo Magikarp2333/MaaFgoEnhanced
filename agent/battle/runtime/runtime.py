@@ -26,6 +26,7 @@ else:
     from modules.battle import BattleResult, features_for, np as np_rules
 from ..core.special_skills import SPECIAL_SKILL_GROUPS, TD, SpecialSkillChoiceError, SpecialSkillChoices
 from . import BATTLE_ENTRY_TIMEOUT_S
+from .battle_settings import BattleSettingsError
 from .formation_session import restriction_settings
 from .command_deck import CommandDeck
 from .recovery import BattleReconnect, confirmation_panel
@@ -175,6 +176,7 @@ class AutoBattleRuntime:
     farm_strict = False
     # 普通结算在出现「下一步」前还由出卡等待循环取图。观察器只复用这段已有的帧。
     bond_result_observer = None
+    battle_settings = None  # shared by all battles of a native root task
     # 没有编队证据时保留通用选卡；每次更新都替换元组，不共享可变阵容。
     roster_servant_ids: tuple[str | None, ...] = (None,) * 6
     candidate_servant_ids: tuple[str | None, ...] = ()
@@ -518,6 +520,14 @@ class AutoBattleRuntime:
             if isinstance(result, BattleResult):
                 publish(battleResult=result.reason, settledTurns=result.turns)
             return result
+        except BattleSettingsError as exc:
+            turns = getattr(self, "_settled_count", 0)
+            reason = "stopped" if self.ctx.tasker.stopping else "battle_settings_unconfirmed"
+            if reason != "stopped":
+                mfaalog.error(f"[战斗设置] {exc}，已停止，请检查当前画面。")
+            from .progress import publish
+            publish(battleResult=reason, settledTurns=turns)
+            return BattleResult.fail(reason, turns)
         except IdentityConflict as exc:
             from .progress import observe, publish
             turns = getattr(self, "_settled_count", 0)
@@ -634,6 +644,10 @@ class AutoBattleRuntime:
             plan_turn = self._plan_turn_after_observation(plan_turn, state)
             self._turn_index = plan_turn
             scene = state.scene
+            if self.battle_settings is not None:
+                self.battle_settings.prepare(self, scene, getattr(self, "_observation_image", None))
+                if self.ctx.tasker.stopping:
+                    return BattleResult.fail("stopped", turns)
             if scene is Scene.COMMAND_SELECTION:
                 self._entry_tutorial_pending = False
             battle_entered = battle_entered or scene in _KNOWN_SCENES
@@ -2627,10 +2641,32 @@ class AutoBattleRuntime:
             self._skill_frontline_observation = (None, None)
         if self.ctx.tasker.stopping:
             return False
+
+        def retry_confirmation(*, cancelled=False):
+            if self.battle_settings is None or not isinstance(skill, (ServantSkillAction, MasterSkillAction)):
+                return None
+            main = self.battle_settings.recover_confirmation(self, cancelled=cancelled)
+            if main is None:
+                return None
+            if isinstance(skill, ServantSkillAction):
+                node = SERVANT_SKILL_CD_NODE.format(servant_slot=skill.servant_slot, skill_index=skill.skill_index)
+                if self._skill_cd_hit(node, main) is not False:
+                    mfaalog.warning("[战斗设置] 未能排除技能冷却，停止重试。")
+                    return False
+            if skill.target_enemy is not None and not self._ensure_enemy_target(skill.target_enemy):
+                return False
+            mfaalog.info("[战斗设置] 已确认关闭技能二次确认，重试刚才取消的技能一次。")
+            return self._execute_skill_cast(
+                label, cast_callable, target_ally, return_scenes, return_timeout, default_target, skill=skill)
+
         if fast and entry is None:
+            if (retry := retry_confirmation()) is not None:
+                return retry
             mfaalog.warning("[自动战斗] 加速后补查技能弹窗失败，停止后续技能。")
             return False
         if entry in self._SKILL_SKIP_BRANCHES:
+            if entry == "战斗_技能使用弹窗" and (retry := retry_confirmation(cancelled=True)) is not None:
+                return retry
             mfaalog.info(f"[AutoBattle] special dialog '{entry}' handled; skill skipped")
             if planned:
                 mfaalog.warning(
@@ -2641,6 +2677,8 @@ class AutoBattleRuntime:
             return True
         # 选人必须走到末步。异常处理节点即使返回成功，也不能证明已选择目标。
         if early_target and entry != self._SKILL_FINAL_ACCELERATION:
+            if (retry := retry_confirmation()) is not None:
+                return retry
             caster = f"第{skill.servant_slot}位从者" if isinstance(skill, ServantSkillAction) else "御主"
             mfaalog.warning(
                 f"[自动战斗] 点击{caster}的第{skill.skill_index}个技能后，未能确认已选中第{target}位从者，"
@@ -2658,6 +2696,9 @@ class AutoBattleRuntime:
             quick_return=quick_return and entry in (self._SKILL_FINAL_ACCELERATION, self._SKILL_NO_OVERLAY_BRANCH),
             skill_cd_node=cd_node if not fast and entry == self._SKILL_FINAL_ACCELERATION else None,
         )
+        if not returned and not self.ctx.tasker.stopping and entry in (None, self._SKILL_NO_OVERLAY_BRANCH):
+            if (retry := retry_confirmation()) is not None:
+                return retry
         if not returned and planned and not self.ctx.tasker.stopping:
             mfaalog.warning(
                 "[自动战斗] 技能处理后未能确认战斗主界面可以继续操作。"

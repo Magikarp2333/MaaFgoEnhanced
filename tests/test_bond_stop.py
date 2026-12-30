@@ -191,7 +191,8 @@ class BondActionSettlementTests(unittest.TestCase):
     """按实际出击号位合并梦火、换人及停止证据。3 号位为助战。"""
 
     def setUp(self):
-        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # macOS 的 /var 与实际保存截图时使用的 /private/var 指向同一目录。
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(action, "Path", side_effect=lambda value: self.tmp / value))
         self.ctx = Context(mode="off", root=8015)
         self.config = self.ctx.nodes[action.CONFIG_NODE]["attach"]
@@ -918,6 +919,54 @@ class GuardTests(unittest.TestCase):
                     bond_stops.battle_started(ctx.root, 2, another_battle_planned=False)
                     self.assertFalse(bond_stops.upgrade_levels(ctx.root))
                 ctx.run_task.assert_not_called()
+
+    def test_repeat_all_slots_rechecks_late_next_row_before_quick_xp_transition(self):
+        # 连续代打全选六个号位，不带独立 battle 作业的严格漏页开关。
+        # 首帧还在滚动加成，之后才显示 NEXT，升级详情关闭后直接到经验页。
+        row = np.zeros((720, 1280, 3), np.uint8)
+        row[530:545, :, :] = (0, 200, 240)
+        row[0, 0, 0] = 5
+        for more, levels, full, expected in (
+            (False, (6, 7), True, None), (True, (6, 7), True, None),
+            (False, (6, 7), False, "bond_upgrade_unconfirmed"),
+            (True, None, True, "bond_upgrade_unconfirmed"),
+            (True, (9, 10), True, "bond_max"),
+            (False, (11, 12), True, "bond_cap_review"),
+        ):
+            with self.subTest(more=more, levels=levels, full=full):
+                bond_stops.begin(8001)
+                ctx = self.multiselect(range(1, 7), frames=[frame(1), row, frame(9)])
+                bond_stops.battle_started(ctx.root, 3, another_battle_planned=more)
+                self.assertFalse(action._strict_cap_check(ctx))
+                self.assertEqual(action._settings(ctx), ("all", 0, False))
+
+                def recognize(node, image, override=None):
+                    marker = int(image[0, 0, 0])
+                    if node == "羁绊结算-升级展示":
+                        return NS(hit=marker == 9, box=(661, 323, 315, 41))
+                    if node == "羁绊结算-升级到9":
+                        left = override[node]["recognition"]["param"]["roi"][0]
+                        if marker == 9:
+                            value = str(levels[int(left == 1079)]) if levels else "?"
+                        else:
+                            self.assertEqual(marker, 5)
+                            value = "NEXT 123,456" if full or left < 970 else "NEXT 0"
+                        return NS(hit=True, best_result=NS(text=value, score=.999))
+                    return NS(hit=marker == 3 and node == "战斗_经验结算页")
+
+                ctx.run_recognition.side_effect = recognize
+                action.read_bond_page.side_effect = lambda c, im: im[0, 0, 0] in (1, 5)
+                with patch.object(action, "read_any_bond_max", return_value=False), \
+                     patch.object(action, "_save_evidence"):
+                    result = action.inspect_victory_settlement(
+                        ctx, NS(ok=True, reason="victory"), ctx.tasker.controller)
+                    if result is None:
+                        pending = bond_stops.upgrade_continuation(ctx.root)
+                        np.testing.assert_array_equal(pending.image, row)
+                        result = action.inspect_bond_stop(ctx, frame(3))
+                self.assertEqual(result.reason if result else None, expected)
+                self.assertEqual(bond_stops.observation_complete(ctx.root), expected is None)
+                self.assertIsNone(bond_stops.upgrade_continuation(ctx.root))
 
     def test_waiting_for_upgrade_preserves_candidate_even_when_banner_hides_title(self):
         ctx = Context(frames=[frame(9)])

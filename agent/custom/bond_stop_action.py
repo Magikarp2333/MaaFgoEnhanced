@@ -306,8 +306,14 @@ def _needs_cap_review(context, image):
         return True
 
 
+def _can_review_upgrade(root, mode):
+    # 连续代打与单独的战斗作业都可能从升级详情直达经验页。
+    # 全队复核不依赖严格漏页策略，单独号位和换人仍须核对原位置。
+    return mode == "all" and _active_rotation(root) is None
+
+
 def _upgrade_max_stop(context, token, image, mode):
-    if mode != "all" or _active_rotation(_root(context)) is not None or not _strict_cap_check(context):
+    if not _can_review_upgrade(_root(context), mode):
         return None
     evidence, levels = read_upgrade_panel(context, image)
     if evidence:
@@ -449,7 +455,7 @@ def _after_upgrade(context, token, image, rules, pending, controller):
                 # A quick jump to XP is not evidence by itself. Require all five
                 # NEXT balances and account for every panel, including late ones.
                 levels = bond_stops.upgrade_levels(root)
-                if (mode == "all" and _strict_cap_check(context) and _active_rotation(root) is None
+                if (_can_review_upgrade(root, mode)
                         and levels and all(pair and pair[1] < 10 for pair in levels)
                         and bond_stops.max_snapshot(root) is None and read_full_next_row(context, original)):
                     bond_stops.finish_upgrade_check(root, token)
@@ -543,7 +549,7 @@ def inspect_bond_stop(context, image, *, controller=None, pre_upgrade_image=None
             return None
         # 羁绊页可能自动被升级展示覆盖，先保留这一帧，不能等动画后再找证据。
         evidence_image = image.copy()
-        keep_row = mode == "all" and _strict_cap_check(context) and rotation is None
+        keep_row = _can_review_upgrade(root, mode)
         if keep_row:
             if pre_upgrade_image is not None:
                 evidence_image = pre_upgrade_image
@@ -757,7 +763,7 @@ def inspect_victory_settlement(context, battle_result, controller) -> BondStop |
             wait_node, attempts, timeout = _poll_config(guard, "page_wait")
             deadline = time.monotonic() + timeout / 1000
             result = None
-            keep_row = mode == "all" and _strict_cap_check(context) and _active_rotation(root) is None
+            keep_row = _can_review_upgrade(root, mode)
             pre_upgrade_image = None
             for attempt in range(attempts + 1):
                 if context.tasker.stopping or not bond_stops.valid(root, token):

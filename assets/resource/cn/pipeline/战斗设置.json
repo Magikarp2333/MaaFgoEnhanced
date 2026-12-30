@@ -1,0 +1,35 @@
+{
+    "战斗设置-菜单按钮": {
+        "doc": "取自国服 main_after_cancel 的菜单文字。仅在已识别攻击按钮的主界面检查。",
+        "recognition": {"type": "TemplateMatch", "param": {
+            "roi": [1152, 166, 86, 84], "template": "battle/战斗菜单.png", "threshold": 0.89
+        }}
+    },
+    "战斗设置-菜单标题": {
+        "recognition": {"type": "OCR", "param": {
+            "roi": [537, 85, 206, 57], "expected": ["战斗菜单"], "threshold": 0.82
+        }}
+    },
+    "战斗设置-技能使用确认": {
+        "recognition": {"type": "OCR", "param": {
+            "roi": [690, 354, 178, 51], "expected": ["技能使用确认"], "threshold": 0.82
+        }}
+    },
+    "战斗设置-缩短敌人消失时间": {
+        "recognition": {"type": "OCR", "param": {
+            "roi": [648, 422, 220, 51], "expected": ["缩短敌人消失时间"], "threshold": 0.82
+        }}
+    },
+    "战斗设置-确认弹窗": {
+        "doc": "技能等待失败时在同一张新帧复查标题与左右两个按钮。仅允许取消，冷却提示和目标选择不能触发重试。",
+        "recognition": {"type": "And", "param": {"all_of": [
+            "战斗_技能使用弹窗",
+            {"sub_name": "cn/战斗设置/取消", "recognition": {"type": "OCR", "param": {
+                "roi": [294, 350, 294, 219], "expected": ["^取消$"], "threshold": 0.88
+            }}},
+            {"sub_name": "cn/战斗设置/决定", "recognition": {"type": "OCR", "param": {
+                "roi": [690, 350, 304, 219], "expected": ["^([决決]定|确定|使用|使用技能)$"], "threshold": 0.8
+            }}}
+        ], "box_index": 1}}
+    }
+}

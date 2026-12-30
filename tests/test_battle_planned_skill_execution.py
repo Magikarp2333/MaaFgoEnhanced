@@ -23,6 +23,7 @@ from battle.core.validator import skip_unusable_servant_skills
 from battle.execution.coords import SERVANT_SKILL_CLICK
 from battle.perception.frontline import FrontlineIdentity
 from battle.runtime.runtime import AutoBattleRuntime
+from battle.runtime.battle_settings import BattleSettings
 from battle.runtime.special_skills import NP_IDENTITY_GUARD, UNKNOWN_MENU
 
 
@@ -152,6 +153,41 @@ def observe_full_frontline(runtime):
 
 
 class PlannedSkillExecutionTests(unittest.TestCase):
+    def test_cancelled_skill_retries_only_itself_once_after_verified_change(self):
+        for second, success in ((NO_OVERLAY, True), (SKILL_DIALOGS[0], False)):
+            runtime, skill = make_runtime()
+            runtime.battle_settings = BattleSettings(menu_checked=True)
+            runtime.ctx.get_node_data = lambda _: {"attach": {"loaded_resource_package": "cn"}}
+            runtime._fresh_battle_frame = Mock(return_value=object())
+            runtime._skill_cd_hit = Mock(return_value=False)
+            runtime._planned_skill_shortcuts = Mock(return_value=(False, None))
+            runtime._wait_until = Mock(return_value=True)
+            runtime._run_special_skill_pipeline = Mock(side_effect=[SKILL_DIALOGS[0], second])
+            cast = Mock(return_value=True)
+            with patch("battle.runtime.battle_settings._main", return_value=True), \
+                 patch("battle.runtime.battle_settings._configure_from_main", return_value=(object(), True)) as menu, \
+                 patch("battle.runtime.runtime.time.sleep"):
+                self.assertEqual(execute(runtime, skill, cast), success)
+            self.assertEqual(cast.call_count, 2)
+            self.assertEqual(menu.call_count, 1)
+
+    def test_unusable_or_cooling_skill_never_retried(self):
+        for popup, cd in ((SKILL_DIALOGS[1], False), (SKILL_DIALOGS[0], True), (SKILL_DIALOGS[0], None)):
+            runtime, skill = make_runtime()
+            runtime.battle_settings = BattleSettings(menu_checked=True)
+            runtime.ctx.get_node_data = lambda _: {"attach": {"loaded_resource_package": "cn"}}
+            runtime._fresh_battle_frame = Mock(return_value=object())
+            runtime._skill_cd_hit = Mock(return_value=cd)
+            runtime._planned_skill_shortcuts = Mock(return_value=(False, None))
+            runtime._run_special_skill_pipeline = Mock(return_value=popup)
+            cast = Mock(return_value=True)
+            with patch("battle.runtime.battle_settings._main", return_value=True), \
+                 patch("battle.runtime.battle_settings._configure_from_main", return_value=(object(), True)) as menu, \
+                 patch("battle.runtime.runtime.time.sleep"):
+                self.assertFalse(execute(runtime, skill, cast))
+            cast.assert_called_once()
+            self.assertEqual(menu.call_count, int(popup == SKILL_DIALOGS[0]))
+
     def test_skill_return_detects_both_option_titles_with_one_ocr(self):
         pipeline_path = ROOT / "assets/resource/base/pipeline/自动战斗_特殊技能.json"
         pipeline = json.loads(pipeline_path.read_text(encoding="utf-8"))
