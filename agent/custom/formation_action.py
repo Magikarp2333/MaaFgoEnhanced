@@ -579,8 +579,18 @@ class AutoFormationFromChaldea(CustomAction):
             self._log_layout("确认页已匹配" if confirmed_frame is not None else "初始", current)
             if not self._configure_support_target(current, expected_support_count):
                 return CustomAction.RunResult(success=False)
+            if (confirmed_frame is None and getattr(self, "_cn_copy_list", False)
+                    and (self.sx, self.sy) == (1., 1.)
+                    and not self.require_bond_room and not self.trial_grand_slot_repair_enabled
+                    and (self.farm_strict or any(self._needs_copy_review(t) for t in self.expected))
+                    and not self.context.tasker.stopping):
+                self._overview_members, frame = self._farm_overview(current)
+                if frame is not None:
+                    confirmed_frame = frame
             if confirmed_frame is not None:
-                self._verify_required_equips(confirmed_frame)
+                self._verify_required_equips(
+                    confirmed_frame, empty_verified=bool(getattr(self, "_overview_members", None)),
+                )
                 self._log_support_identity_if_possible(current)
                 if not self._ensure_mystic_code(allow_change=True, confirmed_frame=confirmed_frame):
                     return CustomAction.RunResult(success=False)
@@ -617,6 +627,8 @@ class AutoFormationFromChaldea(CustomAction):
                     current = self._detect_slots_stable()
                     if current is None:
                         return CustomAction.RunResult(success=False)
+                    if clear_result == "cleared":
+                        self.__dict__.pop("_overview_members", None)
                     title = "清空后" if clear_result == "cleared" else "跳过清空后"
                     self._log_layout(title, current)
                     if clear_result == "skipped" and not self._confirmed_now(
@@ -670,7 +682,7 @@ class AutoFormationFromChaldea(CustomAction):
                 self._fail("formation_confirm_failed: 未能点击编队决定")
                 return CustomAction.RunResult(success=False)
             self._confirm_formation_change_if_present()
-            if getattr(self, "_selected_copies", None):
+            if getattr(self, "_selected_copies", None) or getattr(self, "_overview_members", None):
                 current = self._detect_slots_stable()
                 if current is None or self._first_mismatch(current) is not None:
                     return self._fail("同名换人保存后实际阵容不符，停止后续任务")
@@ -696,7 +708,7 @@ class AutoFormationFromChaldea(CustomAction):
         这些属性每次运行都会重新加载，入口处也调用一次，避免本次运行沿用上次的模板或控制器。"""
         for name in (
             "_tpl_scale_cache", "_equip_view_cache", "_selected_copies", "local_templates", "support_templates",
-            "_suspect_ids",
+            "_suspect_ids", "_overview_members", "_overview_pair",
             "identity_templates", "equip_team_templates", "equip_list_templates", "equip_database",
             "support_marker", "grand_empty_marker", "edit_marker", "config_marker", "select_page_markers",
             "formation_confirm_marker", "equip_confirm_marker", "grand_equip_popup_marker",
@@ -736,8 +748,9 @@ class AutoFormationFromChaldea(CustomAction):
                 if not self._is_empty_equip_slot(image, index):
                     raise ValueError(f"empty_equip_unconfirmed: 未核实第{index + 1}位礼装为空，请卸下该位礼装后重试")
 
-    def _verify_required_equips(self, frame=None):
-        self._verify_empty_equips()
+    def _verify_required_equips(self, frame=None, *, empty_verified=False):
+        if not empty_verified:
+            self._verify_empty_equips()
         if any(item.get("verify_grand") for item in self.expected):
             from battle.perception.formation_filters import verify_grand
             verify_grand(frame if frame is not None else self._shot(), self.expected, EQUIP_TEAM_ROIS)
@@ -1140,9 +1153,11 @@ class AutoFormationFromChaldea(CustomAction):
             return current, image
         # 保留复核末帧，不能沿用首帧的页面/礼装证据，也不再对末帧重扫六槽。
         last_image = None
+        reads = 0
 
         def read_slots():
-            nonlocal last_image
+            nonlocal last_image, reads
+            reads += 1
             last_image = self._shot()
             return self._detect_slots(last_image) if last_image is not None else None
 
@@ -1150,11 +1165,17 @@ class AutoFormationFromChaldea(CustomAction):
             first_observation=(started, current) if current is not None else None,
             read_slots=read_slots,
         )
-        # 目标从者不符时直接沿用编辑或清空分支，不额外复核页面。
-        if stable is None or last_image is None or self._first_mismatch(stable) is not None:
+        if stable is None or last_image is None:
             return stable, None
-        if (self._confirmation_slots(last_image, stable) is None
-                or not self._matches_confirmation_layout(last_image, stable)):
+        needs_review = any(self._needs_copy_review(t) for t in self.expected)
+        if not needs_review and self._first_mismatch(stable) is not None:
+            return stable, None
+        if self._confirmation_slots(last_image, stable) is None:
+            return stable, None
+        if not self._matches_confirmation_layout(last_image, stable):
+            # 站位已在相邻两帧上稳定，复用这两帧检查练度，避免重拍和重扫头像。
+            if needs_review and current is not None and reads == 1 and image is not last_image:
+                self._overview_pair = ((image, current), (last_image, stable))
             return stable, None
         return stable, last_image
 
@@ -1179,10 +1200,105 @@ class AutoFormationFromChaldea(CustomAction):
             return None
         return current
 
-    def _matches_confirmation_layout(self, image, current):
+    def _farm_overview(self, current):
+        """国服自动配队、周常及普通作业共用确认页，只复核有练度要求的在队成员。"""
+        from battle.perception.formation_training import (
+            active_skills_visible, needs_skill_row, read_training,
+        )
+        pair = self.__dict__.pop("_overview_pair", ())
+        public = None
+        limits = {}
+        candidates = {}
+        for i, target in enumerate(self.expected):
+            sid = target["svt_id"]
+            if not self._needs_copy_review(target) or sid in self._suspect_ids:
+                continue
+            # 纯换位时从实际位置读练度，拖动后还要在目标位置核对同一头像。
+            # 同 ID 助战不参与匹配。无法唯一定位的自有从者仍需单独核对。
+            positions = [j for j, slot in enumerate(current) if self._matches(target, slot)]
+            if len(positions) != 1:
+                continue
+            source = positions[0]
+            actual = current[source]
+            if (not actual.get("template") or actual.get("hidden_servant")
+                    or (target["copy_spec"][2] and actual["template"] != target["copy_spec"][2])
+                    or (source != i and sum(
+                        self._matches(target, t) for t in self.expected) != 1)):
+                continue
+            if target["copy_spec"][1] is not None:
+                # 仅在要求再临阶段时加载离线等级表，缺一人资料不影响其余位置。
+                from battle_editor.farm.laplace import PublicData
+                from battle_editor.storage import EditorError
+                try:
+                    if public is None:
+                        public = PublicData(_PROJECT_DIR, offline=True)
+                    limits[i] = public.get("servant", sid).get("limits")
+                except (OSError, ValueError, EditorError):
+                    continue
+            candidates[i] = (source, actual["template"])
+        if not candidates:
+            return {}, None
+
+        # 各槽的技能轮播不同步。只有相邻两帧都读对才能复用该槽；
+        # 若其中一帧仍在切换，继续等完整的一对，不会采信追加技能的数值。
+        previous = None
+        partial = {}
+        for attempt in range(10):
+            if self.context.tasker.stopping:
+                return {}, None
+            if attempt < len(pair):
+                image, layout = pair[attempt]
+            else:
+                if attempt:
+                    time.sleep(SCREENSHOT_SETTLE_SECONDS)
+                image = self._shot()
+                layout = self._confirmation_slots(image)
+            if layout is None or any((a["kind"], a.get("svt_id")) != (b["kind"], b.get("svt_id"))
+                                     for a, b in zip(current, layout)):
+                return {}, None
+            active = {i for i, (source, _) in candidates.items() if not needs_skill_row(self.expected[i])
+                      or active_skills_visible(image, EQUIP_TEAM_ROIS[source][0])}
+            if not active:
+                previous = None
+                continue
+            matches = {}
+            for i, (source, face) in candidates.items():
+                if i not in active or layout[source].get("template") != face or layout[source]["score"] < .8:
+                    continue
+                reading = read_training(image, EQUIP_TEAM_ROIS[source][0], self.expected[i],
+                                        self._formation_ocr_line, limits.get(i), observed_face=face)
+                if reading is not None:
+                    matches[i] = reading
+            if previous is not None:
+                last_matches, last_image, last_active, last_layout = previous
+                verified = {i: candidates[i][1] for i in matches if matches[i] == last_matches.get(i)}
+                if len(active & last_active) < len(candidates):
+                    partial = verified
+                    previous = matches, image, active, layout
+                    continue
+                if verified:
+                    mfaalog.info(f"[自动编队] 总览双帧已核实练度，跳过详情：{[i+1 for i in verified]}")
+                if (self._matches_confirmation_layout(last_image, last_layout, verified=verified)
+                        and self._matches_confirmation_layout(image, layout, verified=verified)):
+                    return verified, image
+                return verified, None
+            previous = matches, image, active, layout
+        return partial, None
+
+    def _overview_matches(self, index, actual):
+        face = getattr(self, "_overview_members", {}).get(index)
+        return (bool(face) and not actual.get("hidden_servant") and actual.get("template") == face
+                and self._matches(self.expected[index], actual))
+
+    def _matches_confirmation_layout(self, image, current, *, verified=None):
         if self._first_mismatch(current) is not None:
             return False
         for index, (expected, actual) in enumerate(zip(self.expected, current)):
+            if (expected["kind"] == "EMPTY" and actual["kind"] == "SUPPORT"
+                    and not any(t["kind"] == "SUPPORT" for t in self.expected)
+                    and sum(t["kind"] == "SUPPORT" for t in current) == 1):
+                # 与 support_relocation 一致，未指定的助战已经在留空位置。
+                continue
             # 未指定的候补无需清空。保留实测结果交给羁绊补齐和战斗采集，
             # 不把 OTHER 当成空位，也不放过额外助战或未指定的前排成员。
             if index >= 3 and expected["kind"] == "EMPTY":
@@ -1193,23 +1309,15 @@ class AutoFormationFromChaldea(CustomAction):
             if (actual["kind"] != expected["kind"]
                     or (actual["kind"] != "EMPTY" and not actual.get("svt_id"))):
                 return False
-            if self._needs_copy_review(expected):
+            if self._needs_copy_review(expected) and (verified is None or index not in verified):
                 return False
-            equip_id = expected.get("equip_id")
-            if expected.get("empty_equip") and not self._is_empty_equip_slot(image, index):
-                return False
-            if self.farm_strict and actual["kind"] == "LOCAL":
-                # 卡面相同不能证明满破。必须进编辑页，经满破筛选重新选择。
-                if expected.get("equip_limit_break") or (
-                        not equip_id and not self._is_empty_equip_slot(image, index)):
-                    return False
             # 与 _replace_equips 一致，普通冠位从者只核对身份和位置，沿用游戏内冠位礼装。
-            if not self.auto_equip or actual["kind"] != "LOCAL" or expected.get("grand_svt") or not equip_id:
+            if actual["kind"] != "LOCAL" or expected.get("grand_svt"):
                 continue
-            if expected.get("equip_status") != "ready":
+            # 严格作业的满破星必须在两帧同时出现，单帧不能放行。
+            if verified is None and self.farm_strict and expected.get("equip_limit_break"):
                 return False
-            match = self._match_equip(image, equip_id, EQUIP_TEAM_MATCH_ROIS[index])
-            if match is None or not match[0] >= EQUIP_TEAM_THRESHOLD:
+            if not self._farm_equip_matches(image, index, check_star=verified is not None):
                 return False
         return True
 
@@ -1626,6 +1734,10 @@ class AutoFormationFromChaldea(CustomAction):
                 if current is None:
                     return False
             already = self._matches(expected, current[index])
+            if self._overview_matches(index, current[index]):
+                continue
+            if index in getattr(self, "_overview_members", {}):
+                return self._fail(f"第{index+1}位已核实的从者或头像发生变化，停止编队")
             if already and not self._needs_copy_review(expected):
                 continue
             servant = self._get_servant_info(expected["svt_id"])
@@ -1836,6 +1948,15 @@ class AutoFormationFromChaldea(CustomAction):
         return False
 
     def _verify_copy_layout(self, layout):
+        for index in getattr(self, "_overview_members", {}):
+            if not self._overview_matches(index, layout[index]):
+                raise ValueError(f"总览核实后第{index+1}号位从者或头像发生变化，停止编队")
+        if getattr(self, "_overview_members", None):
+            frame = self._shot()
+            for index in self._overview_members:
+                if (not self.expected[index].get("grand_svt")
+                        and not self._farm_equip_matches(frame, index, check_star=False)):
+                    raise ValueError(f"总览核实后第{index+1}号位礼装未确认，停止编队")
         for index in getattr(self, "_selected_copies", {}):
             target = self.expected[index]
             face = (target.get("copy_spec") or (None, None, None))[2]
@@ -2110,6 +2231,48 @@ class AutoFormationFromChaldea(CustomAction):
         )
         return True
 
+    def _farm_equip_matches(self, image, index, *, check_star=True):
+        from battle.perception.formation_mlb import has_mlb_star
+        target = self.expected[index]
+        if (not isinstance(image, np.ndarray) or image.shape != (BASE_H, BASE_W, 3)
+                or target["kind"] != "LOCAL" or target.get("grand_svt")):
+            return False
+        if target.get("empty_equip"):
+            return self._is_empty_equip_slot(image, index)
+        if not self.auto_equip:
+            return not self.farm_strict
+        if not target.get("equip_id"):
+            return not self.farm_strict or self._is_empty_equip_slot(image, index)
+        if target.get("equip_status") != "ready":
+            return False
+        match = self._match_equip(image, target["equip_id"], EQUIP_TEAM_MATCH_ROIS[index])
+        return (match is not None and match[0] >= EQUIP_TEAM_THRESHOLD
+                and (not check_star or not target.get("equip_limit_break") or has_mlb_star(image, index)))
+
+    def _confirmed_overview_equips(self, initial):
+        """整队共用截图。只在两帧结论不同时重看对应槽，最多补两帧。"""
+        pending = {i for i, t in enumerate(self.expected)
+                   if t["kind"] == "LOCAL" and not t.get("grand_svt")
+                   and (self.farm_strict or t.get("equip_id") or t.get("empty_equip"))}
+        confirmed = set()
+        previous = None
+        for attempt in range(4):
+            if not pending:
+                break
+            if attempt:
+                time.sleep(SCREENSHOT_SETTLE_SECONDS)
+                image = self._shot()
+            else:
+                image = initial
+            if image is None:
+                return None
+            hits = {i for i in pending if self._farm_equip_matches(image, i)}
+            if previous is not None:
+                confirmed.update(previous & hits)
+                pending.intersection_update(previous ^ hits)
+            previous = hits
+        return confirmed
+
     def _replace_equips(self):
         """在从者全部完成后逐槽补齐概念礼装。
 
@@ -2118,11 +2281,20 @@ class AutoFormationFromChaldea(CustomAction):
         """
         # 先在编队页对所有可匹配的礼装做连续帧校验。若全部已正确，绝不能为了
         # “确认”而进入任一礼装选择页：后者会重置筛选状态，也增加误选风险。
-        if self._shot() is None:
+        initial = self._shot()
+        if initial is None:
             return self._fail("equip_initial_verify_failed: 无法获取编队截图")
         pending = []
         correct_slots = set()
+        if hasattr(self, "_overview_members"):
+            correct_slots = self._confirmed_overview_equips(initial)
+            if correct_slots is None:
+                return self._fail("equip_initial_verify_failed: 无法复核编队截图")
+            if correct_slots:
+                mfaalog.info(f"[自动编队] 普通礼装双帧匹配，跳过换装：{[i+1 for i in sorted(correct_slots)]}")
         for index, expected in enumerate(self.expected):
+            if index in correct_slots:
+                continue
             equip_id = expected.get("equip_id")
             if expected["kind"] == "SUPPORT":
                 if equip_id:
@@ -2157,6 +2329,10 @@ class AutoFormationFromChaldea(CustomAction):
             if expected.get("equip_status") != "ready":
                 continue
             equip = self._get_equip_info(equip_id)
+            if hasattr(self, "_overview_members") and self.farm_strict and expected.get("equip_limit_break"):
+                # 总览已核对卡面和满破星。留待实际编辑前检查同图旧卡是否需要卸下。
+                pending.append((index, expected, equip_id, equip))
+                continue
             matched, match = self._equip_matches_slot_stable(index, equip_id)
             if matched and not (self.farm_strict and expected.get("equip_limit_break")):
                 correct_slots.add(index)
