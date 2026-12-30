@@ -10,6 +10,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+if __package__:
+    from .agent_tcp import require_agent_tcp
+else:
+    from agent_tcp import require_agent_tcp
+
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve()
 QUEUE = [{"name": "截图"}, {"name": "__MXU_SLEEP__", "options": {"__MXU_SLEEP_OPTION__": 1}},
@@ -34,6 +39,12 @@ def _prepare(root):
 
 
 def _run(root, shade):
+    # Workers run as scripts, so only the parent can report a unittest skip.
+    try:
+        require_agent_tcp()
+    except unittest.SkipTest as exc:
+        print("RESULT=" + json.dumps({"skip": str(exc)}))
+        return
     import maa
     import numpy as np
     from maa.controller import CustomController
@@ -103,6 +114,7 @@ def _run(root, shade):
 
 class ProjectQueueMemoryTests(unittest.TestCase):
     def test_two_real_agents_keep_screenshots_and_history_separate(self):
+        require_agent_tcp()
         import cv2
         import numpy as np
 
@@ -122,16 +134,23 @@ class ProjectQueueMemoryTests(unittest.TestCase):
                                       cwd=root, env=env, timeout=90, capture_output=True,
                                       encoding="utf8", errors="replace")
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                result = json.loads(next(line[7:] for line in proc.stdout.splitlines() if line.startswith("RESULT=")))
+                if "skip" in result:
+                    return result
                 images = list((root / "debug/screencap").glob("*.png"))
                 self.assertEqual(len(images), 2)
                 for png in images:
                     frame = cv2.imdecode(np.fromfile(png, np.uint8), cv2.IMREAD_COLOR)
                     self.assertEqual(frame.shape, (720, 1280, 3))
                     self.assertTrue((frame == shade).all())
-                return json.loads(next(line[7:] for line in proc.stdout.splitlines() if line.startswith("RESULT=")))
+                return result
 
             with ThreadPoolExecutor(max_workers=2) as pool:
                 first, second = pool.map(run, shades)
+            # Check both workers before skipping so a real failure still wins.
+            for result in (first, second):
+                if "skip" in result:
+                    self.skipTest(result["skip"])
             self.assertNotEqual(first["run"], second["run"])
             self.assertLess(max(first["started"], second["started"]), min(first["ended"], second["ended"]))
 

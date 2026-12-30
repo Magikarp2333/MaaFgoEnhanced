@@ -18,6 +18,11 @@ from maa.library import Library
 from maa.resource import Resource
 from maa.tasker import Tasker
 
+if __package__:
+    from .agent_tcp import require_agent_tcp
+else:
+    from agent_tcp import require_agent_tcp
+
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = Path(__file__).with_name("helpers") / "bond_stop_agent.py"
 
@@ -56,6 +61,7 @@ class BondStopAgentTests(unittest.TestCase):
         Tasker.set_stdout_level(LoggingLevelEnum.Off)
 
     def run_case(self, scenario):
+        require_agent_tcp()
         source = json.loads((ROOT / "assets/resource/base/pipeline/原生自动战斗调度.json").read_text("utf-8"))
         nodes = {name: copy.deepcopy(source[name]) for name in (
             "结算-羁绊满停止", "结算-羁绊观察间隔", "结算-羁绊停止出口",
