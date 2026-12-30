@@ -128,6 +128,7 @@ class FarmSearchTests(unittest.TestCase):
         for hero, helper in ((ARC, FOX), (IBUKI, CASTORIA)):
             with self.subTest(hero=hero):
                 box = roster((hero, helper), helper)
+                box["mysticCodes"] = {20: 10}  # Present in the bundled offline data.
                 plan = next(candidates(box, quest, self.catalog, {"attacker": hero}))
                 party = [*plan["team"], member(MORGAN), member(200100), member(300100)]
                 trace = engine.verify(quest, party, plan["turns"], plan["mysticCodeId"], 10)

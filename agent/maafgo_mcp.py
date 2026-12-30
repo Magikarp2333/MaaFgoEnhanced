@@ -316,7 +316,9 @@ def _descriptions(path, mtime_ns, size):
 def _public_catalog(*, text_only=False):
     # Only project metadata. Never inspect saved tabs, the editor library or scan directories.
     root = EXE.parent
-    if not (root / "interface.json").is_file():
+    # The Mac source app links its generated launcher manifest at the root.
+    # Read the original trusted files in assets, retaining strict link checks below.
+    if (root / "interface.json").is_symlink() or not (root / "interface.json").is_file():
         root = root / "assets"
     if root.resolve(strict=True) != root:
         raise ValueError

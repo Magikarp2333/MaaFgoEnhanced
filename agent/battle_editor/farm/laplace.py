@@ -7,11 +7,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import uuid
 from urllib.request import urlopen
 
-from ..storage import EditorError, within
+from ..storage import EditorError, program_root, within
 if __package__ and __package__.endswith(".battle_editor.farm"):
     from ...modules.farm import replay
 else:
@@ -28,12 +29,19 @@ _version = replay._version
 
 VERSION = "v1.0.0-preview.20261206"
 REVISION = "9970a57a7d150d5d551f583f6b2c4862a9f7e798"
-PIN = {
+KERNEL_SHA = "1bc450050bb7c3a1931c9583b10c2661f85dc60b54d110146ce0e7a55ee7fd5b"
+WINDOWS_PIN = {
     "flutter_tester.exe": "aa74a5364640bd1d34cc7a2063160da00b8153500c7193878d9a56ee44af6bba",
-    "assets/kernel_blob.bin": "1bc450050bb7c3a1931c9583b10c2661f85dc60b54d110146ce0e7a55ee7fd5b",
+    "assets/kernel_blob.bin": KERNEL_SHA,
     "cnativeapi.dll": "876c31a4acb2d49b525899af7f3623cacf396d54f9b63f6243b37668156ccb02",
     "assets/native_assets/windows/cnativeapi.dll": "876c31a4acb2d49b525899af7f3623cacf396d54f9b63f6243b37668156ccb02",
 }
+MAC_PIN = {
+    "flutter_tester": "118ef3bd0c67da11ed6a369c4932ea487d45f4e36aa590e59523e7544f8fa354",
+    "assets/kernel_blob.bin": KERNEL_SHA,
+    "icudtl.dat": "325a86063d26334c2eabe1743cea073b612540fbf3d8fc2ef0b5708e3763a8c7",
+}
+PIN = MAC_PIN if sys.platform == "darwin" else WINDOWS_PIN
 MAX_PUBLIC = 16 * 1024 * 1024
 
 
@@ -45,10 +53,32 @@ def _read(path):
     return json.loads(raw)
 
 
+def verify_runtime(release, *, mac):
+    """The Windows archive and the local Apple Silicon worker share the Dart kernel."""
+    engine = release / "engine"
+    for name, expected in (MAC_PIN if mac else WINDOWS_PIN).items():
+        with within(engine / name, release).open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != expected:
+                raise ValueError(f"Laplace 文件校验失败：{name}")
+    if mac:
+        info = _read(within(engine / "manifest.json", release))
+        if (not isinstance(info, dict) or info.get("protocol") != 4 or info.get("revision") != REVISION
+                or info.get("kernel_sha256") != KERNEL_SHA or not isinstance(info.get("features"), list)
+                or "manual_plan_v1" not in info["features"]):
+            raise ValueError("请提供与当前版本匹配的 Laplace 协议 4 引擎")
+        if not os.access(engine / "flutter_tester", os.X_OK):
+            raise ValueError("Laplace 缺少执行权限")
+    return _read(within(release / "public/constData.json", release))
+
+
 class PublicData:
     def __init__(self, root, *, offline=False):
-        self.home = within(Path(root) / "config/Farm", Path(root))
-        self.release = within(self.home / VERSION, self.home)
+        # Only the pinned release is shared. Overrides, downloads and jobs belong to the instance.
+        root = Path(root)
+        self.home = within(root / "config/Farm", root)
+        program = program_root(root)
+        installation = within(program / "config/Farm", program)
+        self.release = within(installation / VERSION, installation)
         self.offline = offline
         self.loaded = {}
 
@@ -130,28 +160,30 @@ class Laplace:
     def __init__(self, public):
         self.public = public
         self.engine = public.release / "engine"
+        self.mac = sys.platform == "darwin"
         try:
-            for name, expected in PIN.items():
-                with within(self.engine / name, public.release).open("rb") as f:
-                    if hashlib.file_digest(f, "sha256").hexdigest() != expected:
-                        raise ValueError(name)
-            self.constants = _read(public.release / "public/constData.json")
+            self.constants = verify_runtime(public.release, mac=self.mac)
         except (OSError, ValueError) as exc:
-            raise EditorError("farm_runtime", "请运行 tools/install_farm_laplace.py 安装已校验的 Laplace 组件") from exc
+            args = " --mac-source <fgomaa 目录>" if self.mac else ""
+            raise EditorError("farm_runtime", f"请运行 tools/install_farm_laplace.py{args} 安装已校验的 Laplace 组件") from exc
 
     def _execute(self, request, data):
         job_id = uuid.uuid4().hex
         raw = json.dumps(dict(request=request, data=data), separators=(",", ":"), ensure_ascii=False)
         digest = hashlib.sha256(raw.encode()).hexdigest()
         base = self.engine
-        cmd = [str(base / "flutter_tester.exe"), "--disable-vm-service", "--non-interactive",
+        worker = "flutter_tester" if self.mac else "flutter_tester.exe"
+        cmd = [str(base / worker), "--disable-vm-service", "--non-interactive",
                "--enable-software-rendering", f"--icu-data-file-path={base / 'icudtl.dat'}",
                f"--flutter-assets-dir={base / 'assets'}", str(base / "assets/kernel_blob.bin")]
+        self.public.home.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="laplace-", dir=self.public.home) as directory:
             job = Path(directory) / "job.json"
             job.write_text('{"job_id":"' + job_id + '","input_digest":"' + digest + '",' + raw[1:], encoding="utf-8")
             env = {k: v for k, v in os.environ.items() if k.upper() in (
                 "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "PATH")}
+            if self.mac:
+                env = {"HOME": directory, "TMPDIR": directory + "/", "PATH": "/usr/bin:/bin"}
             env["FGOMAA_LAPLACE_JOB"] = str(job)
             try:
                 process = subprocess.run(cmd, env=env, cwd=base, stdin=subprocess.DEVNULL,

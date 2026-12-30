@@ -19,8 +19,9 @@ if __package__ and __package__.endswith(".battle_editor"):
 else:
     from core.leases import device_key
 
+from .adb_identity import valid_avd_binding
 from .local_runner import CAPTURES, INPUTS
-from .storage import EditorError
+from .storage import EditorError, program_root, worker_environment
 
 
 @dataclass(frozen=True)
@@ -34,12 +35,16 @@ class Instance:
     input: str = "Default"
     window: int | None = None
     desktop: bool = False
+    autoReconnect: bool = False
+    avd: str | None = None
 
     def argv(self):
         args = ["--layer", self.layer]
         if self.adb:
             args.extend(["--adb", str(self.adb), "--device", self.device,
                          "--capture", self.capture, "--input", self.input])
+            if self.avd is not None:
+                args.extend(["--avd", self.avd])
         if self.window is not None:
             args.extend(["--mac-window", str(self.window)])
         return args
@@ -49,7 +54,7 @@ class Instance:
         if self.desktop:
             for key in ("TOKEN", "PID"):
                 env["MAAFGO_MCP_" + key] = os.getenv(f"MAAFGO_MCP_{self.alias.upper()}_{key}", "")
-        return env
+        return worker_environment(env, self.root)
 
 
 def load_instances(path):
@@ -72,8 +77,15 @@ def load_instances(path):
                 or row["alias"] in profiles or not isinstance(row.get("root"), str) or not row["root"]):
             raise ValueError("实例要求唯一的小写英文 alias、工程 root 和受支持的字段")
         root = (path.parent / row["root"]).resolve(strict=True)
-        if not (root / "agent/project_mcp.py").is_file() or not (root / "agent/main.py").is_file():
-            raise ValueError(f"{row['alias']} 需要含增强 MCP 和原生 Agent 的工程")
+        program = program_root(root)
+        if not (program / "agent/project_mcp.py").is_file() or not (program / "agent/main.py").is_file():
+            raise ValueError(f"{row['alias']} 需要完整工程或 Instances 下带 .shared-runtime 的数据目录")
+        if program != root:
+            if row.get("desktop"):
+                raise ValueError("共享程序的实例不支持配对其他安装的 MXU 桌面")
+            for name in ("config", "debug", "BBchannel", "history", "cache"):
+                if (root / name).resolve() != root / name:
+                    raise ValueError(f"{row['alias']} 需要独立的 {name} 目录")
         if root in roots or (root / "config").resolve() != root / "config":
             raise ValueError("每个实例必须使用独立工程和本地配置目录")
         roots.add(root)
@@ -88,6 +100,8 @@ def load_instances(path):
                 or type(spec.desktop) is not bool or ("adb" in row) != ("device" in row)
                 or ("device" in row and (not isinstance(spec.device, str) or not re.fullmatch(
                     r"[a-zA-Z0-9_\[\].:][a-zA-Z0-9_\[\].:-]{0,159}", spec.device)))
+                or ("autoReconnect" in row and (not spec.adb or type(spec.autoReconnect) is not bool))
+                or ("avd" in row and not valid_avd_binding(spec.device, spec.avd))
                 or ("window" in row and (sys.platform != "darwin" or type(spec.window) is not int
                                          or spec.window <= 0 or spec.adb))
                 or (not spec.adb and (spec.input, spec.capture) != ("Default", "Default"))
@@ -108,7 +122,7 @@ class Worker:
         self.lock = threading.Lock()
         self.replies = Queue()
         self.process = subprocess.Popen(
-            [sys.executable, "-B", "-X", "utf8", str(spec.root / "agent/project_mcp.py"), *spec.argv()],
+            [sys.executable, "-B", "-X", "utf8", str(program_root(spec.root) / "agent/project_mcp.py"), *spec.argv()],
             cwd=spec.root, env=spec.environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -126,11 +140,16 @@ class Worker:
             self.kinds = set(cap["native"]["jobs"])
             native = cap["native"]
             if (Path(cap["projectRoot"]).resolve() != spec.root or cap["layer"] != spec.layer
-                    or (native["device"], native["window"]) != (spec.device, spec.window)):
+                    or (native["device"], native["window"], native.get("avd")) !=
+                    (spec.device, spec.window, spec.avd)):
                 raise ValueError(f"{spec.alias} 的工程或设备绑定不一致")
             self.info = {"instance": spec.alias, "projectRoot": str(spec.root), "layer": spec.layer,
                          "device": spec.device, "window": spec.window, "deviceConfigured": native["deviceConfigured"],
                          "pairingConfigured": cap["mxu"]["pairingConfigured"]}
+            if spec.avd is not None:
+                self.info["avd"] = spec.avd
+            if program_root(spec.root) != spec.root:
+                self.info["sharedRuntime"] = True
         except BaseException:
             self.close()
             raise

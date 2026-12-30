@@ -15,8 +15,21 @@ SHOW_VERBOSE_LOGS_IN_GUI = False
 
 
 # 多个 Agent 分开写文件，避免跨进程轮转冲突；不经过 MXU 的输出通道。
-_DIAGNOSTIC_PATH = (Path(__file__).resolve().parents[2] / "debug"
-                    / f"recognition-{os.getpid()}.log")
+def _log_root():
+    if __package__ and __package__.endswith(".custom"):
+        from ..core.paths import instance_root
+    else:
+        try:
+            from core.paths import instance_root
+        except ModuleNotFoundError as exc:
+            # The offline Chaldea importer can ship only custom/mfaalog.py.
+            if exc.name not in ("core", "core.paths") or "MAAFGO_INSTANCE_ROOT" in os.environ:
+                raise
+            return Path(__file__).resolve().parents[2]
+    return instance_root()
+
+
+_DIAGNOSTIC_PATH = _log_root() / "debug" / f"recognition-{os.getpid()}.log"
 _DIAGNOSTIC_MAX_BYTES = 4 * 1024 * 1024
 _DIAGNOSTIC_BACKUP_COUNT = 2
 _diagnostic_handler = None

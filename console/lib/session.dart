@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'adb.dart';
+
 typedef Json = Map<String, dynamic>;
 List<Json> rows(dynamic value) => (value as List? ?? []).cast<Json>();
 
@@ -22,7 +24,35 @@ abstract interface class ToolDirectory {
   Future<Map<String, Json>> toolSchemas();
 }
 
-class LocalSession implements Gateway, WorkshopGateway, ToolDirectory {
+abstract interface class AdbConnections {
+  AdbLink? linkFor(Json device);
+}
+
+class LocalSession
+    implements Gateway, WorkshopGateway, ToolDirectory, AdbConnections {
+  final _links = <String, AdbLink>{};
+
+  @override
+  AdbLink? linkFor(Json device) {
+    final link = _links[device['instance']];
+    return link != null && link.serial == device['device'] ? link : null;
+  }
+
+  Future<Json> queryAdb({
+    required String op,
+    String? adb,
+    String? device,
+    String? avd,
+  }) {
+    if (_closed) throw StateError('本地服务已关闭');
+    return runAdbQuery(_python, _root, {
+      'op': op,
+      'adb': ?adb,
+      'device': ?device,
+      'avd': ?avd,
+    });
+  }
+
   Future<Map<String, Json>>? _schemas;
   void invalidateSchemas() => _schemas = null;
 
@@ -175,9 +205,12 @@ class LocalSession implements Gateway, WorkshopGateway, ToolDirectory {
           pythonName,
         ),
     ];
+    final source = multi ? await manifest.readAsString() : null;
+    final profiles = source == null
+        ? <Json>[]
+        : rows(jsonDecode(source)['instances']);
     if (multi) {
-      final spec = jsonDecode(await manifest.readAsString()) as Json;
-      for (final instance in rows(spec['instances'])) {
+      for (final instance in profiles) {
         environments.add(
           p.join(
             manifest.parent.path,
@@ -219,6 +252,23 @@ class LocalSession implements Gateway, WorkshopGateway, ToolDirectory {
       });
       if (hello['serverInfo']?['name'] != 'maafgo-enhanced') {
         throw const FormatException('服务不匹配');
+      }
+      if (multi && await manifest.readAsString() != source) {
+        throw const FormatException('启动期间实例配置发生变化，请重新连接。');
+      }
+      // Use the manifest accepted for this session, never a pathname reread
+      // from disk during a timer tick. Missing executables remain preview-only.
+      for (final row in profiles) {
+        if (row['adb'] == null || row['device'] == null) continue;
+        final path = p.join(manifest.parent.path, row['adb'] as String);
+        if (!File(path).existsSync()) continue;
+        session._links[row['alias']] = AdbLink(
+          session.queryAdb,
+          adb: path,
+          serial: row['device'],
+          avd: row['avd'],
+          automatic: row['autoReconnect'] == true,
+        );
       }
       session._send({'method': 'notifications/initialized'});
       return session;
@@ -278,6 +328,15 @@ class LocalSession implements Gateway, WorkshopGateway, ToolDirectory {
 
   @override
   Future<Json> call(String name, Json args) async {
+    // Only perform a connection check before dispatch. Never retry the job
+    // itself, or interrupt a worker to handle a queued request.
+    if (name == 'start_job' || name == 'capture_battle') {
+      final link = _links[args['instance']];
+      if (link != null && link.automatic) {
+        await link.reconnect();
+        if (!link.online) throw FormatException(link.detail);
+      }
+    }
     final result = await _request('tools/call', {
       'name': name,
       'arguments': args,

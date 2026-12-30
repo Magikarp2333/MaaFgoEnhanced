@@ -38,18 +38,19 @@ def main():
     )
 
     if args.region == "CN":
-        from pathlib import Path
         if __package__.endswith(".mission_solver"):
             from ..battle_editor.weekly_progress import account_plan
+            from ..core.paths import instance_root
         else:
             from battle_editor.weekly_progress import account_plan
+            from core.paths import instance_root
         options = dict(maxWarId=args.progress, remaining=args.remaining)
         if args.date is not None:
             options["date"] = args.date
         if args.quest:
             options["questIds"] = args.quest
         try:
-            result = account_plan(Path(__file__).resolve().parents[2], options)
+            result = account_plan(instance_root(), options)
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
         if args.json:

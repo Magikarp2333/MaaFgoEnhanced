@@ -2,7 +2,7 @@
 
 ## 自动配队后按满绊结果轮换
 
-Windows 国服已绑定 BOX 的实例可从终端首页使用项目 MCP 的 `preview_job`。工坊的 **个人 Box → 自动配队 → 自动周常与满绊轮换** 可以生成参数。以下示例仅用于核对冬木「爆炸中心地」第三小节，使用日服敌人前须自行核对样本。
+国服已绑定 BOX 的实例可从终端首页使用项目 MCP 的 `preview_job`。工坊的 **个人 Box → 自动配队 → 自动周常与满绊轮换** 可以生成参数。以下示例仅用于核对冬木「爆炸中心地」第三小节，使用日服敌人前须自行核对样本。
 
 ```json
 {"kind":"farm_rotate","options":{"questId":93000002,"phase":3,"count":2,"maxAP":8,"costLimit":117,"rotation":"reserve","jpEnemyHashes":{"93000002":"1_0501_b174478"}}}
@@ -22,7 +22,22 @@ Windows 国服已绑定 BOX 的实例可从终端首页使用项目 MCP 的 `pre
 
 ## 初次使用
 
-在 Windows x64 的项目根目录执行。按[首页](../README.md#快速开始)创建了虚拟环境后，请用 `.\venv\Scripts\python.exe` 替换下文的 `python`。
+在项目根目录执行。Windows x64 按[首页](../README.md#快速开始)创建虚拟环境后，请用 `.\venv\Scripts\python.exe` 替换下文的 `python`。Apple Silicon Mac 使用 `.venv/bin/python`。
+
+### 在 Mac 上接入本机 Laplace
+
+已有兼容的 FGO-MAA 目录时，可将下列 `../fgomaa` 换成实际路径。工坊已显示「已安装本地引擎」时可直接试算。下列命令只安装或校验引擎，再用本地公开资料检查示例关卡，无需账号或模拟器。
+
+```sh
+.venv/bin/python -B tools/install_farm_laplace.py --mac-source ../fgomaa
+.venv/bin/python -B tools/farm.py 93000002 3 --inspect --offline
+```
+
+安装器从 `runtime/laplace` 读取 Apple Silicon 版 Flutter 引擎、内核、源码和许可证，从 `data/laplace/public` 读取公开游戏资料。安装前核对 macOS 签名、文件 SHA-256、协议 4 与 Chaldea 提交 `9970a57a`，安装后独立运行，重复安装会复核现有版本。若版本不符，请保留原文件并核对来源。Windows 和 Mac 共用相同的模拟内核、搜索规则和结果验证。
+
+Mac 实测使用模拟 BOX 和随包的迦勒底战斗服（ID 20）完成冬木三波回放。使用其他礼装或关卡时，若本地资料不全，可取消「仅用本地资料」按需读取 Atlas 公开数据。接下来按下文第 2 步准备自己的 BOX。
+
+### 安装 Windows 组件与准备 BOX
 
 1. 安装一次计算组件。已有同版本组件可跳过。安装器从 FGO-MAA 发布包提取 Laplace、许可证、对应源码和公开游戏资料，不安装另一个客户端。下载包约 260 MB，安装前按固定 SHA-256 校验。
 2. [导入本机 BOX](farm-box.md)。已绑定的国服工程请先用[工坊导入](data-import.md)核验同一好友 ID，跳过下面两条 Chaldea 命令。未绑定的独立工程可先只读查看账号索引，再把例子中的 1 改为目标账号的序号。已有完整 BOX 可跳过此步。
@@ -61,7 +76,7 @@ python -B -X utf8 tools/farm.py 93000002 3 --jp-enemy-hash 1_0501_b174478 --coun
 ```
 
 - 加 `--save` 会新建 `config/Battle/Farm-CN-*.json`，完成原生预检后停止。未配置设备时仍能保存。
-- 加 `--execute --adb "实际的 adb.exe 路径" --device "实际设备地址"` 才会按同一条命令自动选助战、修改游戏编队、换装、执行战斗并连续刷到目标次数。会消耗 AP。设备须已授权且停在目标关卡的助战页。请先用 1 场验收，关闭游戏内二次技能确认。成功依据是实际结算计数等于请求次数。
+- 加 `--execute --adb "实际的 adb 路径" --device "实际设备地址"` 才会按同一条命令自动选助战、修改游戏编队、换装、执行战斗并连续刷到目标次数。会消耗 AP。设备须已授权且停在目标关卡的助战页。请先用 1 场验收，关闭游戏内二次技能确认。成功依据是实际结算计数等于请求次数。
 - `--count` 默认为 1。严格执行时关闭补体、令咒、茶壶、梦火、运行时二次补位及任意助战兜底。助战找不到、必要礼装缺失、动作被跳过、宝具不可用、未按计划换面或结算不符时停止。若已开战，失败停止不会退还消耗。Ctrl+C 请求中断。
 - 可用 `--attacker` 指定打手，重复 `--exclude` 排除自有从者，`--mystic-code-id` 指定衣服。填游戏内部 ID。`--cost-limit` 默认 117，按账号实际值调整。`--max-trials` 控制候选数，默认 24，最多 100。缺失公开资料按需从 Atlas 获取，`--offline` 仅用缓存。不会上传原始 BOX。关卡、技能和卡片 ID 可能用于公开请求。
 - 每条输出是一个 JSON 对象。最后的搜索结果有 `stats`、`alternatives`、`turns`、`replay`、`forecast` 和工坊 `data`。`replay` 列出开炮前 NP、逐目标伤害、回收及战后读数。返回码 2 表示参数、依赖或搜索失败，3 表示预检未放行，4 表示实际完成数或任务状态未达目标。

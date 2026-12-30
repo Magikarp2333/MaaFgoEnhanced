@@ -86,7 +86,7 @@ def main():
         def stop(project_root):
             return stop_editor(project_root, port=port)
         try:
-            with patch("battle_editor_action._AGENT_DIR", root / "agent"), \
+            with patch("battle_editor_action.instance_root", return_value=root), \
                  patch("battle_editor_action._mxu_owner", return_value=(None, None)), \
                  patch("battle_editor_action.open_editor", side_effect=launch), \
                  patch("battle_editor_action.stop_editor", side_effect=stop):

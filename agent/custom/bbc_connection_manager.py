@@ -16,6 +16,7 @@ from typing import Optional
 if __package__ and __package__.endswith(".custom"):
     from . import mfaalog
     from .bbc_process_utils import is_bbc_process
+    from ..core.paths import instance_root
     from ..modules.bbc import connection
 else:
     # The legacy desktop entry point may expose only agent/custom.
@@ -24,6 +25,7 @@ else:
         sys.path.insert(0, _agent_dir)
     import mfaalog
     from bbc_process_utils import is_bbc_process
+    from core.paths import instance_root
     from modules.bbc import connection
 
 logger = logging.getLogger("BbcConnectionManager")
@@ -34,8 +36,7 @@ BBC_TCP_PORT = 25001
 BBC_CALLBACK_PORT = 25002
 
 # BBC 路径配置
-AGENT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BBC_PATH = os.path.join(AGENT_ROOT, '..', 'BBchannel')
+BBC_PATH = os.path.join(instance_root(), 'BBchannel')
 BBC_EXE_PATH = os.path.join(BBC_PATH, 'dist', 'BBchannel64', 'BBchannel.exe')
 BBC_EXE_PATH = os.path.abspath(BBC_EXE_PATH)
 

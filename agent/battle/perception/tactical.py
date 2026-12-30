@@ -1,7 +1,6 @@
 """Extra perception requested by tactical plans only. All coordinates use Maa's 720p frame."""
 from dataclasses import replace
 from functools import lru_cache
-from pathlib import Path
 import re
 import time
 
@@ -9,8 +8,13 @@ from ..core.tactics import label, require
 from ..core.enums import Scene
 from . import perception
 
+if __package__ and __package__.endswith(".battle.perception"):
+    from ...core.paths import instance_root
+else:
+    from core.paths import instance_root
 
-ROOT = Path(__file__).resolve().parents[3]
+
+ROOT = instance_root()
 TEMPLATES = ROOT / "config" / "Tactics"
 
 

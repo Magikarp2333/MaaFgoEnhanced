@@ -16,6 +16,7 @@ class ManifestTests(unittest.TestCase):
             output.mkdir()
             spec = {"maxParallel": 1, "instances": [
                 {"alias": "one", "root": "a", "adb": "missing", "device": "emulator-1",
+                 "avd": "MP-1", "autoReconnect": True,
                  "input": "AdbShell", "capture": "RawWithGzip"},
                 {"alias": "two", "root": "b", "adb": "adb", "device": "emulator-2"},
             ]}

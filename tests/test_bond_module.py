@@ -98,7 +98,7 @@ for name in sys.modules:
 
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()
-            self.enterContext(patch.object(legacy, "_CUSTOM", root / "agent/custom"))
+            self.enterContext(patch.object(legacy, "_PROJECT", root))
             self.enterContext(patch.object(legacy, "_INVENTORY", root / "config/Inventory/player_servants.json"))
             self.enterContext(patch.object(legacy, "is_android", return_value=False))
             for code, sid in [("123456789012", 100600), ("123456789013", 103800)]:

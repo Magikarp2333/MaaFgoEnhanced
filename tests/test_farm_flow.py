@@ -19,14 +19,14 @@ from battle_editor.catalog import build_catalog
 from farm import run
 
 
-def sample_box():
+def sample_box(mystic_code=210):
     def member(sid):
         return dict(svtId=sid, lv=60 if sid in (600100, 603800, 700500) else 90,
                     tdLv=1, atkFou=1000, hpFou=1000, limitCount=4, skillLvs=[10]*3, appendLvs=[0]*5)
     return dict(region="CN", servants=[member(s) for s in
                 (2300500, 604200, 100100, 200100, 300100, 600100, 603800, 700500)],
                 equips=[dict(id=9400340, lv=20, limitBreak=True)],
-                supports=[member(604200)], mysticCodes={"210": 10})
+                supports=[member(604200)], mysticCodes={str(mystic_code): 10})
 
 
 class FarmFlowTests(unittest.TestCase):
@@ -174,8 +174,10 @@ class FarmFlowTests(unittest.TestCase):
         self.assertNotIn(2800100, box["servants"])
         self.assertIn(2800100, {m["svtId"] for m in box["supports"]})
 
-    @unittest.skipUnless(os.environ.get("MAAFGO_TEST_LAPLACE") == "1", "local Windows Laplace")
+    @unittest.skipUnless(os.environ.get("MAAFGO_TEST_LAPLACE") == "1", "local Laplace")
     def test_two_run_real_replay_and_simulated_launch(self):
+        # Chaldea Combat Uniform is in the bundled public data, no Atlas cache required.
+        self.path.write_text(json.dumps(sample_box(20)), encoding="utf-8")
         self.args["options"]["jpEnemyHash"] = "1_0501_b174478"
         public = PublicData(ROOT, offline=True)
         with patch.object(planner, "PublicData", return_value=public), patch.object(

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../session.dart';
 import '../tasks.dart';
 import '../widgets.dart';
+import 'desktop.dart';
 import 'fields.dart';
 import 'model.dart';
 
@@ -118,13 +119,13 @@ Future<File?> pickFile(
   final api = m.workspace.api;
   if (api is LocalSession) {
     try {
-      final path = await api.pickFile(
-        kind,
-        save: save?.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_'),
-      );
+      final name = save?.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_');
+      final path = Platform.isMacOS
+          ? await MacWorkshop.pickFile(kind, save: name)
+          : await api.pickFile(kind, save: name);
       return path == null ? null : File(path);
     } on FormatException {
-      /* Offer manual entry on minimal Python installations. */
+      /* Offer manual entry if the native picker is unavailable. */
     }
   }
   if (!context.mounted) return null;

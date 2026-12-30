@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import copy
 from contextlib import nullcontext
+from functools import cached_property
 import json
 from pathlib import Path
 
 from .inventory_storage import bond_progress as _bond_progress, inventory_document_status, positive_id as _id
-from .storage import EditorError, within
+from .storage import EditorError, program_root, within
 try:
     from ..inventory_lock import inventory_lock
 except ImportError:
@@ -69,6 +70,10 @@ def read_inventory(root):
 
 
 class BondPlanner:
+    @cached_property
+    def program(self):
+        return program_root(self.root)
+
     def __init__(self, project_root, catalog=None):
         self.root = Path(project_root).resolve()
         if catalog is None:
@@ -79,7 +84,7 @@ class BondPlanner:
         self.canonical = {int(alias):s['id'] for s in self.public.values()
                           for alias in [s['id'], *(s.get('aliases') or [])] if _id(alias)}
         try:
-            costs = _json(self.root, 'agent/custom/bond_completion_costs.json')
+            costs = _json(self.program, 'agent/custom/bond_completion_costs.json')
             if not isinstance(costs, dict): raise ValueError('COST索引无效')
             self.servants = self._database('servant', costs.get('servants') or {})
             self.equips = self._database('equip', costs.get('equips') or {})
@@ -98,7 +103,7 @@ class BondPlanner:
                                     'bond':{'bonus_type':'none','bonus':0},'_bond_unknown':True}
 
     def _database(self, kind, costs):
-        document = _json(self.root, f'agent/custom/{kind}_list.json')
+        document = _json(self.program, f'agent/custom/{kind}_list.json')
         rows = document.get(kind + 's') if isinstance(document, dict) else None
         if not isinstance(rows, list):
             raise ValueError(f'{kind}目录无效')
@@ -129,12 +134,12 @@ class BondPlanner:
 
     def _templates(self, item, kind):
         images = [name for name in item.get('images') or [] if isinstance(name, str) and Path(name).name == name]
-        roots = [self.root / 'assets/resource/base/image', self.root / 'resource/base/image']
+        roots = [self.program / 'assets/resource/base/image', self.program / 'resource/base/image']
         folders = [('servant_face', 'ServantFaces')] if kind == 'servant' else [('EquipFaces/list',), ('EquipFaces/team',)]
         if not images:
             return False
         for alternatives in folders:
-            if any(within(base / folder / name, self.root).is_file()
+            if any(within(base / folder / name, self.program).is_file()
                    for base in roots for folder in alternatives for name in images):
                 continue
             # Only the declared canonical appearance can use a manifest's ID

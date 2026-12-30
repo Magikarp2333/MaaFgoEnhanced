@@ -16,6 +16,7 @@ if os.path.exists(CUSTOM_PATH) and CUSTOM_PATH not in sys.path:
 from maa.agent.agent_server import AgentServer
 from maa.tasker import Tasker
 from core.device import is_android
+from core.paths import instance_root
 from core.registry import register_agent_modules
 
 # 导入自定义 Action (从 custom 目录)
@@ -28,8 +29,8 @@ register_agent_modules(android=IS_ANDROID)
 
 
 def main():
-    # 设置工作目录为项目根目录
-    project_root_dir = os.path.dirname(AGENT_ROOT)
+    # 相对路径的日志、缓存和本地队伍始终归当前实例。
+    project_root_dir = os.fspath(instance_root())
     if os.getcwd() != project_root_dir:
         os.chdir(project_root_dir)
         mfaalog.debug(f"[Agent] Working directory changed to: {project_root_dir}")

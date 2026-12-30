@@ -110,6 +110,16 @@ class LibraryStorageTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"changed")
         self.assertEqual(list(self.store.backup_dir.iterdir()), [])
 
+    def test_delete_rejects_unicode_alias_of_listed_name(self):
+        path = self.fixture("Café.json")
+        listed = next(iter(self.rows()))
+        alias = "Cafe\u0301.json" if listed == path.name else path.name
+        with self.assertRaises(EditorError):
+            self.store.delete_battle(alias, digest(path.read_bytes()))
+        self.assertTrue(path.is_file())
+        self.store.delete_battle(listed, digest(path.read_bytes()))
+        self.assertFalse(path.exists())
+
     def test_delete_never_resolves_a_link_to_another_battle(self):
         target = self.fixture()
         alias = self.store.battle_dir / "链接.json"

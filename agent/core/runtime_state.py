@@ -5,14 +5,15 @@ names may be loaded in one interpreter. Device locks are process-wide, but
 unrelated installations must never share authorizations or root task IDs.
 """
 import os
-from pathlib import Path
 import sys
 from types import ModuleType
 from typing import TypeVar
 
+from .paths import instance_root
+
 
 T = TypeVar("T")
-_ROOT = os.path.normcase(str(Path(__file__).resolve().parents[2]))
+_ROOT = os.path.normcase(str(instance_root()))
 _KEY = "_maafgo_runtime_state"
 # Both module names can first be imported concurrently. Publish the store once.
 _store = vars(sys.modules.setdefault(_KEY, ModuleType(_KEY))).setdefault("values", {})

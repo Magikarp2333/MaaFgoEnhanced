@@ -30,7 +30,6 @@ import json
 import html
 import time
 import os
-from pathlib import Path
 import sys
 
 _AGENT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -52,6 +51,7 @@ from battle.runtime.bond_stop_state import BOND_GOAL_REASONS, bond_stops
 from bond_stop_action import save_bond_stop, stop_unresolved_upgrade
 from battle.data.chaldea_roster import rotation_enabled
 
+from core.paths import instance_root
 from modules.battle import repeat
 from modules.battle.repeat import (
     _NODE_REPEAT, _NODE_TRIAL, _NODE_FIRST_BATTLE, _NODE_NEXT_BATTLE, _NODE_LAST_BATTLE,
@@ -93,7 +93,7 @@ class AutoBattleRepeatAction(CustomAction):
         try:
             if context.tasker.stopping or not context.override_pipeline(session_override(token, context)):
                 raise ValueError("cannot install repeat formation session")
-            installation = Path(__file__).resolve().parents[2]
+            installation = instance_root()
             if (not os.environ.get("MAAFGO_PROGRESS_DIR") and
                     getattr(argv, "node_name", None) == _NODE_REPEAT):
                 # A standalone MXU queue has no parent NativeRunner to own the

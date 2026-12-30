@@ -1,4 +1,4 @@
-"""Shared, short-lived launcher for the CMD and Maa Custom Action entries."""
+"""Shared, short-lived launcher for desktop scripts and Maa Custom Actions."""
 from __future__ import annotations
 
 import argparse
@@ -23,10 +23,10 @@ if __package__ in (None, ""):
     # The portable CMD executes this file directly, including with embedded Python.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from battle_editor import COMMON_TEAM_EVENTS_VERSION, uncached_python_args
-    from battle_editor.storage import project_identity
+    from battle_editor.storage import instance_root, program_root, project_identity, worker_environment
 else:
     from . import COMMON_TEAM_EVENTS_VERSION, uncached_python_args
-    from .storage import project_identity
+    from .storage import instance_root, program_root, project_identity, worker_environment
 
 
 DEFAULT_PORT = 18765
@@ -56,7 +56,7 @@ class LaunchResult:
 
 
 def _root(value: str | Path | None = None) -> Path:
-    return Path(value).resolve() if value is not None else Path(__file__).resolve().parents[2]
+    return Path(value).resolve() if value is not None else instance_root()
 
 
 def _url(port: int) -> str:
@@ -188,7 +188,7 @@ def _verify_backend_process(health: dict, port: int):
         process = psutil.Process(health["pid"])
         created, command = process.create_time(), process.cmdline()
         root = _root(health["projectRoot"])
-        entry = root / "agent" / "battle_editor" / "main.py"
+        entry = program_root(root) / "agent" / "battle_editor" / "main.py"
         def option(name):
             return command[command.index(name) + 1] if name in command and command.index(name) + 1 < len(command) else None
         if (not any(_same_root(arg, entry) for arg in command[1:] if arg and not arg.startswith("-"))
@@ -242,6 +242,7 @@ def _retire_service(health: dict, port: int, timeout: float):
 
 
 def _check_install(root: Path):
+    root = program_root(root)
     entry = root / "agent" / "battle_editor" / "main.py"
     if not entry.is_file():
         raise EditorLaunchError(f"编辑器服务文件缺失：{entry}")
@@ -318,7 +319,7 @@ def _open_editor_locked(
             args += ["--owner-pid", str(owner_pid)]
         if owner_created is not None:
             args += ["--owner-created", str(owner_created)]
-        environment = dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1")
+        environment = worker_environment(dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1"), root)
         flags = 0
         if os.name == "nt":
             flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -327,7 +328,9 @@ def _open_editor_locked(
                 child = subprocess.Popen(
                     args, cwd=root, env=environment, stdin=subprocess.DEVNULL,
                     stdout=log_stream, stderr=log_stream, close_fds=True,
-                    creationflags=flags,
+                    # A Finder .command window can close as soon as we return.
+                    # Detach the server from its terminal's hangup signal.
+                    start_new_session=os.name == "posix", creationflags=flags,
                 )
             # Keep the process handle alive and reap it when it exits, without
             # retaining the launcher or coupling the daemon to a Maa task.

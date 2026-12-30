@@ -59,11 +59,12 @@ from bond_rotation_inspect import _detail_anchor, detail_press
 from platform_waits import platform_timeout
 from core.accounts import data_root
 from modules.bond import completion
+from core.paths import instance_root
 from core.inventory import scan_ids
 
 
 _CUSTOM_DIR = os.path.dirname(os.path.abspath(__file__))
-_PROJECT_DIR = os.path.dirname(os.path.dirname(_CUSTOM_DIR))
+_PROJECT_DIR = os.fspath(instance_root())
 _PLAYER_INVENTORY_DIR = os.path.join(_PROJECT_DIR, "config", "Inventory")
 _PLAYER_SERVANTS_PATH = os.path.join(_PLAYER_INVENTORY_DIR, "player_servants.json")
 _PLAYER_EQUIPS_PATH = os.path.join(_PLAYER_INVENTORY_DIR, "player_equips.json")

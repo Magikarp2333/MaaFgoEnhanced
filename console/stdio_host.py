@@ -30,7 +30,7 @@ def local_manifest(source: Path, folder: Path) -> Path:
             adb = source.parent / row["adb"]
             row["adb"] = str(adb)
             if not adb.is_file() and "device" in row:
-                for key in ("adb", "device", "capture", "input"):
+                for key in ("adb", "device", "capture", "input", "avd", "autoReconnect"):
                     row.pop(key, None)
                 changed = True
     if not changed:

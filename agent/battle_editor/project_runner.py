@@ -19,7 +19,7 @@ def _session(runner, plan):
     tasker, resource, client = Tasker(), Resource(), AgentClient.create_tcp(0)
     process = None
     try:
-        ctrl = local_runner.controller_for(runner.adb, runner.device, runner.capture, runner.input_method, runner.window)
+        ctrl = runner.checked_controller()
         if not ctrl.post_connection().wait().succeeded:
             raise RuntimeError("设备连接失败")
         for layer in ("base", runner.layer):

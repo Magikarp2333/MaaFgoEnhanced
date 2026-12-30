@@ -284,8 +284,9 @@ class AutomationTests(unittest.TestCase):
             self.assertIn(reason, status["reason"])
             self.assertEqual(len(device.lineups), 1)
 
-    @unittest.skipUnless(os.environ.get("MAAFGO_TEST_LAPLACE") == "1", "local Windows Laplace")
+    @unittest.skipUnless(os.environ.get("MAAFGO_TEST_LAPLACE") == "1", "local Laplace")
     def test_real_replay_rotate_and_replay_again(self):
+        self.box.write_text(json.dumps(sample_box(20)), "utf8")
         public = planner.PublicData(ROOT, offline=True)
         with patch.object(planner, "PublicData", return_value=public):
             device, status = self.simulate([], [dict(stopReason="bond_max", bondSlots=[6], bondColumns=[5]), {}],

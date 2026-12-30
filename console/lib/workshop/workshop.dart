@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'box.dart';
 import 'catalog.dart';
+import 'desktop.dart';
 import 'panels.dart';
 import 'settings.dart';
 import 'teams.dart';
@@ -747,34 +748,24 @@ class _WorkshopState extends State<Workshop> {
   Widget build(BuildContext context) => CallbackShortcuts(
     bindings: {
       if (m.native)
-        const SingleActivator(LogicalKeyboardKey.keyV, control: true): () =>
+        workshopShortcut(LogicalKeyboardKey.keyV): () =>
             run(() => menu('pasteImage')),
-      const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () {
+      workshopShortcut(LogicalKeyboardKey.keyZ): () {
         if (!busy) {
           m.undo();
           refresh();
         }
       },
-      const SingleActivator(
-        LogicalKeyboardKey.keyZ,
-        control: true,
-        shift: true,
-      ): () {
+      workshopShortcut(LogicalKeyboardKey.keyZ, shift: true): () {
         if (!busy) {
           m.undo(redo: true);
           refresh();
         }
       },
-      const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
-          run(save),
-      const SingleActivator(
-        LogicalKeyboardKey.keyS,
-        control: true,
-        shift: true,
-      ): () =>
+      workshopShortcut(LogicalKeyboardKey.keyS): () => run(save),
+      workshopShortcut(LogicalKeyboardKey.keyS, shift: true): () =>
           run(() => save(asNew: true)),
-      const SingleActivator(LogicalKeyboardKey.keyO, control: true): () =>
-          run(open),
+      workshopShortcut(LogicalKeyboardKey.keyO): () => run(open),
     },
     child: Focus(
       autofocus: true,

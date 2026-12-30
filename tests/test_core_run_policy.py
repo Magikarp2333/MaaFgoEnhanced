@@ -57,7 +57,7 @@ assert not second.ACTIVE
     def test_separate_installations_do_not_share_authorizations(self):
         other = self.root / "agent/core"
         other.mkdir(parents=True)
-        for name in ("run_policy.py", "runtime_state.py"):
+        for name in ("run_policy.py", "runtime_state.py", "paths.py"):
             shutil.copy2(Path(shared.__file__).with_name(name), other / name)
         program = """
 import sys

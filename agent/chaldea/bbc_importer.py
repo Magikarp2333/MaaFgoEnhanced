@@ -15,7 +15,16 @@ from pathlib import Path
 from .servant_types import MYSTIC_CODE_ID_TO_BBC_SN, ORDER_CHANGE_MYSTIC_CODE_IDS
 
 
-ROOT = Path(__file__).resolve().parents[2]
+# The offline editor also loads this converter in a private package.
+try:
+    from core.paths import instance_root, program_root
+except ModuleNotFoundError as exc:
+    if exc.name != "core":
+        raise
+    from agent.core.paths import instance_root, program_root
+
+
+ROOT = instance_root()
 _ROUND_KEY = re.compile(r"round(\d+)_turns$")
 _INVALID_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _MAX_WAVES = 30
@@ -48,7 +57,8 @@ def load_bbc_catalogs(root: Path, server: str = "CH") -> tuple[dict, dict]:
     if not isinstance(server, str):
         raise BbcImportError("BBC server 必须是字符串")
     server = {"CH": "CH", "CN": "CH", "JP": "JP", "CNTW": "CNTW"}.get(server.upper(), "CH")
-    bundled = root / "agent/chaldea/bbc_servant_ids.json"
+    install = program_root(root)
+    bundled = install / "agent/chaldea/bbc_servant_ids.json"
     servants = {}
     if bundled.is_file():
         document = _read_json(bundled)
@@ -58,7 +68,7 @@ def load_bbc_catalogs(root: Path, server: str = "CH") -> tuple[dict, dict]:
     servant_file = root / "BBchannel" / f"servant_info_{server}.json"
     if servant_file.is_file():
         servants.update(_read_json(servant_file))
-    names_file = root / "agent/utils/Chaldea/servant_names_CN.json"
+    names_file = install / "agent/utils/Chaldea/servant_names_CN.json"
     if names_file.is_file():
         local_names: dict[str, set[int]] = {}
         for sid, name in _read_json(names_file).items():
@@ -67,7 +77,7 @@ def load_bbc_catalogs(root: Path, server: str = "CH") -> tuple[dict, dict]:
         for name, ids in local_names.items():
             if len(ids) == 1:
                 servants.setdefault(name, {"SN": next(iter(ids))})
-    editor_file = root / "agent/battle_editor/data/catalog.json"
+    editor_file = install / "agent/battle_editor/data/catalog.json"
     decks = {}
     editor_names: dict[str, set[int]] = {}
     if editor_file.is_file():
@@ -92,7 +102,7 @@ def load_bbc_catalogs(root: Path, server: str = "CH") -> tuple[dict, dict]:
     # Do not mutate objects obtained from the source documents.
     servants = {name: dict(item, _cards=decks.get(str(item.get("SN"))))
                 if isinstance(item, dict) else item for name, item in servants.items()}
-    equip_file = root / "agent" / "utils" / "Chaldea" / "equip_names_CN.json"
+    equip_file = install / "agent" / "utils" / "Chaldea" / "equip_names_CN.json"
     equips = _read_json(equip_file) if equip_file.is_file() else {}
     return servants, equips
 
@@ -374,7 +384,7 @@ def convert_bbc_config(config: dict, catalog: dict, equips: dict, *, root: Path 
     from .bbc_special_skills import BbcSpecialSkillChoices
 
     from . import bbc_tactics
-    special_choices = BbcSpecialSkillChoices(root=root)
+    special_choices = BbcSpecialSkillChoices(root=program_root(root))
     warnings: list[str] = ["原生按实测波次执行，固定回合预览不含补刀或条件动作。请保留 delegate.maaTactics。"]
     reverse_codes = {sn: code for code, sn in MYSTIC_CODE_ID_TO_BBC_SN.items()}
     sn = config.get("master_equip")
@@ -618,7 +628,8 @@ def convert_bbc_document(config: dict, *, root: Path = ROOT) -> tuple[dict, list
     fullwidth_alnum = str.maketrans({n: n - 0xFEE0 for start, end in
                                    ((0xFF10, 0xFF19), (0xFF21, 0xFF3A), (0xFF41, 0xFF5A))
                                    for n in range(start, end + 1)})
-    bases = [root / "assets/resource/base/image/lizhuang", root / "resource/base/image/lizhuang"]
+    install = program_root(root)
+    bases = [install / "assets/resource/base/image/lizhuang", install / "resource/base/image/lizhuang"]
     for member in share["team"]["onFieldSvts"] + share["team"]["backupSvts"]:
         if not isinstance(member, dict) or member.get("supportType") != "friend":
             continue

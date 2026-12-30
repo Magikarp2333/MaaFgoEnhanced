@@ -27,6 +27,11 @@ from .card_owner import _read_rgba
 from .config import card_region
 from . import np_fusion
 
+if __package__ and __package__.endswith(".battle.perception"):
+    from ...core.paths import instance_root, program_root
+else:
+    from core.paths import instance_root, program_root
+
 
 _COLORS = {'arts': CardColor.ARTS, 'buster': CardColor.BUSTER, 'quick': CardColor.QUICK}
 _WORK_SCALE = .5
@@ -263,7 +268,8 @@ class ComposedCardRecognizer:
                  regions: Sequence[str] | None = None, roots=None,
                  min_face_score=.82, min_np_score=.80, min_margin=.07,
                  cache_size=32, cache_bytes=64 * 1024 * 1024):
-        self.root = Path(project_root or Path(__file__).resolve().parents[3]).resolve()
+        self.root = Path(project_root).resolve() if project_root is not None else instance_root()
+        self.program = program_root(self.root)
         self.regions = tuple(regions) if regions is not None else (('JP', 'CN') if region == 'auto' else (region,))
         if not self.regions or any(r not in ('JP', 'CN') for r in self.regions):
             raise ValueError('regions must contain JP and/or CN')
@@ -276,8 +282,8 @@ class ComposedCardRecognizer:
             raise ValueError('cache limits must be non-negative')
         self.cache_size, self.cache_bytes = int(cache_size), int(cache_bytes)
         if roots is None:
-            roots = [p for p in (self.root / 'assets/resource/base/image/CommandCards',
-                                  self.root / 'resource/base/image/CommandCards') if p.is_dir()]
+            roots = [p for p in (self.program / 'assets/resource/base/image/CommandCards',
+                                  self.program / 'resource/base/image/CommandCards') if p.is_dir()]
         self.composer = CommandCardComposer(roots, cache_size=256, cache_bytes=64 * 1024 * 1024)
         self._cache = OrderedDict()
         self._cache_used = 0
@@ -297,7 +303,7 @@ class ComposedCardRecognizer:
         return cls.default() if region == 'auto' else cls.default(region)
 
     def _read_metadata(self):
-        path = self.root / 'agent/battle_editor/data/np_cards.json'
+        path = self.program / 'agent/battle_editor/data/np_cards.json'
         try:
             if path.stat().st_size > _MAX_METADATA_BYTES:
                 return {}

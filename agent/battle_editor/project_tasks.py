@@ -10,7 +10,7 @@ from battle.runtime.run_policy import parse_policy, read_settings
 
 from .ai_team.mxu_tasks import TaskCatalog, _default
 from .local_runner import resources
-from .storage import battle_name, digest, within
+from .storage import battle_name, digest, program_root, within
 
 if __package__ and __package__.endswith(".battle_editor"):
     from ..core.tasks import SENSITIVE, TASK_RISKS, TASKS
@@ -25,17 +25,32 @@ else:
 
 
 class Step(ProjectStep):
+    @staticmethod
+    def _file(root, name):
+        # Only the resource tree may live outside the private project. Never
+        # include the installation's config or another profile in this scope.
+        if name.startswith("resource/") and program_root(root) != root:
+            base = resources(root)
+            path, boundary = base / name, base / "resource"
+        else:
+            path, boundary = root / name, root
+        if within(path, boundary) != path or not path.is_file():
+            raise ValueError("必须选用本实例或共享资源目录内的常规文件")
+        return path
+
     def bind(self, root, path):
-        if within(path, root) != path or not path.is_file():
+        base = root if path.is_relative_to(root) else resources(root)
+        name = path.relative_to(base).as_posix()
+        if self._file(root, name) != path:
             raise ValueError("必须选用本实例目录内的常规文件")
         value = digest(path.read_bytes())
-        self.files[path.relative_to(root).as_posix()] = value
+        self.files[name] = value
         return value
 
     def recheck(self, root):
         for name, expected in self.files.items():
-            path = root / name
-            if within(path, root) != path or digest(path.read_bytes()) != expected:
+            path = self._file(root, name)
+            if digest(path.read_bytes()) != expected:
                 raise ValueError("预览后本地文件已变化，请重新预览")
 
 

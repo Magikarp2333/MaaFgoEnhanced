@@ -492,6 +492,8 @@ assets/resource/mpe/
 debug
 
 venv/
+/.venv/
+.DS_Store
 assets/config.json
 assets/interface.local.json
 bbcdll/*
@@ -544,4 +546,16 @@ skills/fgo-servant-icon-pipeline/
 /enhanced-instances.json
 /enhanced-desktop-instances.json
 /BoxAccounts/
+/Instances/
 /BoxExporter/
+
+# Local MXU app links and runtime data created by desktop/mac/build.py
+/interface.json
+/Announcement.md
+/tasks
+/options
+/i18n
+/resource
+/maafw
+/cache/
+/history/

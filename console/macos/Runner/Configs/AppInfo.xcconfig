@@ -1,0 +1,4 @@
+PRODUCT_NAME = MaaFgo Console
+PRODUCT_MODULE_NAME = MaaFgoConsole
+PRODUCT_BUNDLE_IDENTIFIER = local.maafgo.enhanced.console
+PRODUCT_COPYRIGHT = MaaFgo Enhanced contributors

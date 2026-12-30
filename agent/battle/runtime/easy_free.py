@@ -2,15 +2,16 @@
 from dataclasses import replace
 from functools import lru_cache
 from itertools import permutations
-from pathlib import Path
 
 from ..core.enums import CardColor, PrimitiveKind, Scene
 from ..core.models import BattleAction, CardPick, is_slot
 from . import free_damage, free_facts
 
 if __package__ and __package__.endswith(".battle.runtime"):
+    from ...core.paths import instance_root
     from ...modules.battle import scoring
 else:
+    from core.paths import instance_root
     from modules.battle import scoring
 
 
@@ -80,7 +81,7 @@ def for_battle(param, share, context=None, *, root=None):
     else:
         quest = _daily_quest(context) if context is not None else None
     if type(quest) is int and quest in _QUESTS:
-        return EasyFree(quest, root if root is not None else Path(__file__).resolve().parents[3])
+        return EasyFree(quest, root if root is not None else instance_root())
     return None
 
 

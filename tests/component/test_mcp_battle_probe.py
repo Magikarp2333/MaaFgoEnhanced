@@ -47,6 +47,20 @@ class ProbeTests(FrameworkResources, unittest.TestCase):
         self.assertEqual(self.server.call("status", {}), {"status": "idle"})
         self.assertEqual((self.controller.clicks, self.controller.swipes), ([], []))
 
+    def test_failed_adb_capture_never_uses_a_cached_frame(self):
+        # Maa's get() reads cached_image, which can still be valid after a disconnect.
+        with (patch("battle_editor.local_runner.controller_for", return_value=self.controller),
+              patch("maa.toolkit.Toolkit.init_option"), patch("maa.tasker.Tasker.set_log_dir"),
+              patch.object(self.controller, "post_screencap") as request):
+            job = request.return_value.wait.return_value
+            job.succeeded = False
+            job.get.return_value = self.image
+            with self.assertRaisesRegex(RuntimeError, "战斗采样失败"):
+                self.server.call("capture_battle", {})
+            job.get.assert_not_called()
+        self.assertEqual(self.server.call("status", {}), {"status": "idle"})
+        self.assertEqual((self.controller.clicks, self.controller.swipes), ([], []))
+
     def test_reverify_frontline_on_a_second_read_after_reopening_the_journal(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         previous, current = (NativeRunner(root, "test", "memory") for _ in range(2))

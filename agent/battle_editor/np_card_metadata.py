@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 import re
 
+from .storage import program_root
+
 
 _STAGES = {0: 1, 1: 2, 2: 2, 3: 3, 4: 3}
 _COLORS = {1: "arts", 2: "buster", 3: "quick"}
@@ -106,6 +108,7 @@ def _load(path: str, modified: int, size: int) -> tuple[dict, str]:
 
 
 def _metadata(root: Path) -> tuple[dict, str]:
+    root = program_root(root)
     path = root / "agent/battle_editor/data/np_cards.json"
     try:
         resolved = path.resolve()

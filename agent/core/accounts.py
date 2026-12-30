@@ -8,6 +8,7 @@ import re
 import tempfile
 import unicodedata
 
+from .paths import program_root
 from .storage import ProjectError, atomic_write, utc_now
 if __package__ and __package__.endswith(".core"):
     from ..inventory_lock import inventory_lock
@@ -59,6 +60,8 @@ def _read(file):
 
 
 def _registry(root):
+    if program_root(root) != root:
+        return _safe(root, "config/BoxAccounts/CN")
     # Only siblings registered in the same local instance manifest share storage.
     manifest = root.parent / "enhanced-instances.json"
     if manifest.is_file() and not manifest.is_symlink():

@@ -32,11 +32,11 @@ from maa.pipeline import JOCR
 
 _CUSTOM_DIR = os.path.dirname(os.path.abspath(__file__))
 _AGENT_DIR = os.path.dirname(_CUSTOM_DIR)
-_PROJECT_DIR = os.path.dirname(_AGENT_DIR)
 if _AGENT_DIR not in sys.path:
     sys.path.insert(0, _AGENT_DIR)
 
 from chaldea import fetch_share_data
+from core.paths import instance_root, program_root
 from modules import formation
 from modules.formation import FormationCalibration
 from modules.formation.copies import needs_review
@@ -56,6 +56,7 @@ from battle.runtime.formation_session import context_session, restriction_settin
 from battle.runtime.bond_stop_state import bond_stops
 
 
+_PROJECT_DIR = instance_root()
 BASE_W, BASE_H = 1280, 720
 CONFIG_BUTTON_BOX = (188, 653, 66, 53)
 DISABLED_CONFIG_MAX_BRIGHTNESS = 140
@@ -782,7 +783,8 @@ class AutoFormationFromChaldea(CustomAction):
         self.equip_fusion_enabled = (package.get("attach") or {}).get("equip_fusion", True) is True
         self.resource_install_root = Path(_PROJECT_DIR)
         roots = []
-        for root in (_PROJECT_DIR, os.path.dirname(_PROJECT_DIR)):
+        install = program_root(self.resource_install_root)
+        for root in (install, install.parent):
             for current_layer in (layer, "base"):
                 image_root = os.path.join(root, "assets", "resource", current_layer, "image")
                 if os.path.isdir(image_root) and image_root not in roots:

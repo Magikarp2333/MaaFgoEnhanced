@@ -11,6 +11,7 @@ import 'dart:ui' show AppExitResponse;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'adb.dart';
 import 'configure.dart';
 import 'connection.dart';
 import 'landscape.dart';
@@ -89,6 +90,46 @@ class _ConsoleState extends State<Console> {
   String? error;
   bool get effectiveBusy =>
       devices.any((d) => running(d.device) || pending(d.device));
+
+  AdbLink? linkFor(Workspace d) {
+    final client = d.api;
+    return client is AdbConnections
+        ? (client as AdbConnections).linkFor(d.device)
+        : null;
+  }
+
+  bool idle(Workspace d) =>
+      !running(d.device) &&
+      !pending(d.device) &&
+      d.device['externalBusy'] != true &&
+      d.device['lockUnavailable'] != true;
+
+  void checkConnections() {
+    if (!mounted || error != null || editor) return;
+    // Poll against the current worker state. Each transport has its own
+    // debounce and backoff, independent of task status or editor drafts.
+    final now = DateTime.now();
+    for (final d in devices) {
+      final link = linkFor(d);
+      if (link != null && idle(d) && link.due(now)) {
+        unawaited(reconnect(d, link));
+      }
+    }
+  }
+
+  Future<void> reconnect(
+    Workspace d,
+    AdbLink link, {
+    bool manual = false,
+  }) async {
+    if (!idle(d) || link.busy) return;
+    final check = link.reconnect();
+    if (manual && mounted) setState(() {});
+    await check;
+    if (!mounted || api != d.api || !devices.contains(d)) return;
+    setState(() {});
+    if (manual && d == w) toast(context, link.detail);
+  }
 
   @override
   void initState() {
@@ -170,6 +211,7 @@ class _ConsoleState extends State<Console> {
       if (effectiveBusy) await poll();
       if (!mounted) return;
       timer = Timer.periodic(const Duration(seconds: 4), (_) => poll());
+      checkConnections();
     } catch (e) {
       error = message(e);
       await api?.close();
@@ -226,6 +268,7 @@ class _ConsoleState extends State<Console> {
         }
       }
       error = null;
+      if (!action) checkConnections();
     } catch (e) {
       error = message(e);
     } finally {
@@ -467,6 +510,10 @@ class _ConsoleState extends State<Console> {
       if (drawer) scaffold.currentState?.closeDrawer();
     }
 
+    final link = linkFor(w);
+    final canConfigure = !loading && !action && !editor && !effectiveBusy;
+    final canReconnect =
+        !loading && !action && !editor && idle(w) && error == null;
     return Container(
       width: 206,
       decoration: BoxDecoration(
@@ -600,6 +647,78 @@ class _ConsoleState extends State<Console> {
                   ],
                 ),
               ),
+              if (link != null ||
+                  (api is LocalSession &&
+                      w.device['window'] == null &&
+                      w.device['pairingConfigured'] != true))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Tooltip(
+                          message: link == null
+                              ? '查找模拟器并配置 ADB'
+                              : '${link.detail}\n点击查看连接设置或查找模拟器',
+                          child: Tile(
+                            border: true,
+                            padding: 9,
+                            tap: canConfigure
+                                ? () {
+                                    close();
+                                    settings();
+                                  }
+                                : null,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.usb_rounded,
+                                  size: 18,
+                                  color:
+                                      link == null || link.state == 'unchecked'
+                                      ? muted
+                                      : link.online
+                                      ? good
+                                      : amber,
+                                ),
+                                space,
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        link?.label ?? 'ADB 连接设置',
+                                        style: strong,
+                                        overflow: TextOverflow.ellipsis,
+                                        maxLines: 1,
+                                      ),
+                                      if (link != null)
+                                        Text(
+                                          link.avd ?? link.serial,
+                                          style: caption,
+                                          overflow: TextOverflow.ellipsis,
+                                          maxLines: 1,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (link != null)
+                        IconButton(
+                          tooltip: '重连当前 ADB 设备',
+                          icon: const Icon(Icons.sync_rounded, size: 20),
+                          onPressed: !canReconnect || link.busy
+                              ? null
+                              : () => reconnect(w, link, manual: true),
+                        ),
+                    ],
+                  ),
+                ),
               Tile(
                 tap: () {
                   close();

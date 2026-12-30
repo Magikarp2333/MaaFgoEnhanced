@@ -20,7 +20,7 @@ class AgentLifetimeTests(unittest.TestCase):
         package.mkdir(parents=True)
         shutil.copytree(ROOT / "agent/core", root / "agent/core", ignore=shutil.ignore_patterns("__pycache__"))
         # The packaged Windows interpreter ignores PYTHONPATH.
-        for name in ("__init__.py", "local_runner.py", "instance_lock.py", "run_history.py", "storage.py"):
+        for name in ("__init__.py", "local_runner.py", "adb_identity.py", "instance_lock.py", "run_history.py", "storage.py"):
             shutil.copyfile(ROOT / "agent/battle_editor" / name, package / name)
         (root / "agent/main.py").write_text(
             'from pathlib import Path\nimport time, numpy\nPath("ready").touch()\ntime.sleep(30)\n', "utf-8")

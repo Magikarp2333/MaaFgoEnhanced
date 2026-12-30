@@ -7,9 +7,10 @@ import os
 from pathlib import Path
 import re
 
+from .paths import instance_root
 from .runtime_state import installation_value
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = instance_root()
 # The task owner inserts and removes policies. Repeated imports must see the same counters.
 ACTIVE: dict[int, "RunPolicy"] = installation_value("policy.active", {})
 

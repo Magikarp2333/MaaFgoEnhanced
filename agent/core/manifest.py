@@ -7,7 +7,7 @@ from types import MappingProxyType
 
 CORE_FILES = (
     "__init__.py", "accounts.py", "device.py", "inventory.py", "leases.py", "manifest.py",
-    "registry.py", "run_policy.py", "runtime_state.py", "scheduler.py", "storage.py", "tasks.py",
+    "paths.py", "registry.py", "run_policy.py", "runtime_state.py", "scheduler.py", "storage.py", "tasks.py",
 )
 FEATURE_FILES = MappingProxyType({
     "battle": (

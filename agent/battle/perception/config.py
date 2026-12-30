@@ -23,6 +23,11 @@ import hashlib
 import json
 from pathlib import Path
 
+if __package__ and __package__.endswith(".battle.perception"):
+    from ...core.paths import program_root
+else:
+    from core.paths import program_root
+
 
 CARD_FEATURES = "agent/battle/data/card_fusion_cn.npz"
 CARD_FEATURES_SHA256 = "ba27ef91594ca63054d12a6c1fd78f42bc0688ea80307faf52df5acad2332860"
@@ -30,6 +35,7 @@ CARD_FEATURES_SHA256 = "ba27ef91594ca63054d12a6c1fd78f42bc0688ea80307faf52df5aca
 
 def card_bundle(root: Path) -> tuple[Path, bytes]:
     """Require the recognition features and this installation's own portrait library."""
+    root = program_root(root)
     resource = root / "assets/resource" if (root / "assets/resource/base").is_dir() else root / "resource"
     if not (resource / "base/image/CommandCards/manifest").is_file():
         raise FileNotFoundError("missing command-card portraits")

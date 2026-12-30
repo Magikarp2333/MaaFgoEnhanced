@@ -12,7 +12,7 @@ import threading
 import time
 
 from . import uncached_python_args
-from .storage import EditorError, MAX_JSON_BYTES
+from .storage import EditorError, MAX_JSON_BYTES, program_root, worker_environment
 
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
@@ -93,11 +93,12 @@ class ScreenshotIndex:
         import cv2
         import numpy as np
         from .catalog import _ALIASES, resolve_media
-        self.root = Path(root)
+        self.root = Path(root).resolve()
+        program = program_root(self.root)
         self._equip_extension_signature = _equip_extension_signature(self.root)
-        image_root = self.root / 'assets/resource/base/image'
+        image_root = program / 'assets/resource/base/image'
         if not image_root.is_dir():
-            image_root = self.root / 'resource/base/image'
+            image_root = program / 'resource/base/image'
         if not image_root.is_dir():
             raise EditorError('image_resources', '编队识别资源缺失，请使用完整的桌面资源包。', 503)
         spec = importlib.util.spec_from_file_location('_editor_formation_candidates',
@@ -108,7 +109,7 @@ class ScreenshotIndex:
             spec.loader.exec_module(module)
         self.index_type = module.FormationCandidateIndex
         records = _ALIASES.canonical_servants(json.loads(
-            (self.root / 'agent/custom/servant_list.json').read_text(encoding='utf-8-sig'))['servants'])
+            (program / 'agent/custom/servant_list.json').read_text(encoding='utf-8-sig'))['servants'])
         self.records = {str(row['id']): row for row in records}
         owners, explicit = {}, {}
         for sid, row in self.records.items():
@@ -134,7 +135,7 @@ class ScreenshotIndex:
                       for sid, rows in self.servants.items()}
         self.servant_index = self.index_type(self.servants, (.08, .15, .92, .82))
         self.equips, self.equip_meta = {}, {}
-        records = json.loads((self.root / 'agent/custom/equip_list.json').read_text(encoding='utf-8-sig'))['equips']
+        records = json.loads((program / 'agent/custom/equip_list.json').read_text(encoding='utf-8-sig'))['equips']
         for row in records:
             sid = str(row['id']);path = resolve_media(self.root, 'equip', f'f_{sid}0.png')
             if path is None: continue
@@ -154,7 +155,7 @@ class ScreenshotIndex:
         self.match_mystic_icon = match_icon
         self.mystic_threshold = THRESHOLD
         self.mystic_icons = {}
-        data_path = self.root / 'agent/custom/mystic_code_data.json'
+        data_path = program / 'agent/custom/mystic_code_data.json'
         if data_path.is_file():
             try:
                 data = json.loads(data_path.read_text(encoding='utf-8-sig'))
@@ -389,7 +390,8 @@ class ScreenshotWorker:
                 self.process=subprocess.Popen(args,
                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                     creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0,
-                    env=os.environ|{'PYTHONUTF8':'1','OPENBLAS_NUM_THREADS':'1','MKL_NUM_THREADS':'1'})
+                    env=worker_environment(os.environ | {'PYTHONUTF8':'1','OPENBLAS_NUM_THREADS':'1',
+                                                         'MKL_NUM_THREADS':'1'}, Path(self.root)))
                 self.responses=queue.Queue(maxsize=1)
                 def receive(process, responses):
                     try:

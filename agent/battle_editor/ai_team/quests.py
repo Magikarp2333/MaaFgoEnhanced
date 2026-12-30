@@ -13,10 +13,10 @@ from urllib.error import HTTPError
 
 from .. import common_teams as common
 from ..catalog import _ALIASES
-from ..storage import EditorError, within
+from ..storage import EditorError, instance_root, within
 
 
-PROJECT = Path(__file__).resolve().parents[3]
+PROJECT = instance_root()
 _cache_lock = threading.Lock()
 
 

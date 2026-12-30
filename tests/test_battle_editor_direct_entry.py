@@ -1,4 +1,4 @@
-"""Run the launcher's actual file/CMD entry without relying on package startup."""
+"""Run the launcher's desktop entries without relying on package startup."""
 import json
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import venv
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'agent'))
@@ -52,6 +53,8 @@ class DirectLauncherEntryTests(unittest.TestCase):
             try:
                 launched = run(command + ['--idle-timeout', '60'])
                 self.assertFalse(launched['reused'])
+                if os.name == 'posix':
+                    self.assertEqual(os.getsid(launched['pid']), launched['pid'])
                 self.assertEqual(launched['project_root'], str(root.resolve()))
                 self.assertIn('?project=', launched['url'])
                 status = run(command + ['--status'])['health']
@@ -74,6 +77,46 @@ class DirectLauncherEntryTests(unittest.TestCase):
             finally:
                 if service_status(root, port):
                     stop_editor(root, port=port)
+
+    @unittest.skipUnless(os.name == 'posix', 'The macOS .command entry requires a POSIX shell')
+    def test_mac_command_uses_project_python_and_forwards_arguments(self):
+        with tempfile.TemporaryDirectory(prefix='MaaFGO Mac 中文 ') as temporary:
+            root = Path(temporary).resolve() / '源码 目录'
+            entry = root / 'agent/battle_editor/launcher.py'
+            entry.parent.mkdir(parents=True)
+            entry.write_text('import json, sys\nprint(json.dumps([sys.executable, *sys.argv[1:]]))\n',
+                             encoding='utf-8')
+            command = root / '打开编队编辑器.command'
+            shutil.copy2(ROOT / command.name, command)
+
+            def run(*args):
+                return subprocess.run([str(command), *args], cwd=temporary, capture_output=True,
+                                      encoding='utf-8', timeout=10)
+
+            def check_missing_install():
+                result = run('--no-browser')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('./安装Mac环境.command', result.stderr)
+
+            check_missing_install()
+            python = root / '.venv/bin/python'
+            venv.EnvBuilder(with_pip=False, symlinks=True).create(root / '.venv')
+            check_missing_install()
+            self.assertEqual(run('--status').returncode, 0)
+            index = root / 'web/battle-editor/dist/index.html'
+            index.parent.mkdir(parents=True)
+            index.touch()
+            args = ['--project-root', str(root), '--region', 'CN', '--no-browser']
+            result = run(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), [str(python), '--no-takeover', *args])
+
+            mxu = root / 'MaaFgo MXU.app/Contents/MacOS/mxu'
+            mxu.parent.mkdir(parents=True)
+            mxu.touch(mode=0o700)
+            legacy = run()
+            self.assertEqual(legacy.returncode, 0, legacy.stderr)
+            self.assertEqual(json.loads(legacy.stdout), [str(python), '--no-takeover'])
 
     @unittest.skipUnless(os.name == 'nt', 'CMD is a Windows entry')
     def test_real_cmd_help_from_an_unrelated_directory(self):

@@ -499,6 +499,22 @@ class OfflineTests(unittest.TestCase):
         self.assertNotIn(TOKEN, str(result))
         return result["structuredContent"]
 
+    @unittest.skipIf(os.name == "nt", "Mac source layout uses POSIX links")
+    def test_source_launcher_uses_original_catalog_and_rejects_linked_imports(self):
+        root = self.pi.parent
+        assets = root / "assets"
+        assets.mkdir()
+        self.pi.rename(assets / "interface.json")
+        (root / "tasks").rename(assets / "tasks")
+        generated = root / "launcher.json"
+        generated.write_text('{"name": "MaaFgo", "task": [{"name": "unrelated"}]}', "utf-8")
+        self.pi.symlink_to(generated)
+        self.assertEqual(self.call()["total"], 2)
+        entry = assets / "tasks/example.json"
+        entry.rename(root / "elsewhere.json")
+        entry.symlink_to(root / "elsewhere.json")
+        self.assertEqual(self.call()["code"], "invalid_catalog")
+
     def test_explicit_offline_catalog_and_unexecutable_draft(self):
         with patch.object(mcp, "_exchange") as exchange:
             self.assertEqual(self.call(instance_id="real")["code"], "unpaired")

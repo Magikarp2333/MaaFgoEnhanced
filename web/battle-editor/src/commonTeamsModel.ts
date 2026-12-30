@@ -61,7 +61,7 @@ export function commonTeamEventEnd(endedAt:number):string {
 export function readCommonTeamEvents(value:unknown,region:CommonTeamRegion,scope:CommonTeamEventScope):CommonTeamEvent[] {
  const invalid=()=>new Error('Chaldea 返回的活动目录不完整，无法选择活动。请点击“重试”。');
  if(object(value)&&Array.isArray(value.events)&&value.region===undefined&&value.scope===undefined)
-  throw new Error('当前运行的编队编辑器服务版本较旧，无法按区服筛选活动。请保存草稿，再双击“打开编队编辑器.cmd”重启服务。');
+  throw new Error('当前运行的编队编辑器服务版本较旧，无法按区服筛选活动。请保存草稿，再双击“打开编队编辑器.cmd”（Mac 用“打开编队编辑器.command”）重启服务。');
  if(!object(value)||value.region!==region||value.scope!==scope||!Array.isArray(value.events))throw invalid();
  const ids=new Set<string>();
  return value.events.map(item=>{

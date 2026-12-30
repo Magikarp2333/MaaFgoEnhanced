@@ -1,6 +1,6 @@
 """Load the local Project Interface for the workshop and native job compiler."""
 import json
-from ..storage import within
+from ..storage import program_root, within
 
 if __package__ and __package__.endswith(".battle_editor.ai_team"):
     from ...modules.jobs.catalog import IMPORT_GUIDE, _default, _invalid, CatalogRules
@@ -10,7 +10,8 @@ else:
 
 class TaskCatalog(CatalogRules):
     def __init__(self, root):
-        assets = root if (root / "interface.json").is_file() else root / "assets"
+        root = program_root(root)
+        assets = root / "assets" if (root / "assets/interface.json").is_file() else root
 
         def read(filename):
             return json.loads(within(assets / filename, assets).read_text("utf-8-sig"))

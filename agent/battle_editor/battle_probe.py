@@ -3,8 +3,14 @@ from dataclasses import replace
 import time
 
 from . import local_runner
+from .adb_identity import verify_avd
 from .identity_checkpoint import identity_checkpoint, revalidate_identity
 from .instance_lock import acquire
+
+if __package__ and __package__.endswith(".battle_editor"):
+    from ..core.device import capture
+else:
+    from core.device import capture
 
 
 def inspect_frame(ctx, image, observed_at):
@@ -44,6 +50,7 @@ def capture_battle(runner, *, checkpoint=None, run_id=None):
             if run_id is not None and checkpoint is None:
                 from .run_history import read
                 checkpoint = identity_checkpoint(runner, read(runner, run_id, latest=True))
+            verify_avd(runner.adb, runner.device, runner.avd)
             result = _probe(runner)
             if run_id is not None or checkpoint is not None:
                 result.update(revalidate_identity(runner, checkpoint, run_id, result["sample"]))
@@ -70,9 +77,7 @@ def _probe(runner):
     class Inspect(CustomAction):
         def run(self, context, argv):
             try:
-                frame = ctrl.post_screencap().wait().get()
-                if frame is None:
-                    raise RuntimeError("设备未返回画面")
+                frame = capture(ctrl)
                 result.update(inspect_frame(context, frame, time.time()))
                 return True
             except Exception as exc:

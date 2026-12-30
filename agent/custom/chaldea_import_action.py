@@ -20,6 +20,7 @@ if _agent_dir not in sys.path:
     sys.path.insert(0, _agent_dir)
 
 import mfaalog
+from core.paths import instance_root
 from modules.bbc.conversion import battle_override, chaldea_source
 
 
@@ -84,9 +85,7 @@ class ImportChaldeaTeam(CustomAction):
             # 动态导入转换模块
             from chaldea_converter import fetch_and_convert
             
-            # 计算 BBC_PATH（与 bbc_start.py 保持一致）
-            agent_dir = os.path.dirname(os.path.abspath(__file__))
-            bbc_path = os.path.abspath(os.path.join(agent_dir, '..', '..', 'BBchannel'))
+            bbc_path = instance_root() / "BBchannel"
             
             # 确保 settings 目录存在
             bbc_settings_dir = os.path.join(bbc_path, 'settings')

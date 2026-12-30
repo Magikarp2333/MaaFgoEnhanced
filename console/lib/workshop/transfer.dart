@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../session.dart';
 import '../widgets.dart';
+import 'desktop.dart';
 import 'fields.dart';
 import 'model.dart';
 import 'panels.dart';
@@ -447,10 +448,10 @@ Future<Json?> transfer(BuildContext context, WorkshopModel m, String op) async {
   } else if (op == 'original') {
     await writeFile(context, m, 'json', m.original!);
   } else if (op == 'pasteImage') {
-    final data = await m.tool('pasteImage');
-    if (context.mounted) {
-      return recognize(context, m, base64Decode(data['bytes']));
-    }
+    final data = Platform.isMacOS
+        ? await MacWorkshop.pasteImage()
+        : base64Decode((await m.tool('pasteImage'))['bytes']);
+    if (context.mounted) return recognize(context, m, data);
   } else if (op == 'share') {
     final png = await sharePng(m, await m.tool('share', {'data': m.document}));
     if (context.mounted) {
@@ -458,10 +459,14 @@ Future<Json?> transfer(BuildContext context, WorkshopModel m, String op) async {
         context,
         '一图流 · 包含完整方案',
         (ctx, _) => stack([
-          if (Platform.isWindows)
+          if (Platform.isWindows || Platform.isMacOS)
             action('复制图片', () async {
               try {
-                await m.tool('copyImage', {'bytes': base64Encode(png)});
+                if (Platform.isMacOS) {
+                  await MacWorkshop.copyImage(png);
+                } else {
+                  await m.tool('copyImage', {'bytes': base64Encode(png)});
+                }
                 if (ctx.mounted) toast(ctx, '图片已复制');
               } catch (e) {
                 if (ctx.mounted) await reportDialog(ctx, '复制失败', e.toString());

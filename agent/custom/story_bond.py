@@ -1,7 +1,6 @@
 """Before native story/rank-up deployment, check the current party and rotate capped members."""
 from __future__ import annotations
 
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -12,6 +11,7 @@ from battle.core.plan_parser import _load_action_param
 from battle.runtime.bond_stop_state import BondRotation, bond_stops
 from battle.runtime.formation_session import context_session, sessions
 from core.accounts import data_root
+from core.paths import instance_root
 from modules.box.observations import load as load_box
 from bond_rotation_action import _RotationEdit
 from bond_rotation_inspect import inspect_bonds
@@ -21,7 +21,7 @@ from formation_action import (AutoFormationFromChaldea, FormationCalibration, Fo
 from mxu_bond_rotation import with_party
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = instance_root()
 ALL = tuple(range(1, 7))
 RESTRICTIONS = ("主线限制-固定成员", "主线限制-空槽", "主线限制-单骑出击",
                 "进本-灰色变更配置", "主线限制-未知从者", "主线限制-多个助战")

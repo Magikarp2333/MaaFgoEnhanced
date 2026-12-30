@@ -91,4 +91,7 @@ def snapshot(root):
 if __name__ == "__main__":
     base = Path(__file__).resolve().parents[1] / "agent"
     sys.path[:0] = [str(base), str(base / "custom")]
-    print(json.dumps(snapshot(Path(sys.argv[1])), ensure_ascii=False, separators=(",", ":")))
+    from core.paths import enter_workshop
+    project = Path(sys.argv[1]).resolve(strict=True)
+    enter_workshop(project)
+    print(json.dumps(snapshot(project), ensure_ascii=False, separators=(",", ":")))

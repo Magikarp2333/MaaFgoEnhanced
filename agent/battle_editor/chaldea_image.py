@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 import re
 
-from .storage import EditorError
+from .storage import EditorError, program_root
 
 MAX_TEAM_ID = 2**53 - 1
 _TEAM = re.compile(r"team\s*(?:id\s*)?[:：#]?\s*([1-9][0-9]{0,15})\Z", re.I)
@@ -154,7 +154,7 @@ def recognize_chaldea_image(image, root):
     crops = _footer_lines(image)
     if not crops:
         return None
-    reader = _reader(str(Path(root).resolve()))
+    reader = _reader(str(program_root(Path(root).resolve())))
     lines = []
     # URL and creator lines are normally the last two. Stop early on ordinary
     # light documents instead of OCR-ing every action or loading game templates.

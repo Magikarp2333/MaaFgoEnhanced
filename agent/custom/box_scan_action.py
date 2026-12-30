@@ -10,6 +10,7 @@ import cv2
 from maa.agent.agent_server import AgentServer
 from maa.pipeline import JOCR
 
+from core.paths import instance_root
 from modules.box import readings
 from modules.box.observations import Observations, quest_row
 from modules.box.stages import SCOPES, stage_for
@@ -24,7 +25,7 @@ import box_vision as vision
 import mfaalog
 import mystic_code
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = instance_root()
 IMPORT_STAGES = tuple(stage_for(k) for k in SCOPES if k not in ("bind", "bind_legacy"))
 STAGES = ("levels", "details", "skills", "append", "np", "equips", "mystic", "rank", "interlude",
           "full", "repair", "resume", "bind", "bind_legacy", *IMPORT_STAGES)

@@ -13,6 +13,11 @@ from urllib.parse import urlencode
 BASE = Path(__file__).resolve().parents[1] / "agent"
 sys.path[:0] = [str(BASE), str(BASE / "custom"), str(Path(__file__).resolve().parent)]
 
+if __name__ == "__main__":
+    from core.paths import enter_workshop
+    project = Path(sys.argv[1]).resolve(strict=True)
+    enter_workshop(project)
+
 from battle_editor.server import EditorServices, MAX_PACK_BYTES, MAX_CAPTURE_BYTES, MAX_IMAGE_BYTES
 from battle_editor.storage import EditorError, decode_json
 from battle_editor.tactics_settings import audit_templates, inspect_tactics, preview_policy, confirm_policy
@@ -231,12 +236,12 @@ class NativeWorkshop(EditorServices):
         raise ValueError("没有此工坊操作")
 
 
-def serve():
+def serve(project_root):
     with open(os.devnull, "w") as sink:
         os.dup2(sink.fileno(), sys.stderr.fileno())
     output = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-    host = NativeWorkshop(Path(sys.argv[1]).resolve(strict=True), sys.argv[2])
+    host = NativeWorkshop(project_root, sys.argv[2])
     try:
         for line in sys.stdin.buffer:
             ident = None
@@ -257,4 +262,4 @@ def serve():
 
 
 if __name__ == "__main__":
-    serve()
+    serve(project)

@@ -8,11 +8,16 @@ import zipfile
 
 from ..core.enums import Scene
 
+if __package__ and __package__.endswith(".battle.runtime"):
+    from ...core.paths import instance_root
+else:
+    from core.paths import instance_root
+
 
 FRAME_KEYS = ("battle", "settledTurns", "planIndex", "wave", "roster", "state", "identity",
               "observedAt", "hud", "icons", "samplingErrors", "samplingMs")
 BATTLE_SCENES = (Scene.MAIN_BATTLE.value, Scene.COMMAND_SELECTION.value)
-_EVIDENCE_DIR = Path(__file__).resolve().parents[3] / "debug/battle-observations"
+_EVIDENCE_DIR = instance_root() / "debug/battle-observations"
 
 
 def _record_sample(image, sample):
@@ -109,7 +114,7 @@ def publish(**changes):
         marker = path.parent / "run.id"
         if marker.is_file():
             from battle_editor.run_history import checkpoint
-            checkpoint(Path(__file__).resolve().parents[3], marker.read_text("ascii"), data)
+            checkpoint(instance_root(), marker.read_text("ascii"), data)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError):
         # Telemetry must not interrupt an in-flight action.
         return

@@ -16,10 +16,15 @@ from .orchestrator import VisionOrchestrator, apply_visual_patch, encode_png
 from .provider import create_provider, local_settings
 from .trigger import SceneTriggerContext, VisionRuntimeTracker
 
+if __package__ and __package__.endswith(".battle.vision"):
+    from ...core.paths import instance_root
+else:
+    from core.paths import instance_root
+
 
 def configured(log, root=None):
     """Only an installation-local file can authorize screenshot transmission."""
-    root = Path(root or Path(__file__).resolve().parents[3]).resolve()
+    root = Path(root).resolve() if root is not None else instance_root()
     path = root / "config/Vision/fallback.json"
     try:
         if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size > 8192:

@@ -15,8 +15,10 @@ from pathlib import Path
 from typing import Any
 
 if __package__ and __package__.endswith(".battle_editor"):
+    from ..core.paths import program_root, instance_root, worker_environment
     from ..core.storage import ProjectError as EditorError, utc_now, within, within_resolved as _within_resolved
 else:
+    from core.paths import program_root, instance_root, worker_environment
     from core.storage import ProjectError as EditorError, utc_now, within, within_resolved as _within_resolved
 
 MAX_JSON_BYTES = 4 * 1024 * 1024
@@ -350,11 +352,13 @@ class BattleStorage:
 
     def _read_for_delete(self, path: Path, expected_hash: str, kind: str) -> bytes:
         # Unlike _path(), never follow an alias to a different library entry.
+        # On macOS resolve() can retain a caller's case or Unicode variant.
+        # Require the exact spelling returned by the library listing.
         info = path.lstat()
         directory = path.parent.relative_to(self.root).as_posix()
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink > 1
                 or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                or (resolved := path.resolve()) != path or resolved.name != path.name):
+                or path.resolve() != path or path.name not in os.listdir(path.parent)):
             raise EditorError("unsafe_path", f"“{path.name}”不是独立的{kind}文件，已停止删除。请到 {directory} 核对文件及链接。", 403)
         if info.st_size > MAX_JSON_BYTES:
             raise EditorError("too_large", f"{kind}“{path.name}”超过 4 MiB，无法备份，未删除。请到 {directory} 核对原文件。", 413)

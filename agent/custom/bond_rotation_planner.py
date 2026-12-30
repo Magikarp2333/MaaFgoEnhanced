@@ -2,22 +2,23 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 if __package__ and __package__.endswith(".custom"):
     from ..core.accounts import data_root
+    from ..core.paths import instance_root
     from ..inventory_lock import inventory_lock
     from ..modules.bond import planner
     from .platform_waits import is_android
 else:
     from core.accounts import data_root
+    from core.paths import instance_root
     from inventory_lock import inventory_lock
     from modules.bond import planner
     from platform_waits import is_android
 
 
-_CUSTOM = Path(__file__).resolve().parent
-_INVENTORY = _CUSTOM.parents[1] / "config/Inventory/player_servants.json"
+_PROJECT = instance_root()
+_INVENTORY = _PROJECT / "config/Inventory/player_servants.json"
 
 # 保留主线、单次换人和已有调用方使用的接口。
 _canonical = planner.canonical_id
@@ -33,7 +34,7 @@ rotation_targets = planner.rotation_targets
 
 
 def _inventory_path():
-    project = _CUSTOM.parents[1]
+    project = _PROJECT
     if is_android():
         # Android 不包含桌面账号管理。发现桌面绑定时不能改读默认库存。
         binding = project / "config/BoxAccounts"

@@ -11,6 +11,7 @@ import socket
 import tempfile
 
 from .instance_lock import acquire
+from .storage import instance_root
 if __package__ and __package__.endswith(".battle_editor"):
     from ..modules.bbc import connection
 else:
@@ -124,4 +125,4 @@ class ProjectBbc:
 def managed_project():
     if "MAAFGO_PROJECT_DEVICE" not in os.environ:
         return None
-    return ProjectBbc(Path(__file__).resolve().parents[2], os.environ["MAAFGO_PROJECT_DEVICE"])
+    return ProjectBbc(instance_root(), os.environ["MAAFGO_PROJECT_DEVICE"])

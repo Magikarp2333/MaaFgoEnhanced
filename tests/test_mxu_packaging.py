@@ -203,7 +203,7 @@ class MxuPackagingTests(unittest.TestCase):
                          "docs/guarded-story.md", "agent/custom/story_bond.py",
                          "agent/modules/bond/state.py", "agent/modules/bond/policy.py", "agent/modules/bond/planner.py",
                          "agent/modules/bond/matcher.py",
-                         "agent/core/device.py", "agent/core/tasks.py", "agent/core/runtime_state.py",
+                         "agent/core/device.py", "agent/core/tasks.py", "agent/core/runtime_state.py", "agent/core/paths.py",
                          "agent/core/accounts.py", "agent/core/registry.py", "agent/core/storage.py",
                          "agent/core/inventory.py", "agent/core/leases.py", "agent/core/scheduler.py", "agent/core/run_policy.py",
                          "agent/modules/box/observations.py", "agent/modules/box/stages.py", "agent/modules/box/box_cn.json",

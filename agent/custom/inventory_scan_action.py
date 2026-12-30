@@ -29,6 +29,7 @@ from formation_action import (
     _read_image,
 )
 from battle.perception import equip_fusion
+from core.paths import instance_root
 from inventory_lock import inventory_lock
 from modules.box import inventory as inventory_rules
 import mfaalog
@@ -36,8 +37,7 @@ from platform_waits import platform_timeout
 
 
 _CUSTOM_DIR = os.path.dirname(os.path.abspath(__file__))
-_AGENT_DIR = os.path.dirname(_CUSTOM_DIR)
-_PROJECT_DIR = os.path.dirname(_AGENT_DIR)
+_PROJECT_DIR = os.fspath(instance_root())
 
 OUTPUT_DIR = os.path.join(_PROJECT_DIR, "config", "Inventory")
 SERVANT_OUTPUT = os.path.join(OUTPUT_DIR, "player_servants.json")

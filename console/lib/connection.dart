@@ -1,9 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'adb.dart';
+import 'adb_picker.dart';
 import 'session.dart';
 import 'tasks.dart';
 import 'widgets.dart';
@@ -87,7 +91,13 @@ Future<bool> editConnection(BuildContext context, Workspace w) async {
     }
     return false;
   }
-  return editProfiles(context, w, client.manifest!, client.validateManifest);
+  return editProfiles(
+    context,
+    w,
+    client.manifest!,
+    client.validateManifest,
+    queryAdb: client.queryAdb,
+  );
 }
 
 String? _source(File file) {
@@ -103,8 +113,9 @@ Future<bool> editProfiles(
   BuildContext context,
   Workspace w,
   File file,
-  Future<void> Function(File) validate,
-) async {
+  Future<void> Function(File) validate, {
+  AdbQuery? queryAdb,
+}) async {
   final original = _source(file);
   final profileData = original != null
       ? jsonDecode(original) as Json
@@ -122,12 +133,14 @@ Future<bool> editProfiles(
   int parallel = profileData['maxParallel'] ?? 1;
   if (!context.mounted) return false;
   return await panel<bool>(context, '连接设置', (ctx, update, run) {
-        Future<void> change([int? index]) async {
+        Future<void> change([int? index, bool detect = false]) async {
           final result = await _profileEditor(
             ctx,
             file.parent,
             profiles,
             index,
+            queryAdb: queryAdb,
+            detect: detect,
           );
           if (result == null || !ctx.mounted) return;
           update(() {
@@ -175,6 +188,11 @@ Future<bool> editProfiles(
                           SelectableText(profile['root']),
                           if (profile['adb'] != null) ...[
                             SelectableText(profile['adb']),
+                            if (profile['avd'] != null)
+                              Text('模拟器名称  ${profile['avd']}'),
+                            Text(
+                              '自动重连  ${profile['autoReconnect'] == true ? '开启' : '关闭'}',
+                            ),
                             Text(
                               '截图  ${captureChannels[profile['capture'] ?? 'Default']}',
                             ),
@@ -200,7 +218,12 @@ Future<bool> editProfiles(
         }
 
         return stack([
-          Text('每个实例使用独立的工程目录和配置。仅修改本控制台的连接记录。', style: caption),
+          Text(
+            w.device['sharedRuntime'] == true
+                ? '当前实例共用主工程的 Agent 和运行资源，配置与 BOX 单独保存。'
+                : '每个实例使用独立的数据目录。仅修改本控制台的连接记录。',
+            style: caption,
+          ),
           flow([
             SizedBox(
               width: 174,
@@ -215,6 +238,10 @@ Future<bool> editProfiles(
             ),
             Text('${profiles.length} / 16', style: caption),
           ]),
+          if (queryAdb != null &&
+              profiles.length == 1 &&
+              const {'preview', 'adb'}.contains(_method(profiles.single)))
+            action('查找模拟器', () => change(0, true), icon: Icons.devices),
           for (final (i, profile) in profiles.indexed)
             Tile(
               border: true,
@@ -260,25 +287,52 @@ Future<Json?> _profileEditor(
   BuildContext context,
   Directory base,
   List<Json> profiles,
-  int? index,
-) {
+  int? index, {
+  AdbQuery? queryAdb,
+  bool detect = false,
+}) {
+  final mac = defaultTargetPlatform == TargetPlatform.macOS;
   final current = index == null ? <String, dynamic>{} : profiles[index];
   String alias = current['alias'] ?? '',
       root = current['root'] ?? '',
       layer = current['layer'] ?? 'cn',
-      mode = _method(current),
+      mode = detect ? 'adb' : _method(current),
       adb = current['adb'] ?? '',
       device = current['device'] ?? '',
-      capture = current['capture'] ?? 'Default',
-      input = current['input'] ?? 'Default';
+      capture = current['capture'] ?? (mac ? 'RawWithGzip' : 'Default'),
+      input = current['input'] ?? (mac ? 'AdbShell' : 'Default');
   int? window = current['window'];
-  String? error;
-  final missing = adb.isNotEmpty && !File(p.join(base.path, adb)).existsSync();
+  String? error, avd = current['avd'];
+  bool autoReconnect = current['autoReconnect'] == true;
+  int bindingVersion = 0;
+  final others = profiles.where((row) => row != current);
+  String? owner(String serial, String? name) {
+    for (final row in others) {
+      if ((row['device'] != null &&
+              _serial(row['device']) == _serial(serial)) ||
+          (name != null && name == row['avd'])) {
+        return row['alias'];
+      }
+    }
+    return null;
+  }
 
   return sheet<Json>(context, index == null ? '新增实例' : '编辑实例', (ctx, update) {
+    void manual({String? path, String? serial}) {
+      final nextPath = path?.trim() ?? adb;
+      final nextSerial = serial?.trim() ?? device;
+      if (nextPath == adb && nextSerial == device) return;
+      update(() {
+        adb = nextPath;
+        device = nextSerial;
+        avd = null;
+        autoReconnect = false;
+        error = null;
+      });
+    }
+
     void apply() {
       void reject(String text) => update(() => error = text);
-      final others = profiles.where((row) => row != current);
       if (!RegExp(r'^[a-z][a-z0-9_]{0,30}$').hasMatch(alias)) {
         reject('标识用小写字母开头，限 31 位小写字母、数字或下划线。');
         return;
@@ -288,14 +342,18 @@ Future<Json?> _profileEditor(
         return;
       }
       if (root.isEmpty) {
-        reject('请填写可信的增强版工程目录。');
+        reject('请填写实例数据目录或完整的增强版工程目录。');
         return;
       }
       if (others.any(
         (row) =>
             p.equals(p.join(base.path, row['root']), p.join(base.path, root)),
       )) {
-        reject('该工程已被其他实例使用。');
+        reject('该目录已被其他实例使用。');
+        return;
+      }
+      if (mac && mode == 'desktop') {
+        reject('MXU 桌面配对仅支持 Windows，请改用 ADB。');
         return;
       }
       if (mode == 'adb') {
@@ -311,17 +369,13 @@ Future<Json?> _profileEditor(
           reject('请检查设备地址或序列号。');
           return;
         }
-        if (others.any(
-          (row) =>
-              row['device'] != null &&
-              _serial(row['device']) == _serial(device),
-        )) {
+        if (owner(device, avd) != null) {
           reject('其他实例已绑定此设备，请核对地址。');
           return;
         }
       }
       if (mode == 'window' &&
-          (!Platform.isMacOS ||
+          (!mac ||
               (window ?? 0) < 1 ||
               others.any((row) => row['window'] == window))) {
         reject('请填写未被绑定的 macOS 窗口编号。');
@@ -334,6 +388,8 @@ Future<Json?> _profileEditor(
         if (mode == 'adb') ...{
           'adb': adb,
           'device': device,
+          'avd': ?avd,
+          if (autoReconnect) 'autoReconnect': true,
           'capture': capture,
           'input': input,
         },
@@ -349,19 +405,15 @@ Future<Json?> _profileEditor(
         (v) => alias = v.trim(),
         key: const ValueKey('alias'),
       ),
-      line(
-        '增强版工程目录',
-        root,
-        (v) => root = v.trim(),
-        key: const ValueKey('root'),
-      ),
+      line('实例目录', root, (v) => root = v.trim(), key: const ValueKey('root')),
       chooseField('区服', layer, _layers, (v) => update(() => layer = v)),
       chooseField(
         '连接方式',
         mode,
         {
           for (final entry in _methods.entries)
-            if (Platform.isMacOS || entry.key != 'window')
+            if ((mac || entry.key != 'window') &&
+                (!mac || entry.key != 'desktop' || mode == 'desktop'))
               entry.key: entry.value,
         },
         (v) => update(() {
@@ -369,13 +421,49 @@ Future<Json?> _profileEditor(
           error = null;
         }),
       ),
-      if (mode == 'preview') Text('可管理方案与本地图鉴，不绑定游戏设备。', style: caption),
+      if (mode == 'preview') ...[
+        Text('可管理方案与本地图鉴，不绑定游戏设备。', style: caption),
+        if (queryAdb != null)
+          action(
+            '查找模拟器',
+            () => update(() => mode = 'adb'),
+            icon: Icons.devices,
+          ),
+      ],
       if (mode == 'desktop')
-        Text('使用与实例标识对应的已有 MXU 配对。重连后可核对配对状态。此处不读取或填写密钥。', style: caption),
+        Text(
+          mac
+              ? 'MXU 桌面配对仅支持 Windows，请改用 ADB。'
+              : '使用与实例标识对应的已有 MXU 配对。重连后可核对配对状态。此处不读取或填写密钥。',
+          style: caption,
+        ),
       if (mode == 'window')
         digits('macOS 窗口编号', window, (v) => window = v, length: 12, width: 200),
       if (mode == 'adb') ...[
-        if (missing)
+        if (queryAdb != null)
+          AdbPicker(
+            key: const ValueKey('adb-picker'),
+            query: queryAdb,
+            adb: adb.isEmpty ? '' : p.normalize(p.absolute(base.path, adb)),
+            device: device,
+            avd: avd,
+            owner: owner,
+            select: (path, row) => update(() {
+              adb = path;
+              device = row['serial'];
+              avd = row['avd'];
+              autoReconnect = true;
+              error = null;
+              bindingVersion++;
+              final layers = row['layers'] as List? ?? const [];
+              if (layers.length == 1 && _layers.containsKey(layers.single)) {
+                layer = layers.single;
+              }
+            }),
+          ),
+        if (adb.isNotEmpty &&
+            adb == current['adb'] &&
+            !File(p.join(base.path, adb)).existsSync())
           Text(
             '原 ADB 程序已不可用，请更新路径或切换到仅预览。',
             style: caption.copyWith(color: amber),
@@ -383,14 +471,24 @@ Future<Json?> _profileEditor(
         line(
           'ADB 可执行文件',
           adb,
-          (v) => adb = v.trim(),
-          key: const ValueKey('adb'),
+          (v) => manual(path: v),
+          key: ValueKey(('adb', bindingVersion)),
         ),
         line(
           '设备地址或序列号',
           device,
-          (v) => device = v.trim(),
-          key: const ValueKey('device'),
+          (v) => manual(serial: v),
+          key: ValueKey(('device', bindingVersion)),
+        ),
+        if (avd != null) Text('绑定模拟器  $avd', style: caption),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('自动重连'),
+          subtitle: Text('空闲时只重连当前设备。手动更换路径或地址后需重新开启。', style: caption),
+          value: autoReconnect,
+          onChanged: adb.isEmpty || device.isEmpty
+              ? null
+              : (v) => update(() => autoReconnect = v),
         ),
         chooseField(
           '截图通道',

@@ -19,6 +19,7 @@ from urllib.parse import quote, unquote
 from .special_choices import special_skill_catalog
 from .equip_filters import catalog_filter_metadata, equip_filter_facts, read_equip_filters
 from .inventory_storage import bond_progress, inventory_document_status
+from .storage import program_root
 try:
     from inventory_lock import inventory_lock
 except ModuleNotFoundError:
@@ -69,6 +70,11 @@ def _resource_roots(root: Path) -> list[Path]:
     return [root / "assets" / "resource" / "base" / "image", root / "resource" / "base" / "image"]
 
 
+def _bundled_media(path: Path, root: Path) -> bool:
+    # Instances and their private files may also live below the install directory.
+    return path.is_relative_to(_data_dir(root)) or any(path.is_relative_to(base) for base in _resource_roots(root))
+
+
 def _media_filename(filename, kind: str) -> bool:
     return (isinstance(filename, str) and 0 < len(filename) <= 160
             and not any(c in filename for c in ("/", "\\", ":", "%", "\x00"))
@@ -79,7 +85,7 @@ def _media_filename(filename, kind: str) -> bool:
 
 def _ui_manifest(root: Path) -> dict:
     path = _data_dir(root) / "ui" / "manifest.json"
-    if not path.resolve().is_relative_to(root):
+    if not path.resolve().is_relative_to(_data_dir(root)):
         return {}
     try:
         stat = path.stat()
@@ -117,7 +123,8 @@ def resolve_media(project_root: Path | str, kind: str, filename: str) -> Path | 
     """
     if not _media_filename(filename, kind):
         return None
-    root = Path(project_root).resolve()
+    instance = Path(project_root).resolve()
+    root = program_root(instance)
     if kind not in _MEDIA_SUBDIRS and kind not in {"status", "supportce"}:
         return None
     if kind == "supportce":
@@ -125,7 +132,7 @@ def resolve_media(project_root: Path | str, kind: str, filename: str) -> Path | 
         if match is None:
             return None
         eid, state = match.groups()
-        return next(iter(resolve_external_templates(root, "", "满破" if state == "max" else "非满破", int(eid))), None)
+        return next(iter(resolve_external_templates(instance, "", "满破" if state == "max" else "非满破", int(eid))), None)
     status_id = None
     if kind == "status":
         # A flat, generated URL never accepts caller-provided directories. Both
@@ -150,7 +157,7 @@ def resolve_media(project_root: Path | str, kind: str, filename: str) -> Path | 
             continue
         # Even the whitelisted base directory must stay inside this install.
         resolved_dir = directory.resolve()
-        if not resolved_dir.is_relative_to(root):
+        if not _bundled_media(resolved_dir, root):
             continue
         candidate = unresolved.resolve()
         if status_id is not None and (unresolved.is_symlink() or directory.is_symlink()
@@ -161,7 +168,7 @@ def resolve_media(project_root: Path | str, kind: str, filename: str) -> Path | 
     if kind == "equip":
         match = re.fullmatch(r"f_([1-9][0-9]{0,9})0\.png", filename)
         if match:
-            return resolve_external_image(root, int(match[1]), "team")
+            return resolve_external_image(instance, int(match[1]), "team")
     return None
 
 
@@ -176,7 +183,7 @@ def _flat_media_index(root: Path, kind: str) -> dict[str, Path]:
     for directory in _flat_directories(root, kind):
         try:
             resolved = directory.resolve()
-            if not resolved.is_relative_to(root):
+            if not _bundled_media(resolved, root):
                 continue
             with os.scandir(resolved) as entries:
                 for entry in entries:
@@ -206,7 +213,7 @@ def _catalog_path(root: Path, kind: str, filename: str, cache: dict | None) -> P
     if not _media_filename(filename, kind):
         return None
     if kind not in cache:
-        cache[kind] = _flat_media_index(root, kind) if kind in _MEDIA_SUBDIRS else {}
+        cache[kind] = _flat_media_index(program_root(root), kind) if kind in _MEDIA_SUBDIRS else {}
     index = cache[kind]
     if filename not in index:
         index[filename] = resolve_media(root, kind, filename)
@@ -309,7 +316,7 @@ def _support_templates(root: Path) -> dict[str, set[str]]:
     directories = [root / "resource/base/image/lizhuang", root / "assets/resource/base/image/lizhuang"]
     directory = next((path.resolve() for path in directories if path.is_dir()), None)
     result = {"满破": set(), "非满破": set()}
-    if directory is None or not directory.is_relative_to(root):
+    if directory is None or not _bundled_media(directory, root):
         return result
     for state, names in result.items():
         try:
@@ -468,14 +475,16 @@ def build_catalog(project_root: Path | str) -> dict:
 
 def _build_catalog(project_root: Path | str, *, initial: bool) -> dict:
     root = Path(project_root).resolve()
+    # Keep the instance for inventory and installed CE extensions, including media fallbacks.
+    program = program_root(root)
     media_cache = {}
-    custom = root / "agent" / "custom"
-    names_dir = root / "agent" / "utils" / "Chaldea"
+    custom = program / "agent" / "custom"
+    names_dir = program / "agent" / "utils" / "Chaldea"
     local = _read(custom / "servant_list.json", {})
-    source = _read(_data_dir(root) / "catalog.json", {})
+    source = _read(_data_dir(program) / "catalog.json", {})
     cost_index = _read(custom / "bond_completion_costs.json", {})
     servant_costs, equip_costs = _costs(cost_index, "servants"), _costs(cost_index, "equips")
-    ui = _ui_manifest(root)
+    ui = _ui_manifest(program)
     ui_servants = ui.get("servants", {})
     ui_classes = ui.get("classes", {})
     ui_class_variants = ui.get("classVariants", {})
@@ -572,7 +581,7 @@ def _build_catalog(project_root: Path | str, *, initial: bool) -> dict:
     cn_names = _read(names_dir / "equip_names_CN.json", {})
     jp_names = _read(names_dir / "equip_names_JP.json", {})
     installed, extension_templates = (extension_entries(root), {}) if initial else extension_snapshot(root)
-    templates = {} if initial else _support_templates(root)
+    templates = {} if initial else _support_templates(program)
     extension_by_id = {str(entry["id"]): entry for entry in installed}
     equips = []
     for key in sorted(set(recognized) | set(equip_meta) | set(cn_names) | set(jp_names) | set(extension_by_id), key=str):

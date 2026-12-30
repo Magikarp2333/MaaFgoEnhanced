@@ -19,7 +19,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import COMMON_TEAM_EVENTS_VERSION, DEFAULT_PORT, PROTOCOL_VERSION, SERVICE_NAME, uncached_python_args
 from .capture_inventory import MAX_CAPTURE_BYTES, load_capture, project_capture
-from .storage import BattleStorage, EditorError, MAX_JSON_BYTES, battle_name, decode_json, project_identity, utc_now, within
+from .storage import (BattleStorage, EditorError, MAX_JSON_BYTES, battle_name, decode_json, program_root,
+                      project_identity, utc_now, within, worker_environment)
 from .validation import DEFAULTS, validate_battle
 from .screenshot_import import IMAGE_TYPES, MAX_IMAGE_BYTES, ScreenshotWorker
 try:  # Both the packaged `battle_editor` and repository `agent.battle_editor` imports.
@@ -287,7 +288,7 @@ class EditorServices:
         worker = r'''
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1]).resolve()
-sys.path.insert(0, str(root / 'agent'))
+sys.path.insert(0, sys.argv[2])
 from battle_editor.bond_optimizer import BondPlanner
 from battle_editor.storage import EditorError
 try:
@@ -301,10 +302,11 @@ print(json.dumps(response, ensure_ascii=False, allow_nan=False))
         try:
             kwargs = {'cwd':str(self.root), 'input':json.dumps({'data':data,'options':options},ensure_ascii=False),
                       'capture_output':True, 'encoding':'utf-8', 'timeout':45,
-                      'env':os.environ | {'PYTHONIOENCODING':'utf-8'}}
+                      'env':worker_environment(os.environ | {'PYTHONIOENCODING':'utf-8'}, self.root)}
             if os.name == 'nt': kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
             process = subprocess.run(
-                [sys.executable, *uncached_python_args(), "-c", worker, str(self.root)], **kwargs)
+                [sys.executable, *uncached_python_args(), "-c", worker, str(self.root),
+                 str(program_root(self.root) / "agent")], **kwargs)
             if process.returncode or len(process.stdout.encode('utf-8')) > 8 * 1024 * 1024:
                 raise EditorError('bond_planning_failed', '羁绊规划未完成，当前方案未修改', 422)
             response = json.loads(process.stdout)
@@ -353,7 +355,8 @@ print(json.dumps(response, ensure_ascii=False, allow_nan=False))
         worker = r'''
 import base64, contextlib, gzip, io, json, pathlib, sys
 root = pathlib.Path(sys.argv[1]).resolve()
-sys.path[:0] = [str(root / 'agent'), str(root / 'agent' / 'custom')]
+agent = pathlib.Path(sys.argv[2])
+sys.path[:0] = [str(agent), str(agent / 'custom')]
 source = json.loads(sys.stdin.read())['source']
 with contextlib.redirect_stdout(sys.stderr):
     import chaldea
@@ -388,12 +391,14 @@ json.dump({'data': data, 'questId': qid, 'teamId': tid}, sys.stdout, ensure_asci
 '''
         env = {k: v for k, v in os.environ.items() if k not in ("MAAFGO_MCP_TOKEN", "MAAFGO_MCP_PID")}
         kwargs = {"cwd": str(root), "input": json.dumps({"source": source}), "encoding": "utf-8",
-                  "capture_output": True, "timeout": 65, "env": env | {"PYTHONIOENCODING": "utf-8"}}
+                  "capture_output": True, "timeout": 65,
+                  "env": worker_environment(env | {"PYTHONIOENCODING": "utf-8"}, root)}
         if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         try:
             proc = subprocess.run(
-                [sys.executable, *uncached_python_args(), "-c", worker, str(root)], **kwargs)
+                [sys.executable, *uncached_python_args(), "-c", worker, str(root),
+                 str(program_root(root) / "agent")], **kwargs)
         except subprocess.TimeoutExpired as exc:
             raise EditorError("import_timeout", "分享导入超时，请检查网络后重试", 504) from exc
         if proc.returncode:
@@ -414,12 +419,13 @@ class EditorHTTPServer(EditorServices, ThreadingHTTPServer):
     def __init__(self, root: str | Path, port: int = DEFAULT_PORT, *, owner_pid: int | None = None, owner_created: float | None = None, idle_timeout: float = 3600, require_project_binding: bool = False):
         EditorServices.__init__(self, root, owner_pid=owner_pid, owner_created=owner_created,
                                 idle_timeout=idle_timeout, require_project_binding=require_project_binding)
-        candidates = (self.root / "web/battle-editor/dist", self.root / "assets/web/battle-editor",
-                      self.root / "web/battle-editor")
+        program = program_root(self.root)
+        candidates = (program / "web/battle-editor/dist", program / "assets/web/battle-editor",
+                      program / "web/battle-editor")
         self.static_root = next((directory for directory in candidates if (directory / "index.html").is_file() and not (directory / "src").is_dir()), None)
         if self.static_root is None:
             raise FileNotFoundError("编队编辑器静态产物缺失；请构建前端或重新安装完整资源包，不能直接托管 Vite 源码页面")
-        within(self.static_root, self.root)
+        within(self.static_root, program)
         ThreadingHTTPServer.__init__(self, ("127.0.0.1", port), EditorHandler)
 
     def server_close(self):
@@ -840,7 +846,10 @@ class EditorHandler(BaseHTTPRequestHandler):
             media = resolve_media(self.server.root, pieces[2], pieces[3])
             if media is None:
                 raise EditorError("not_found", "图片资源不存在", 404)
-            self._file(within(Path(media), self.server.root))
+            # Media can come from this instance's CE expansion or the bundled catalog.
+            root = self.server.root
+            boundary = root if Path(media).is_relative_to(root) else program_root(root)
+            self._file(within(Path(media), boundary))
             return
         relative = path.lstrip("/") or "index.html"
         resource = within(self.server.static_root / relative, self.server.static_root)

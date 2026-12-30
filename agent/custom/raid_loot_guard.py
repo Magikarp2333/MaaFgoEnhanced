@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections import OrderedDict
 from datetime import datetime, timezone
 import os
-from pathlib import Path
 import threading
 import time
 
@@ -17,6 +16,7 @@ from maa.pipeline import JOCR, JTemplateMatch
 from battle.perception.raid_qp import CONFIRMED_SCORE, MIN_SCORE, read_loot
 from battle.runtime import run_policy
 from battle.runtime.progress import publish
+from core.paths import instance_root
 from fresh_frame import capture
 from modules.events import guards
 from modules.events.guards import ACTION, LIMIT, NODES, ROI, require as _require
@@ -24,7 +24,7 @@ import mfaalog
 from resource_package import resolve_resource_package
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = instance_root()
 _STOPS = OrderedDict()
 _STOP_LOCK = threading.Lock()
 

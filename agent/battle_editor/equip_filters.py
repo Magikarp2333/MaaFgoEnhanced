@@ -39,7 +39,9 @@ SOURCES = (("normal", "通常"), ("eventSummon", "活动召唤"), ("eventReward"
 
 
 def read_equip_filters(project_root: Path | str) -> dict:
-    path = Path(project_root).resolve() / "agent/battle_editor/data/equip_filters.json"
+    # The maintenance script also loads this module directly for the constants above.
+    from .storage import program_root
+    path = program_root(Path(project_root).resolve()) / "agent/battle_editor/data/equip_filters.json"
     try:
         stat = path.stat()
     except OSError:

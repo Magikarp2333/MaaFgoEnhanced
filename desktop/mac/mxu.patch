@@ -1,0 +1,75 @@
+diff --git a/src-tauri/src/commands/local_links.rs b/src-tauri/src/commands/local_links.rs
+index 26d4fb7..e47a7de 100644
+--- a/src-tauri/src/commands/local_links.rs
++++ b/src-tauri/src/commands/local_links.rs
+@@ -13,6 +13,12 @@ use super::utils::get_exe_directory;
+ #[tauri::command]
+ pub fn open_local_link(app: tauri::AppHandle, relative_path: String) -> Result<(), String> {
+     let root = get_exe_directory().map_err(|_| "LOCAL_LINK_NOT_FOUND".to_string())?;
++    // The shared task descriptions and editor shortcut use the Windows suffix.
++    #[cfg(target_os = "macos")]
++    let relative_path = match relative_path.as_str() {
++        "打开编队编辑器.cmd" => "打开编队编辑器.command".to_owned(),
++        _ => relative_path,
++    };
+     let target = resolve_local_link(&root, &relative_path)?;
+     let target_text = target
+         .to_str()
+diff --git a/src-tauri/src/commands/maa_core.rs b/src-tauri/src/commands/maa_core.rs
+index 1288e30..a5c29fc 100644
+--- a/src-tauri/src/commands/maa_core.rs
++++ b/src-tauri/src/commands/maa_core.rs
+@@ -616,6 +616,21 @@ pub fn maa_check_version(state: State<Arc<MaaState>>) -> Result<VersionCheckResu
+ /// 查找 ADB 设备的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
+ pub async fn find_adb_devices_impl(state: Arc<MaaState>) -> Result<Vec<AdbDevice>, String> {
+     tokio::task::spawn_blocking(move || {
++        // Finder does not inherit the user's shell PATH.
++        #[cfg(target_os = "macos")]
++        let devices = {
++            use maa_framework::common::{AdbInputMethod, AdbScreencapMethod};
++            let adb = get_maafw_dir()?.join("adb").canonicalize().map_err(|e| e.to_string())?;
++            let mut devices = Toolkit::find_adb_devices_with_adb(&adb.to_string_lossy())
++                .map_err(|e| e.to_string())?;
++            for device in &mut devices {
++                device.name = device.address.clone();
++                device.screencap_methods = AdbScreencapMethod::RAW_WITH_GZIP.bits();
++                device.input_methods = AdbInputMethod::ADB_SHELL.bits();
++            }
++            devices
++        };
++        #[cfg(not(target_os = "macos"))]
+         let devices = Toolkit::find_adb_devices().map_err(|e| e.to_string())?;
+
+         let result_devices: Vec<AdbDevice> = devices
+diff --git a/src-tauri/src/commands/utils.rs b/src-tauri/src/commands/utils.rs
+index 5946b4a..13bf268 100644
+--- a/src-tauri/src/commands/utils.rs
++++ b/src-tauri/src/commands/utils.rs
+@@ -401,25 +401,9 @@ pub fn emit_config_changed(app: &AppHandle, client_id: &str, revision: &str) {
+     }
+ }
+
+-/// 获取应用数据目录
+-/// - macOS: ~/Library/Application Support/MXU/
+-/// - Windows/Linux: exe 所在目录（保持便携式部署）
++/// Store the MXU profile next to the project's Agent and Farm configuration.
+ pub fn get_app_data_dir() -> Result<PathBuf, String> {
+-    #[cfg(target_os = "macos")]
+-    {
+-        let home = std::env::var("HOME").map_err(|_| "无法获取 HOME 环境变量".to_string())?;
+-        let path = PathBuf::from(home)
+-            .join("Library")
+-            .join("Application Support")
+-            .join("MXU");
+-        Ok(path)
+-    }
+-
+-    #[cfg(not(target_os = "macos"))]
+-    {
+-        // Windows/Linux 保持便携式，使用 exe 所在目录
+-        get_exe_directory()
+-    }
++    get_exe_directory()
+ }
+
+ /// 规范化路径：移除冗余的 `.`、处理 `..`、统一分隔符

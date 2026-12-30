@@ -1,6 +1,5 @@
 """Opt-in CN gate between party confirmation and entry. Never cache a previous support."""
 import hashlib
-from pathlib import Path
 import time
 
 import cv2
@@ -13,9 +12,10 @@ from bond_rotation_inspect import _step, detail_press
 from formation_action import (AutoFormationFromChaldea, FormationCalibration,
                               FormationIdentityReader, _hidden_servant_slots)
 from resource_package import resolve_resource_package
+from core.paths import instance_root
 from modules.events import guards
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = instance_root()
 # Bind this local reference layout to the reviewed 720p Merlin A+ level 10
 # screenshot. Never accept a replacement screenshot of an unenhanced skill.
 REFERENCE_SHA256 = "0045c38aa8a64bd82a68997ecfcac4a08860bc74c12115141fcf1cbdf965ecce"

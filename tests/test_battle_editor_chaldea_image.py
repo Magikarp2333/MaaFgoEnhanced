@@ -121,7 +121,11 @@ class ChaldeaImageTests(unittest.TestCase):
                     (directory / name).write_bytes(b'fixture')
                 with patch('agent.battle_editor.chaldea_image._Reader') as reader:
                     self.assertIs(_reader(temporary), reader.return_value)
-                    reader.assert_called_once_with(directory / 'rec.onnx', directory / 'keys.txt')
+                    # APFS can find the legacy OCR directory via its lowercase spelling.
+                    reader.assert_called_once()
+                    model, keys = reader.call_args.args
+                    self.assertTrue(model.samefile(directory / 'rec.onnx'))
+                    self.assertTrue(keys.samefile(directory / 'keys.txt'))
 
     def test_reader_uses_shared_session_entry(self):
         from types import SimpleNamespace

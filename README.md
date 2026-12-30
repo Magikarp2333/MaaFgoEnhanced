@@ -2,7 +2,7 @@
 
 **先用自己的 BOX 试算周回队，再决定要不要出击。**
 
-MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化增强分支。Windows 战斗工坊可以按国服账号的实际练度搜索队伍，用 Laplace 逐波回放，再按预计有效羁绊给候选队伍排序。你也可以通过 MCP 让 AI 助手检查作业、预览任务和管理多个模拟器。
+MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化增强分支。Windows 和 Apple Silicon Mac 上的战斗工坊可以按国服账号的实际练度搜索队伍，用 Laplace 逐波回放，再按预计有效羁绊给候选队伍排序。你也可以通过 MCP 让 AI 助手检查作业、预览任务和管理多个模拟器。
 
 [识别率与耗时](#识别率与耗时) · [快速开始](#快速开始) · [个人 BOX 与配队](#个人-box-与配队) · [满绊换人](#满绊换人) · [动态战术](#动态战术与战斗识别) · [接入 MCP](#接入-mcp) · [模块与验证](#模块与验证)
 
@@ -38,24 +38,30 @@ MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化�
 
 ## 快速开始
 
-在 Windows 上准备 Git、Python 3.12 和 Node.js 22。用 PowerShell 执行以下命令即可打开本地编辑器。查看界面、编辑草稿和配置战术无需连接模拟器。若只想了解代码结构，可以直接看[14 个业务模块](docs/module-foundations.md)。
+Windows 和 Apple Silicon Mac 共用 [Flutter 增强控制台](console/README.md)、编队工坊、任务和 Python Agent。编辑方案和离线试算无需连接模拟器。
+
+**macOS + ADB**　按[Mac 使用指南](docs/macos.md)准备依赖，双击 `安装Mac环境.command`，然后打开项目根目录的 `MaaFgo Console.app` 或 `打开增强控制台.command`。双击 `打开编队编辑器.command` 可直达编队工坊。安装程序可[接入本机 Laplace](docs/farm.md#在-mac-上接入本机-laplace)。旧版 MXU 和网页工坊可用 `./安装Mac环境.command --mxu` 选装。
+
+**Windows**　安装 Git、Python 3.12 和 [Flutter Windows 构建工具](console/README.md#windows)。在 PowerShell 执行以下命令。
 
 ```powershell
 git clone https://github.com/Magikarp2333/MaaFgoEnhanced.git
 Set-Location MaaFgoEnhanced
 py -3.12 -m venv venv
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
-npm --prefix web/battle-editor ci
-npm --prefix web/battle-editor run build
-.\打开编队编辑器.cmd
+Push-Location console
+flutter pub get
+flutter build windows --release
+Pop-Location
+.\打开增强控制台.cmd
 ```
 
-如果系统没有 `py` 启动器，用本机 Python 3.12 的可执行文件替换 `py -3.12`。启动后，在「编队配置」页找到 **个人 Box**。如果仍是旧界面，确认构建已生成 `web/battle-editor/dist/index.html`，再从刚克隆的仓库根目录启动。以上步骤只启动编辑器，不会安装 MXU 或连接游戏。
+如果系统没有 `py` 启动器，用本机 Python 3.12 的可执行文件替换 `py -3.12`。双击 `打开编队编辑器.cmd` 可直达 Flutter 编队工坊。要使用网页工坊，请准备 Node.js 22，在根目录执行 `npm --prefix web/battle-editor ci` 和 `npm --prefix web/battle-editor run build`，再运行 `.\打开编队编辑器.cmd --region CN`。
 
 | 你想做的事 | 从哪里开始 | 会发生什么 |
 | --- | --- | --- |
-| 看自己的练度还缺哪些 | [个人 Box → 数据导入](docs/data-import.md) | 查看覆盖率，选择分项扫描或文件补缺 |
-| 试算指定关卡的周回队 | [个人 Box → 自动配队](docs/farm.md#在工坊试算) | 用本机 Laplace 回放候选，可另存作业，不操作模拟器 |
+| 看自己的练度还缺哪些 | [组队助手 → BOX 管理](docs/data-import.md) | 查看覆盖率，选择分项扫描或文件补缺 |
+| 试算指定关卡的周回队 | [组队助手 → 自动配队](docs/farm.md#在工坊试算) | 用本机 Laplace 回放候选，可另存作业，不操作模拟器 |
 | 自动周常与满绊轮换 | [周常进度复核](docs/weekly-vision.md#从游戏进度执行周常) · [同关轮换](docs/farm.md#自动配队后按满绊结果轮换) | 工坊生成 MCP 预检参数。国服终端逐场核对，按场数与自然 AP 上限执行。完整实机验收待补 |
 | 比较两套队伍刷十场会浪费多少羁绊 | [MCP 的 bond_forecast](docs/bond-forecast.md) | 按成员、礼装、茶壶和剩余点数估算收益与溢出 |
 | 主线遇到满绊成员时保留前排 | [自动推主线 → 关前满绊处理](docs/guarded-story.md) | 选「只换后排，前排满绊则停止」，换人会保存游戏队伍 |
@@ -63,13 +69,13 @@ npm --prefix web/battle-editor run build
 
 ## 个人 BOX 与配队
 
-**不知道刷哪一关？** 在「个人 Box → 自动配队」展开[御主周常选本](docs/weekly-vision.md#用周常目标选本)，按剩余目标和已解锁的关卡计算低 AP 路线。选中的副本、小节和次数可以直接填入配队。掉落等无法保证的目标会单独标出。
+**不知道刷哪一关？** 在网页工坊的「个人 Box → 自动配队」展开[御主周常选本](docs/weekly-vision.md#用周常目标选本)，按剩余目标和已解锁的关卡计算低 AP 路线。选中的副本、小节和次数可以直接填入配队。掉落等无法保证的目标会单独标出。
 
 ### 先把练度归到正确的账号
 
 国服个人 BOX 使用游戏内的好友 ID 区分账号。切换账号后先重新核验，再更新库存。首次迁移旧库时，只有确认旧清单属于当前账号才选择接续。
 
-- **从游戏读取**　让游戏停在终端首页，在增强版 MXU 的「数据导入 → 国服 Box 数据导入」选择完整导入或单项扫描。默认只扫一轮，中断后可续传。工坊里的「复制 Maa 任务配置」只复制配置，扫描需在 Maa 中启动。
+- **从游戏读取**　让游戏停在终端首页，从控制台「任务中心 → 扫描 BOX」或 MXU「数据导入 → 国服 Box 数据导入」选择完整导入或单项扫描。默认只扫一轮，中断后可续传。工坊里的「复制 Maa 任务配置」只复制配置，扫描需在 Maa 中启动。
 - **已有文件**　核验好友 ID 后，在工坊粘贴或拖入 FGO Stat Exporter 导出的国服 JSON 或完整登录响应。可以预览清单变化，选择重建快照或仅补缺。详见[导入说明](docs/data-import.md)。
 - **核对缺项**　按「仅看缺项」筛选从者和礼装，手动修正读数。按国服开放进度推定的强化只用于计算，不会写成已通关记录。
 
@@ -79,9 +85,9 @@ npm --prefix web/battle-editor run build
 
 ### 再看这支队伍能否打完三面
 
-在「个人 Box → 自动配队」填入关卡 ID、小节、实际 COST 上限和计划场数。可以指定打手，也可以让搜索器从已有从者中选。搜索需要[安装 Laplace](docs/farm.md#初次使用)、至少 5 名可用的自有从者和 1 件已登记等级的御主礼装，无需大模型密钥。
+在 Flutter 控制台的「编队工坊 → 组队助手 → 自动配队」或网页工坊的「个人 Box → 自动配队」填入关卡 ID、小节、实际 COST 上限和计划场数。可以指定打手，也可以让搜索器从已有从者中选。搜索需要[安装 Laplace](docs/farm.md#初次使用)、至少 5 名可用的自有从者和 1 件已登记等级的御主礼装，无需大模型密钥。
 
-1. **核对关卡**　先看各波敌人与 HP。默认按需查询 Atlas 公开资料，勾选「仅用本地资料」可限制为已有数据。
+1. **核对关卡**　先看各波敌人与 HP。Flutter 工坊默认勾选「仅用本地资料」。关闭此项后可按需查询 Atlas 公开资料。
 2. **搜索队伍**　先回放候选的逐波打法。通过后锁定主力、助战和必要礼装，优化其余位置的羁绊，再用最终六人队重新回放。
 3. **查看结果**　比较每波伤害和敌人 HP，检查练度推定与警告。通过两次回放的候选按预计有效羁绊排序，可另存为作业。
 
@@ -123,7 +129,7 @@ npm --prefix web/battle-editor run build
 
 ## 接入 MCP
 
-项目 MCP 让助手直接查询本地库存、检查作业、试算羁绊和读取任务进度。单实例提供 62 个工具，多实例增加实例列表、排队、队列查询和撤销，共 66 个。多开时每个实例使用独立工程，可设置总并发上限。工程锁和设备锁用于避免重复操作。
+项目 MCP 让助手直接查询本地库存、检查作业、试算羁绊和读取任务进度。单实例提供 62 个工具，多实例增加实例列表、排队、队列查询和撤销，共 66 个。多开可[共用主工程的 Agent 和资源](docs/agent-mcp.md#多实例调度)，每个实例单独保存配置与 BOX。可设置总并发上限，工程锁和设备锁用于避免重复操作。
 
 在仓库根目录按客户端选一条命令。把输出合并到客户端的 MCP 配置，再连接 `maafgo_enhanced`。默认不绑定设备。
 

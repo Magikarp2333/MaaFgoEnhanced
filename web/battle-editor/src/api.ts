@@ -82,7 +82,7 @@ export async function apiBondInventory(file:Blob,signal?:AbortSignal):Promise<Bo
   if(cause instanceof Error&&cause.name==='AbortError')throw cause;
   throw new Error('无法连接当前编队编辑器，抓包尚未导入。请关闭弹窗并点击“重新连接”，再选择文件。');
  }
- if(heartbeat?.bondInventoryImport!==true)throw new Error('当前运行的编队编辑器服务不支持抓包导入，文件尚未上传。请关闭弹窗并保存草稿，重新运行“打开编队编辑器.cmd”后再导入。');
+ if(heartbeat?.bondInventoryImport!==true)throw new Error('当前运行的编队编辑器服务不支持抓包导入，文件尚未上传。请关闭弹窗并保存草稿，重新运行“打开编队编辑器.cmd”（Mac 用“打开编队编辑器.command”）后再导入。');
  const unconfirmed='暂时无法确认抓包导入结果。请重新打开“自动羁绊最大化”核对库存，再决定是否重新导入。';
  let res:Response,body:unknown;
  try{

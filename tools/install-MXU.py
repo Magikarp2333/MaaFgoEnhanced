@@ -14,6 +14,7 @@ sys.path.append(script_dir)
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from configure import configure_ocr_model
+from mxu_runtime import configure_agent
 from agent.core.manifest import RUNTIME_FILES
 from agent.battle.perception.config import CARD_FEATURES, CARD_FEATURES_SHA256
 
@@ -47,6 +48,7 @@ ENHANCED_MODULES = (
     "battle_editor/farm/planner.py", "battle_editor/farm/search.py", "battle_editor/farm/session.py",
     "project_mcp.py", "maafgo_mcp.py", "battle_editor/ai_team/compiler.py",
     "battle_editor/run_history.py", "battle_editor/instances.py", "battle_editor/instance_lock.py",
+    "battle_editor/adb_identity.py",
     "battle_editor/scheduler.py", "battle_editor/local_runner.py", "battle_editor/native_jobs.py",
     "battle_editor/project_tasks.py", "battle_editor/project_runner.py",
     "battle_editor/project_bbc.py", "battle_editor/project_host.py",
@@ -403,15 +405,7 @@ def install_agent():
     with open(install_path / "interface.json", "r", encoding="utf-8") as f:
         interface = json.load(f)
 
-    # MXU 使用内嵌 Python，路径相对于 install-mxu 目录
-    if sys.platform.startswith("win"):
-        interface["agent"]["child_exec"] = r"./python/python.exe"
-    elif sys.platform.startswith("darwin"):
-        interface["agent"]["child_exec"] = r"./python/bin/python3"
-    elif sys.platform.startswith("linux"):
-        interface["agent"]["child_exec"] = r"python3"
-
-    interface["agent"]["child_args"] = ["-u", r"./agent/main.py"]
+    configure_agent(interface, sys.platform)
 
     with open(install_path / "interface.json", "w", encoding="utf-8") as f:
         json.dump(interface, f, ensure_ascii=False, indent=4)

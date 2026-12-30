@@ -10,7 +10,7 @@ import struct
 import threading
 from urllib.parse import parse_qsl
 
-from .storage import EditorError
+from .storage import EditorError, program_root
 
 MAX_QUERY_BYTES = 1024
 MAX_ASSET_BYTES = 1024 * 1024
@@ -93,7 +93,7 @@ class NpCardRenderer:
                  cache_bytes: int = 8 * 1024 * 1024, max_pending: int = 8):
         if any(type(value) is not int or value < 1 for value in (cache_entries, cache_bytes, max_pending)):
             raise ValueError("renderer limits must be positive integers")
-        self.root = Path(root).resolve()
+        self.root = program_root(Path(root).resolve())
         self._resolver = resolver
         self._face_resolver = face_resolver
         self.cache_entries, self.cache_bytes = cache_entries, cache_bytes

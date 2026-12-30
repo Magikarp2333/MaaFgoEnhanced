@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 import time
 
 from maa.agent.agent_server import AgentServer
@@ -18,12 +17,13 @@ import bond_rotation_inspect as inspect
 from bond_rotation_planner import (_canonical, _inventory, _servant_cost, check_cost_change,
                                    rotation_slots)
 import mfaalog
+from core.paths import instance_root
 from fresh_frame import capture
 from modules.bond import once
 from resource_package import resolve_resource_package
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = instance_root()
 _FIELDS = once.RESERVE_FIELDS
 _require = once.require
 _with_member = once.with_member

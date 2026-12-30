@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../session.dart';
 import '../collection.dart';
 import '../widgets.dart';
+import 'desktop.dart';
 import 'fields.dart';
 import 'model.dart';
 import 'panels.dart';
@@ -177,7 +178,9 @@ Future<bool> boxImport(BuildContext context, WorkshopModel m, Json box) async {
   String mode = 'import-preview', scope = scopes.keys.firstOrNull ?? '';
   Json? preview;
   const channel = OptionalMethodChannel('maafgo/box-drop');
-  final canDrop = Platform.isWindows && m.workspace.api is LocalSession;
+  final canDrop =
+      (Platform.isWindows || Platform.isMacOS) &&
+      m.workspace.api is LocalSession;
   if (canDrop) await channel.invokeMethod<void>('listen');
   try {
     if (!context.mounted) return false;
@@ -226,14 +229,9 @@ Future<bool> boxImport(BuildContext context, WorkshopModel m, Json box) async {
                 return;
               }
               await run(() async {
-                final path = call.arguments as String;
-                if (!RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(path) ||
-                    ![
-                      '.json',
-                      '.txt',
-                      '.gz',
-                      '.gzip',
-                    ].contains(p.extension(path).toLowerCase())) {
+                final path = call.arguments;
+                if (path is! String ||
+                    !validBoxDrop(path, macOS: Platform.isMacOS)) {
                   throw const FormatException('请一次拖入一个本地 JSON、TXT 或 Gzip 文件');
                 }
                 if (!await ask(ctx, '读取拖入的文件？', p.basename(path), '读取') ||
@@ -250,10 +248,7 @@ Future<bool> boxImport(BuildContext context, WorkshopModel m, Json box) async {
           }
           return CallbackShortcuts(
             bindings: {
-              const SingleActivator(
-                LogicalKeyboardKey.keyV,
-                control: true,
-              ): () =>
+              workshopShortcut(LogicalKeyboardKey.keyV): () =>
                   run(() => read(true)),
             },
             child: Focus(
@@ -261,7 +256,7 @@ Future<bool> boxImport(BuildContext context, WorkshopModel m, Json box) async {
               child: stack([
                 Text(
                   canDrop
-                      ? '将本地文件拖到此处，或按 Ctrl+V 粘贴 JSON。原始登录数据不会显示在工坊中。'
+                      ? '将本地文件拖到此处，或按 ${usesCommand ? '⌘' : 'Ctrl+'}V 粘贴 JSON。原始登录数据不会显示在工坊中。'
                       : '只读取你选择的本地文件或明确粘贴的 JSON。原始登录数据不会显示在工坊中。',
                   style: caption,
                 ),

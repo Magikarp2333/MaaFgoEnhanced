@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import re
 
+from ..storage import program_root
+
 
 KEY_HINT = "请在 MXU 设置 → AI 组队 填写 API 密钥"
 PASSWORD_OPTION = "大模型-API 密钥"
@@ -21,7 +23,8 @@ class MxuOptions:
     @classmethod
     def read(cls, root: Path) -> "MxuOptions":
         root = root.resolve()
-        assets = root if (root / "interface.json").is_file() else root / "assets"
+        program = program_root(root)
+        assets = program / "assets" if (program / "assets/interface.json").is_file() else program
         try:
             project = json.loads((assets / "interface.json").read_text("utf-8-sig"))["name"]
             if not isinstance(project, str) or not project:

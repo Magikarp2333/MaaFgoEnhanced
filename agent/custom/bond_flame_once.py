@@ -1,7 +1,6 @@
 """Standalone MXU confirmation-page action. Requires a short-lived local grant."""
 import json
 import os
-from pathlib import Path
 import time
 
 from maa.agent.agent_server import AgentServer
@@ -14,11 +13,12 @@ from bond_rotation_inspect import inspect_confirmed_pair
 from formation_action import (AutoFormationFromChaldea, FormationCalibration,
                               FormationIdentityReader, _hidden_servant_slots)
 import mfaalog
+from core.paths import instance_root, program_root
 from fresh_frame import capture
 from modules.bond import once
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = instance_root()
 _FIELDS = once.FLAME_FIELDS
 _require = once.require
 
@@ -42,7 +42,8 @@ def _authorization(root):
 
 def _reader(context):
     # Take the calibration from the installed bundle, never from a task override.
-    base = ROOT / "assets" if (ROOT / "assets/resource/base").is_dir() else ROOT
+    install = program_root(ROOT)
+    base = install / "assets" if (install / "assets/resource/base").is_dir() else install
     data = json.loads((base / "resource/base/pipeline/自动编队.json").read_text("utf-8-sig"))
     calibration = FormationCalibration.parse(data["编队身份-采集"]["attach"]["calibration"])
     _require(calibration.verified, "编队模板未标定")

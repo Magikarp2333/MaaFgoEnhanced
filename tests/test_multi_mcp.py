@@ -15,7 +15,9 @@ sys.path.insert(0, str(ROOT / "agent"))
 import project_mcp as api
 from battle_editor.instance_lock import acquire
 from battle_editor.instances import load_instances
+from battle_editor.project_tasks import Step, scan_files
 from battle_editor.scheduler import Scheduler
+from core import accounts, paths
 
 
 class FakeWorker:
@@ -189,15 +191,85 @@ class InstanceTests(unittest.TestCase):
             self.assertEqual(check(self.temp / "b", "other"), 0)
         self.assertEqual(check(self.temp, "localhost:1234"), 0)
 
-    def test_two_real_stdio_children_keep_data_separate(self):
+    def _copy_program(self, base):
         # Include workshop data so the actual child tool schemas are checked at startup.
+        shutil.copytree(ROOT / "agent", base / "agent", dirs_exist_ok=True,
+                        ignore=lambda path, names: [n for n in names if n == "__pycache__"
+                            or not n.endswith(".py") and (Path(path)/n).is_file()])
+        shutil.copytree(ROOT / "agent/battle_editor/data", base / "agent/battle_editor/data",
+                        dirs_exist_ok=True)
+
+    def test_two_real_stdio_children_keep_data_separate(self):
         for alias in "ab":
-            base = self.temp / alias
-            shutil.copytree(ROOT / "agent", base / "agent", dirs_exist_ok=True,
-                            ignore=lambda path, names: [n for n in names if n == "__pycache__"
-                                or not n.endswith(".py") and (Path(path)/n).is_file()])
-            shutil.copytree(ROOT / "agent/battle_editor/data", base / "agent/battle_editor/data",
-                            dirs_exist_ok=True)
+            self._copy_program(self.temp / alias)
+        self._assert_stdio_isolation(ROOT)
+
+    def shared_profiles(self):
+        self.enterContext(patch.object(paths, "_INSTALL", self.temp))
+        for row in self.rows:
+            row["root"] = "Instances/" + row["alias"]
+            folder = self.temp / row["root"]
+            folder.mkdir(parents=True)
+            (folder / ".shared-runtime").touch()
+
+    def test_shared_program_has_two_real_workers_and_private_drafts(self):
+        self._copy_program(self.temp)
+        self.shared_profiles()
+        self._assert_stdio_isolation(self.temp)
+        self.assertFalse((self.temp / "config/BattleEditor").exists())
+        for row in self.rows:
+            self.assertFalse((self.temp / row["root"] / "agent").exists())
+
+    def test_shared_markers_and_account_registries(self):
+        self.shared_profiles()
+        parent = self.temp / "Instances"
+        # An old account registry must not merge private profiles, even for the same ID.
+        (parent / "enhanced-instances.json").write_text(json.dumps(
+            {"instances": [{"root": name} for name in "ab"]}), "utf8")
+        for name in "ab":
+            root = parent / name
+            self.assertEqual(paths.program_root(root), self.temp)
+            accounts.bind(root, "123456789012")
+            self.assertEqual(accounts.data_root(root).parent, root / "config/BoxAccounts/CN")
+        self.assertFalse((parent / "BoxAccounts").exists())
+        outside = self.temp / "a"
+        (outside / ".shared-runtime").touch()
+        self.assertEqual(paths.program_root(outside), outside)
+        with patch.dict(os.environ, paths.worker_environment({}, parent / "a")):
+            self.assertEqual(paths.instance_root(), parent / "a")
+            (parent / "a/.shared-runtime").unlink()
+            with self.assertRaises(ValueError):
+                paths.instance_root()
+
+    def test_shared_task_templates_revalidate_on_update_but_private_files_stay_local(self):
+        self.shared_profiles()
+        spec = {"scan_dir": "resource/base/image/lizhuang/满破", "scan_filter": "*.png"}
+        folder = self.temp / "assets" / spec["scan_dir"]
+        folder.mkdir(parents=True)
+        template = folder / "sample.png"
+        template.write_bytes(b"original")
+        plans = {}
+        for name in "ab":
+            root = self.temp / "Instances" / name
+            step = plans[root] = Step("task", "entry")
+            step.bind(root, scan_files(root, spec)[template.name])
+            team = root / "config/Battle/team.json"
+            team.parent.mkdir(parents=True)
+            team.write_text(name, encoding="utf8")
+            step.bind(root, team)
+            step.recheck(root)
+        a, b = plans
+        with self.assertRaises(ValueError):
+            plans[b].bind(b, a / "config/Battle/team.json")
+        template.write_bytes(b"updated")
+        for root, step in plans.items():
+            with self.assertRaisesRegex(ValueError, "已变化"):
+                step.recheck(root)
+            self.assertEqual(scan_files(root, spec)[template.name].read_bytes(), b"updated")
+
+    def _assert_stdio_isolation(self, program):
+        # The worker round-trips its AVD in capabilities. No task is started.
+        self.rows[0].update(adb=sys.executable, device="emulator-5556", avd="Pixel_7", autoReconnect=True)
         self.load(self.rows, maxParallel=2)
         calls = [("capabilities", {}), ("instances", {}), ("status", {}),
                  ("save_draft", {"instance": "a", "id": "local", "revision": 0, "data": {"title": "A"}}),
@@ -206,7 +278,7 @@ class InstanceTests(unittest.TestCase):
                  ("battle_state", {"instance": "b"}), ("queue_status", {})]
         lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
                              "params": {"name": name, "arguments": args}}) for i, (name, args) in enumerate(calls)]
-        cmd = [sys.executable, "-B", "-X", "utf8", str(ROOT / "agent/project_mcp.py"), "--instances", str(self.file)]
+        cmd = [sys.executable, "-B", "-X", "utf8", str(program / "agent/project_mcp.py"), "--instances", str(self.file)]
         conf = subprocess.run([*cmd, "--print-config", "json"], cwd=self.temp, capture_output=True, encoding="utf8")
         self.assertEqual(json.loads(conf.stdout)["mcpServers"]["maafgo_enhanced"]["args"], cmd[1:])
         lines[:0] = [json.dumps({"jsonrpc": "2.0", "id": -1, "method": "initialize",
@@ -222,6 +294,12 @@ class InstanceTests(unittest.TestCase):
         results = [row["structuredContent"] for row in rows]
         self.assertEqual(results[0]["maxParallel"], 2)
         self.assertEqual([s["instance"] for s in results[1]["instances"]], list("ab"))
+        self.assertEqual([Path(s["projectRoot"]) for s in results[1]["instances"]],
+                         [self.temp / r["root"] for r in self.rows])
+        self.assertEqual([s.get("sharedRuntime", False) for s in results[1]["instances"]],
+                         [program == self.temp] * 2)
+        self.assertEqual(results[1]["instances"][0]["avd"], "Pixel_7")
+        self.assertNotIn("avd", results[1]["instances"][1])
         self.assertEqual(results[5]["data"], {"title": "A"})
         self.assertFalse(results[6]["available"])
         self.assertEqual(results[7]["active"], [])

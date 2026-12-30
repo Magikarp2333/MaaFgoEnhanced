@@ -11,12 +11,14 @@ import threading
 import time
 import uuid
 
-from .storage import battle_name
+from .adb_identity import valid_avd_binding, verify_avd
+from .storage import battle_name, program_root, worker_environment
 from .instance_lock import acquire, occupancy
 from . import run_history
 
 
 def resources(root):
+    root = program_root(root)
     return root / "assets" if (root / "assets/resource/base").is_dir() else root
 
 
@@ -66,12 +68,12 @@ def _run_managed_agent():
         os._exit(1)
 
     threading.Thread(target=watch_owner, daemon=True).start()
-    runpy.run_path("agent/main.py", run_name="__main__")
+    runpy.run_path(str(program_root(Path.cwd()) / "agent/main.py"), run_name="__main__")
 
 
 def start_agent(root, client, folder, fusion=None, *, project_device=None):
     # The packaged embeddable Python uses an isolated ._pth.
-    bootstrap = ('import sys;sys.path.insert(0,"agent");'
+    bootstrap = ('import sys;sys.path.insert(0,sys.argv.pop(1));'
                  'from battle_editor.local_runner import _run_managed_agent;_run_managed_agent()')
     env = {key: value for key, value in os.environ.items()
            if key not in ("MAAFGO_MCP_TOKEN", "MAAFGO_MCP_PID", "MAAFGO_JOB_CARDS", "MAAFGO_JOB_NP",
@@ -81,10 +83,11 @@ def start_agent(root, client, folder, fusion=None, *, project_device=None):
     for key in ("cards", "np"):
         if key in (fusion or {}):
             env["MAAFGO_JOB_" + key.upper()] = "1" if fusion[key] else "0"
-    return subprocess.Popen([sys.executable, "-B", "-X", "utf8", "-c", bootstrap, client.identifier],
+    agent = program_root(root) / "agent"
+    return subprocess.Popen([sys.executable, "-B", "-X", "utf8", "-c", bootstrap, str(agent), client.identifier],
                             cwd=root, stdin=subprocess.PIPE, stdout=sys.stderr, stderr=sys.stderr,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                            env={**env, "MAAFGO_PROGRESS_DIR": str(folder)})
+                            env=worker_environment({**env, "MAAFGO_PROGRESS_DIR": str(folder)}, root))
 
 
 def _shutdown_agent(client, process):
@@ -143,7 +146,10 @@ def controller_for(adb, device, capture="Default", input_method="Default", windo
 
 class NativeRunner:
     def __init__(self, root, adb=None, device=None, layer="cn", *, capture="Default",
-                 input_method="Default", window=None):
+                 input_method="Default", window=None, avd=None):
+        if avd is not None and (not adb or window is not None or not valid_avd_binding(device, avd)):
+            raise ValueError("AVD 名称无效，或未绑定指定的 Android 模拟器")
+        self.avd = avd
         self.root = Path(root).resolve()
         self.adb, self.device, self.layer = adb, device, layer
         self.capture, self.input_method, self.window = capture, input_method, window
@@ -155,6 +161,11 @@ class NativeRunner:
     @property
     def configured(self):
         return self.window is not None or bool(self.adb and self.device)
+
+    def checked_controller(self):
+        # A project queue may reach its first device step long after launch.
+        verify_avd(self.adb, self.device, self.avd)
+        return controller_for(self.adb, self.device, self.capture, self.input_method, self.window)
 
     def status(self, *, include_frames=False):
         with self.lock:
@@ -231,6 +242,12 @@ class NativeRunner:
                 raise ValueError("；".join(plan.blockers))
             lease = acquire(self.root, self.device, self.window)
             try:
+                # Reject before allocating a run or replacing the previous result.
+                verify_avd(self.adb, self.device, self.avd)
+            except BaseException:
+                lease.close()
+                raise
+            try:
                 if self.temp:
                     self.temp.cleanup()
                 self.temp = tempfile.TemporaryDirectory(prefix="maafgo-run-")
@@ -296,7 +313,7 @@ class NativeRunner:
             override.update(options(self.root, "资源包类型", "资源包类型-" + self.layer, self.layer))
             if "equip" in plan.fusion:
                 override["资源包配置"]["attach"]["equip_fusion"] = plan.fusion["equip"]
-            ctrl = controller_for(self.adb, self.device, self.capture, self.input_method, self.window)
+            ctrl = self.checked_controller()
             if not ctrl.post_connection().wait().succeeded:
                 raise RuntimeError("设备连接失败")
             for layer in ("base", self.layer):

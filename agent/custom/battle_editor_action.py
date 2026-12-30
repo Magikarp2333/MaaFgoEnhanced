@@ -14,6 +14,7 @@ if str(_AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(_AGENT_DIR))
 
 from battle_editor.launcher import EditorLaunchError, open_editor, stop_editor
+from core.paths import instance_root
 from resource_package import resolve_resource_package
 
 
@@ -48,7 +49,7 @@ class OpenBattleEditor(CustomAction):
         try:
             node = context.get_node_data(argv.node_name) or {}
             operation = (node.get("attach") or {}).get("editor_operation", "open")
-            root = _AGENT_DIR.parent
+            root = instance_root()
             if operation == "stop":
                 stopped = stop_editor(root)
                 mfaalog.info("[编队编辑器] 服务已停止" if stopped else "[编队编辑器] 服务尚未运行")

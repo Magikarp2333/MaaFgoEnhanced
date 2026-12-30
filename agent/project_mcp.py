@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "agent/custom")]
 
 import maafgo_mcp as mxu
+from battle_editor.adb_identity import valid_avd_binding
 from battle_editor.bbc_import import import_bbc_document
 from battle_editor.catalog import build_catalog, build_initial_catalog
 from battle_editor.local_runner import CAPTURES, INPUTS, NativeRunner
@@ -28,6 +29,7 @@ from battle_editor.scheduler import Scheduler, EXTRA, INSTRUCTIONS as MULTI_INST
 from battle_editor.validation import validate_battle
 from battle.runtime.run_policy import load_policy
 from core.manifest import RUNTIME_FILES
+from core.paths import instance_root, program_root
 from modules.jobs import tools as tool_specs
 from modules.jobs.tools import GUIDES, TOOLS, TYPES, WORKSHOP, WRITES, project_tools, validate_arguments
 
@@ -338,6 +340,7 @@ class Backend(Endpoint):
         groups = {"local": list(TOOLS), "workshop": sorted(WORKSHOP), "mxu": list(mxu.TOOLS)}
         return {"server": IDENTITY, "projectRoot": str(self.root), "layer": r.layer,
                 "native": {"deviceConfigured": r.configured, "device": r.device, "window": r.window,
+                           **({"avd": r.avd} if r.avd is not None else {}),
                            "capture": r.capture, "input": r.input_method, "jobs": KINDS,
                            **{k: status[k] for k in ("status", "externalBusy", "lockUnavailable",
                                                      "busyScope", "busyReason", "cleanupPending") if k in status},
@@ -415,7 +418,7 @@ class Backend(Endpoint):
         if name == "enhancement_guide":
             if args["topic"] not in GUIDES:
                 raise ValueError("未知主题")
-            return {"markdown": (self.root / "docs" / (GUIDES[args["topic"]] + ".md")).read_text("utf-8-sig")}
+            return {"markdown": (program_root(self.root) / "docs" / (GUIDES[args["topic"]] + ".md")).read_text("utf-8-sig")}
         if name == "workshop_state":
             return {"preview": self.workshop.preview, "mxuDraft": self.workshop.mxu_draft}
         if name == "compile_workshop":
@@ -558,6 +561,8 @@ def client_config(format_name, args):
     if args.adb:
         argv.extend(["--adb", str(args.adb), "--device", args.device,
                      "--capture", args.capture, "--input", args.input])
+        if args.avd is not None:
+            argv.extend(["--avd", args.avd])
     if args.mac_window is not None:
         argv.extend(["--mac-window", str(args.mac_window)])
     if format_name == "codex":
@@ -572,6 +577,7 @@ def main():
     parser.add_argument("--instances", type=Path, help="多实例本地 JSON 配置，不能与单设备参数合用")
     parser.add_argument("--adb", type=Path)
     parser.add_argument("--device")
+    parser.add_argument("--avd", help="校验 emulator-数字 对应的 Android 虚拟设备名称")
     parser.add_argument("--layer", choices=("cn", "jp"), default="cn")
     parser.add_argument("--capture", choices=CAPTURES, default="Default")
     parser.add_argument("--input", choices=INPUTS, default="Default")
@@ -579,7 +585,7 @@ def main():
     parser.add_argument("--print-config", choices=("codex", "json"), help="仅生成客户端配置，默认不绑定设备")
     args = parser.parse_args()
     if args.instances:
-        if (args.adb or args.device is not None or args.mac_window is not None or
+        if (args.adb or args.device is not None or args.avd is not None or args.mac_window is not None or
                 (args.layer, args.capture, args.input) != ("cn", "Default", "Default")):
             parser.error("请在 --instances 配置中分别设置各实例参数")
         try:
@@ -592,12 +598,15 @@ def main():
         parser.error("--mac-window 仅用于 macOS 窗口且不能与 ADB 参数合用")
     if bool(args.adb) != bool(args.device):
         parser.error("--adb 与 --device 需一起指定")
+    if args.avd is not None and not valid_avd_binding(args.device, args.avd):
+        parser.error("--avd 需要有效的 AVD 名称与 --device emulator-数字")
     if args.adb:
         args.adb = args.adb.resolve(strict=True)
     if args.print_config:
         print(client_config(args.print_config, args))
         return
-    os.chdir(ROOT)
+    project = instance_root()
+    os.chdir(project)
     # Native libraries and imported modules may log on stdout. Reserve the original pipe for MCP.
     output = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
@@ -605,9 +614,9 @@ def main():
         runner = Scheduler(profiles, limit, IDENTITY)
         backend = MultiBackend(runner)
     else:
-        runner = NativeRunner(ROOT, args.adb, args.device, args.layer, capture=args.capture,
-                              input_method=args.input, window=args.mac_window)
-        backend = Backend(ROOT, runner)
+        runner = NativeRunner(project, args.adb, args.device, args.layer, capture=args.capture,
+                              input_method=args.input, window=args.mac_window, avd=args.avd)
+        backend = Backend(project, runner)
     try:
         mcp_stdio.serve(backend, sys.stdin.buffer, output, 2 * MAX_JSON_BYTES)
     finally:

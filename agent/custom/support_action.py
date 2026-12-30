@@ -72,11 +72,13 @@ from modules.support import (
     parse_fen_level, parse_fen_text, support_tab, swipe_limit,
 )
 from modules.support.policy import FALLBACK_REFRESH_LIMIT, MAX_SWIPE_BEFORE_REFRESH, MAX_SWIPE_BUDGET
+from core.paths import instance_root
 from support_ce import extension_entries, resolve_external_templates
 
 # ---------------- 路径常量 ----------------
 _AGENT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_ROOT_DIR = os.path.dirname(_AGENT_DIR)
+_ROOT_DIR = instance_root()
+_PROGRAM_DIR = os.path.dirname(_AGENT_DIR)
 SERVANT_LIST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "servant_list.json")
 SUPPORT_MODEL_PATH = os.path.join(_AGENT_DIR, "utils", "support_det.onnx")
 
@@ -155,9 +157,9 @@ CLASS_TABS = {
 }
 
 # ---------------- OCR 资源：兼容打包版和开发目录 ----------------
-_PACKAGED_OCR_DIR = os.path.join(_ROOT_DIR, "resource", "model", "ocr")
+_PACKAGED_OCR_DIR = os.path.join(_PROGRAM_DIR, "resource", "model", "ocr")
 OCR_EN_DIR = (_PACKAGED_OCR_DIR if os.path.isdir(_PACKAGED_OCR_DIR)
-              else os.path.join(_ROOT_DIR, "assets", "resource", "base", "model", "ocr"))
+              else os.path.join(_PROGRAM_DIR, "assets", "resource", "base", "model", "ocr"))
 OCR_REC_ONNX = os.path.join(OCR_EN_DIR, "rec.onnx")
 OCR_REC_KEYS = os.path.join(OCR_EN_DIR, "keys.txt")
 
@@ -165,10 +167,10 @@ OCR_REC_KEYS = os.path.join(OCR_EN_DIR, "keys.txt")
 def _image_dir(package, *parts):
     """Return an image directory from either a packaged or development layout."""
     relative = os.path.join(package, "image", *parts)
-    packaged = os.path.join(_ROOT_DIR, "resource", relative)
+    packaged = os.path.join(_PROGRAM_DIR, "resource", relative)
     if os.path.isdir(packaged):
         return packaged
-    return os.path.join(_ROOT_DIR, "assets", "resource", relative)
+    return os.path.join(_PROGRAM_DIR, "assets", "resource", relative)
 
 
 def _resolve_resource_package(context):

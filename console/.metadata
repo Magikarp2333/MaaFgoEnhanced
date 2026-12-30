@@ -18,6 +18,9 @@ migration:
     - platform: windows
       create_revision: fd84ba6db81a704a5cc59ea539c3ecc244c930b3
       base_revision: fd84ba6db81a704a5cc59ea539c3ecc244c930b3
+    - platform: macos
+      create_revision: 493b58a7f990b9f69491a0116208c713946ece77
+      base_revision: 493b58a7f990b9f69491a0116208c713946ece77
 
   # User provided section
 
