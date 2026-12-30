@@ -537,11 +537,7 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
         return features, centers
 
     def _stable_servant_hits(self, catalog, matrix, variants):
-        return self._stable_hits(
-            catalog, matrix, variants, self._visible_servant_features,
-            SERVANT_THRESHOLD, SERVANT_MARGIN,
-            match_image=lambda image: self._match_servant_image(image, matrix, variants),
-        )
+        return self._stable_hits(lambda image: self._match_servant_image(image, matrix, variants))
 
     def _match_servant_image(self, image, matrix, variants):
         candidates = self._small_icon_row_candidates(image)
@@ -711,11 +707,7 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
             grids.append(self.last_rarity_grid or {})
             return latest
 
-        hits, image = self._stable_hits(
-            catalog, matrix, variants, self._visible_equip_features,
-            EQUIP_THRESHOLD, EQUIP_MARGIN,
-            match_image=match_image,
-        )
+        hits, image = self._stable_hits(match_image)
         self.stable_equip_layout = len(grids) == 2 and all(
             grid.get("card_origins") for grid in grids
         ) and grids[0]["card_origins"] == grids[1]["card_origins"]
@@ -946,8 +938,7 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
 
     # ---------- 批量匹配、终止判定与输出 ----------
 
-    def _stable_hits(self, catalog, matrix, variants, extractor, threshold, margin,
-                     match_image=None):
+    def _stable_hits(self, match_image):
         # 控制器截图作业是异步的，``_shot`` 为避免底层状态查询挂起会直接读取
         # cached_image。列表刚滑动后缓存可能仍慢一帧，因此先主动触发一帧并
         # 丢弃，再用后两帧做稳定校验；否则会错误比较“上一屏 vs 当前屏”。
@@ -956,10 +947,6 @@ class BuildPlayerInventory(AutoFormationFromChaldea):
         first_image = self._shot()
         time.sleep(MATCH_STABILITY_SECONDS)
         second_image = self._shot()
-        if match_image is None:
-            match_image = lambda frame: self._match_cells(
-                frame, matrix, variants, extractor, threshold, margin
-            )
         first = match_image(first_image)
         second = match_image(second_image)
         stable = inventory_rules.stable_hits(first, second, MATCH_CENTER_DELTA)

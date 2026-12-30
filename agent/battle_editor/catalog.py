@@ -366,14 +366,14 @@ def _inventory(root: Path, kind: str, aliases: dict[int, int]) -> dict:
     data = project_inventory(root, _read(path, {}), kind)
     if not isinstance(data, dict):
         data = {}
-    records = data.get(kind, []) if isinstance(data, dict) else []
+    records = data.get(kind)
     found = set()
     for item in records if isinstance(records, list) else []:
         value = _int(item.get("id")) if isinstance(item, dict) else _int(item)
         if value is not None:
             found.add(aliases.get(value, value))
     status = {
-        "available": path.is_file() and isinstance(data, dict) and isinstance(data.get(kind), list),
+        "available": path.is_file() and isinstance(records, list),
         "scanComplete": data.get("scan_complete") is True,
         "catalogComplete": data.get("catalog_complete") is True,
         "generatedAt": data.get("generated_at"),

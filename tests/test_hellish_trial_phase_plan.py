@@ -900,7 +900,6 @@ class TrialPhaseRuntimeTests(unittest.TestCase):
                 context = NS(run_recognition=Mock(), tasker=NS(stopping=False))
                 run = HellishTrialRuntime(context, NS(cached_image=object()), candidate, StrategyProfile())
                 run._selection_cards = state.cards
-                run._selection_np_cards = state.np_cards
                 run._trial_selection_state = state
                 action = candidate.decide(state)
                 with patch.object(AutoBattleRuntime, "_execute_selection", return_value=clicked), \

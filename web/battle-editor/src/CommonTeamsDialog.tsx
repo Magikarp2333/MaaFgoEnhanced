@@ -39,7 +39,7 @@ function useCommonTeamsDirectory<T>(path:string|null,read:(value:unknown)=>T,fal
  return {data:current?.data,error:current?.error,loading:path!==null&&!current,retry:()=>setAttempt(value=>value+1)};
 }
 
-export function Portrait({src,label,kind='servant'}:{src?:string|null;label:string;kind?:'servant'|'equip'|'class'}){
+function Portrait({src,label,kind='servant'}:{src?:string|null;label:string;kind?:'servant'|'equip'|'class'}){
  const [failed,setFailed]=useState(false);useEffect(()=>setFailed(false),[src]);
  return <span className={`common-team-image ${kind}`} title={label}>{src&&!failed?<img src={src} alt={label} loading="lazy" draggable={false} onError={()=>setFailed(true)}/>:kind==='class'?<Shield size={27} aria-label={label}/>:<span className="common-team-image-fallback" aria-label={label}>{kind==='equip'?'◇':label==='空位'?'—':'?'}</span>}</span>;
 }

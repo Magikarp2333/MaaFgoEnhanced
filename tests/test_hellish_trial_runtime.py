@@ -50,7 +50,6 @@ def runtime(decider=None, state=None):
     result = HellishTrialRuntime(context, controller, decider, StrategyProfile())
     state = state or snapshot()
     result._selection_cards = state.cards
-    result._selection_np_cards = state.np_cards
     result._trial_selection_state = state
     return result
 

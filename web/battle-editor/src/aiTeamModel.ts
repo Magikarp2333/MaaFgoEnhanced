@@ -83,7 +83,7 @@ export function readAiTeamStatus(value:unknown):AiTeamStatus {
   model:{configured:model.configured,model:model.model,thinking:model.thinking as ThinkingLevel,problem:typeof model.problem==='string'&&model.problem?model.problem:null}};
 }
 
-export function readAiQuest(value:unknown):AiQuest {
+function readAiQuest(value:unknown):AiQuest {
  if(!object(value)||typeof value.key!=='string'||!value.key||!QUEST_KINDS.includes(value.kind as QuestKind)||!text(value.name)
   ||!Array.isArray(value.questIds)||!value.questIds.length||!value.questIds.every(id=>integer(id,1))||!integer(value.phase,1))throw invalid('关卡');
  return {key:value.key,kind:value.kind as QuestKind,name:text(value.name),detail:text(value.detail),questIds:value.questIds as number[],phase:value.phase};

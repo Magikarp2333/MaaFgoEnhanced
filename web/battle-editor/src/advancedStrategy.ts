@@ -29,7 +29,7 @@ export function preferredAttackerMode(value:unknown):'inherit'|'slot'|'servant'|
  return 'invalid';
 }
 
-export function preferredAttackerIssue(value:unknown):string {
+function preferredAttackerIssue(value:unknown):string {
  if(value==='0')return '尚未选择主输出从者，无法使用按从者的偏好。请在「主输出从者」中选择一位从者。';
  if(value===''||(Number.isSafeInteger(value)&&Number(value)>=1&&Number(value)<=3)||(typeof value==='string'&&/^[1-9][0-9]{0,11}$/.test(value)))return '';
  return '主输出偏好无法识别，无法确定要优先补谁的指令卡。请在「主输出偏好」重新选择前排位置或从者。';

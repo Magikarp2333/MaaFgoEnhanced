@@ -174,7 +174,8 @@ def _candidate_assist_settings(members: tuple) -> Optional[dict]:
         equipment = [None if not names else names[0] if len(names) == 1 else names for names in groups]
         mode = "冠位助战仅礼装" if ce_only else "冠位助战"
     else:
-        equipment = groups[0][0] if len(groups[0]) == 1 else groups[0] + [None] * (3 - len(groups[0]))
+        # 普通单礼装已由 _ordinary_assist_settings 处理，这里只有同槽多候选。
+        equipment = groups[0] + [None] * (3 - len(groups[0]))
         mode = "仅礼装" if ce_only else "从者礼装"
     settings = {"assistIdx": index, "assistMode": mode, "assistEquip": equipment,
                 "fullEquip": 1 if statuses and statuses[0] is True else 0}
@@ -271,8 +272,8 @@ def convert_actions_to_bbc_rounds(
         rounds_config[f"round{round_idx}_turns"] = 1
         rounds_config[f"round{round_idx}_extraSkill"] = []
         rounds_config[f"round{round_idx}_extraStrategy"] = None
-        rounds_config[f"round{round_idx}_turn0_skill"] = current_skills.copy()
-        rounds_config[f"round{round_idx}_turn0_np"] = current_nps.copy()
+        rounds_config[f"round{round_idx}_turn0_skill"] = current_skills
+        rounds_config[f"round{round_idx}_turn0_np"] = current_nps
         rounds_config[f"round{round_idx}_turn0_strategy"] = None
         rounds_config[f"round{round_idx}_turn0_condition"] = None
         current_skills = []
@@ -321,24 +322,21 @@ def convert_actions_to_bbc_rounds(
                 current_skills.append(bbc_skill_idx)
 
         elif action_type == "attack":
-            attacks = action.get("attacks", [])
-            if (attacks is None or attacks == []) and not current_skills:
+            attacks = action.get("attacks") or []
+            if not attacks and not current_skills:
                 # BBC drops a wholly empty configured turn, which would enable
                 # its free skill/NP policy instead of preserving a normal-card turn.
                 raise ValueError(
                     "BBC 无法无损表达不使用技能和宝具的纯空回合；"
                     "请使用原生战斗保留该回合的默认普通卡选取规则。"
                 )
-            if isinstance(attacks, list):
-                for atk in attacks:
-                    if not isinstance(atk, dict):
-                        continue
-                    if atk.get("isTD", False):
-                        svt_pos = atk.get("svt", 0)
-                        if isinstance(svt_pos, int) and 0 <= svt_pos <= 5:
-                            np_pos = svt_pos + 1
-                            if np_pos not in current_nps:
-                                current_nps.append(np_pos)
+            # _reject_native_card_order 已确认所有出卡都是宝具。
+            for atk in attacks:
+                svt_pos = atk.get("svt", 0)
+                if isinstance(svt_pos, int) and 0 <= svt_pos <= 5:
+                    np_pos = svt_pos + 1
+                    if np_pos not in current_nps:
+                        current_nps.append(np_pos)
 
             flush_round()
 

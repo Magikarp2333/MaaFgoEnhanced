@@ -120,7 +120,7 @@ def green_row_tops(image):
             if 28 * sy <= int(run[-1] - run[0] + 1) <= 170 * sy]
 
 
-def _free_rows(context, image, params):
+def _free_rows(context, image):
     """正向确认专属地图剩余的是绿色Free卡，不能把OCR失败当作空地图。"""
     height, width = image.shape[:2]
     sx, sy = width / 1280, height / 720
@@ -235,7 +235,7 @@ def scan_entries(context, image, *, map_mode=False, params=None):
         candidate["status"] = "available"
         report["entries"].append(entry)
     if map_mode and not report["entries"]:
-        report["free_count"] = _free_rows(local, image, params)
+        report["free_count"] = _free_rows(local, image)
         report["empty_confirmed"] = bool(
             not report["uncertain_count"]
             and (report["free_count"] or report["completed_count"] or report["locked_count"]))

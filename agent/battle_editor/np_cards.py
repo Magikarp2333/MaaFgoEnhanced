@@ -103,7 +103,7 @@ class NpCardRenderer:
         self._render_lock = threading.Lock()
         self._slots = threading.BoundedSemaphore(max_pending)
         self._composer = None
-        self._cv2 = self._np = None
+        self._cv2 = None
         self._composer_metadata_digest = None
 
     def cache_info(self) -> dict:
@@ -228,7 +228,7 @@ class NpCardRenderer:
                     raise EditorError("np_card_asset_invalid", "宝具合成资源无法解码为正确的透明图层", 422)
                 return image
 
-        self._cv2, self._np = cv2, np
+        self._cv2 = cv2
         self._composer = ApprovedComposer(roots=(), cache_size=16, cache_bytes=16 * 1024 * 1024)
 
     def _cached(self, key):

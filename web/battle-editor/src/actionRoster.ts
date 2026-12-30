@@ -74,7 +74,7 @@ export function advanceActionRoster(data:Json,roster:RosterActor[],entry:Entry):
   else return {code:'invalid-swap',message:'换人双方缺失、为空或已退场，请检查换人配置。'};
  }
 }
-export function actionEntries(data:Json):Entry[]{
+function actionEntries(data:Json):Entry[]{
  let pair=0;return (Array.isArray(data.actions)?data.actions:[]).map((raw:any,index:number)=>{
   const entry:Entry={raw,index};if([20,210,440].includes(data.team?.mysticCode?.mysticCodeId)&&raw?.type==='skill'&&raw.svt==null&&raw.skill===2){const replacements=data.delegate?.replaceMemberIndexes;if(Array.isArray(replacements)&&pair<replacements.length){entry.replacement=replacements[pair];entry.paired=true;}pair++;}return entry;
  });

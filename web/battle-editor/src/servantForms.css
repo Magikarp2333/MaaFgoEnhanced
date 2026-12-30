@@ -21,7 +21,5 @@
 .servant-form-np>b{white-space:nowrap;color:var(--muted);font-size:12px}
 .catalog-form-rarity{color:#bd8317;white-space:nowrap;font-size:12px}
 .servant-form-picker>.modal-bottom{margin-top:14px;padding-top:12px}
-.member-form-control{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px;background:var(--surface-2);border:1px solid var(--line);border-radius:5px}
-.member-form-control>span{flex:1;font-size:13px;min-width:120px}
 @media(max-width:850px){.servant-form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.servant-form-picker .servant-form-grid{grid-template-columns:1fr}.servant-form-picker{padding:16px}}

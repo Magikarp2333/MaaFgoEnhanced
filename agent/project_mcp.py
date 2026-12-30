@@ -30,7 +30,6 @@ from modules.workshop.validation import validate_battle
 from core.run_policy import load_policy
 from core.manifest import RUNTIME_FILES
 from core.paths import instance_root, program_root
-from modules.jobs import tools as tool_specs
 from modules.jobs.tools import GUIDES, TOOLS, WORKSHOP, WRITES, project_tools, validate_arguments
 
 
@@ -105,10 +104,6 @@ def tool_list(version):
                                   "候选和父选项。用 preview_job(kind='project') 预检。" + row["description"])
             row["inputSchema"]["properties"]["instance_id"]["description"] += " 原生目录请填 native。"
         yield row
-
-
-def job_options_schema():
-    return tool_specs.job_options_schema(mxu.DRAFT)
 
 
 class Endpoint:

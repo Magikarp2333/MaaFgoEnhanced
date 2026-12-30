@@ -14,7 +14,7 @@ interface Session {
 }
 interface NativeSession {from:EquipDragPosition;board:HTMLElement}
 interface Options {data:Json;onExchange:(from:EquipDragPosition,to:EquipDragPosition)=>void;enabled?:boolean}
-export const sameEquipPosition=(a:EquipDragPosition|null,b:EquipDragPosition|null):boolean=>!!a&&!!b&&a.slot===b.slot&&a.key===b.key;
+const sameEquipPosition=(a:EquipDragPosition|null,b:EquipDragPosition|null):boolean=>!!a&&!!b&&a.slot===b.slot&&a.key===b.key;
 
 function mirrorFor(session:Session):HTMLElement {
  const ghost=session.item.cloneNode(true) as HTMLElement;

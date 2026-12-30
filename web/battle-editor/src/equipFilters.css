@@ -32,8 +32,6 @@
 .catalog-card .equip-bond-summary{display:flex;flex-wrap:wrap;overflow-wrap:anywhere;font-weight:500}
 .equip-bond-summary>span{text-wrap:pretty}
 .catalog-card .equip-filter-unknown{color:var(--muted)}
-.catalog-card .equip-condition-note{display:block;color:var(--warning);font-size:10px;line-height:1.7;margin-top:3px}
-.equip-summary-details{white-space:pre-line;font-size:11px;line-height:1.8}
 .equip-source-empty-action{margin-bottom:9px}
 .equip-catalog>.equip-result-card{padding:0;position:relative;display:block;min-height:124px}
 .equip-select-result{display:flex;align-items:center;gap:11px;padding:12px;width:100%;min-height:124px;background:transparent;border:0;border-radius:5px;text-align:left;color:inherit}

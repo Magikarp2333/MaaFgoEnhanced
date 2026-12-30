@@ -22,18 +22,15 @@ import webbrowser
 if __package__ in (None, ""):
     # The portable CMD executes this file directly, including with embedded Python.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from battle_editor import COMMON_TEAM_EVENTS_VERSION, uncached_python_args
+    from battle_editor import COMMON_TEAM_EVENTS_VERSION, DEFAULT_PORT, PROTOCOL_VERSION, SERVICE_NAME, uncached_python_args
     from battle_editor.storage import instance_root, program_root, project_identity, worker_environment
 else:
-    from . import COMMON_TEAM_EVENTS_VERSION, uncached_python_args
+    from . import COMMON_TEAM_EVENTS_VERSION, DEFAULT_PORT, PROTOCOL_VERSION, SERVICE_NAME, uncached_python_args
     from .storage import instance_root, program_root, project_identity, worker_environment
 
 
-DEFAULT_PORT = 18765
 DEFAULT_LAUNCH_TIMEOUT = 20.0
 RESTART_TIMEOUT = 60.0
-PROTOCOL_VERSION = 1
-SERVICE_NAME = "maafgo-battle-editor"
 MAX_CONTROL_RESPONSE_BYTES = 64 * 1024
 EDITOR_REGIONS = ("CN", "JP")
 

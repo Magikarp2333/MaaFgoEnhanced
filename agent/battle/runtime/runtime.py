@@ -849,7 +849,6 @@ class AutoBattleRuntime:
                 self._selection_cards = state.cards
                 cards_text = " | ".join(_face_card_diagnostic(card) for card in state.cards)
                 mfaalog.diagnostic(f"[英灵选卡] {cards_text}")
-                self._selection_np_cards = state.np_cards
                 mfaalog.diagnostic("[宝具选卡] " + " | ".join(
                     f"宝具{card.servant_slot}:{servant_name(card.owner_servant_id)}"
                     f"({'可用' if card.available else card.blocked_reason},卡面={card.confidence.value:.3f})"
@@ -2267,7 +2266,6 @@ class AutoBattleRuntime:
             return False
         self.servant_recognizer = None
         self._selection_cards = ()
-        self._selection_np_cards = ()
         deadline = time.monotonic() + _RETIREMENT_RETURN_TIMEOUT_S
         while not self.ctx.tasker.stopping and time.monotonic() < deadline:
             if not self._wait_order_change_settled(timeout=max(0.0, deadline - time.monotonic())):
@@ -2303,7 +2301,6 @@ class AutoBattleRuntime:
                 self.candidate_servant_ids = tuple(self._initial_servant_ids[i]
                                                    for i in order if i not in self._retired_instances)
                 self._selection_cards = ()
-                self._selection_np_cards = ()
                 self.servant_recognizer = None
                 mfaalog.info(f"[AutoBattle] 自然退场已确认: initialSlot={outgoing}, incoming={expected}, order={order}")
                 return True

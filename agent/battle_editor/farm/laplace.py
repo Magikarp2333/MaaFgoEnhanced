@@ -26,7 +26,6 @@ _complete = replay._complete
 _inspect_effects = replay.inspect_effects
 _player = replay.player_record
 _turns = replay.turn_records
-_version = replay._version
 
 VERSION = "v1.0.0-preview.20261206"
 REVISION = "9970a57a7d150d5d551f583f6b2c4862a9f7e798"

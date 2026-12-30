@@ -24,7 +24,6 @@ else:
     from modules.farm import team as rules
 
 LIMITS = rules.LIMITS
-STATS = rules.STATS
 _data = rules.team_document
 _bind = rules.bind_member
 _verify_identity = rules.verify_identity
