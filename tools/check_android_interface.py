@@ -27,7 +27,8 @@ def main():
         if os.name != "nt":
             gradle.chmod(gradle.stat().st_mode | 0o111)
         cmd = [str(gradle), "-p", str(staged), "--no-daemon", ":app:testDebugUnitTest"]
-        for package, test in (("project", "MaaFgoCompatibilityTest"), ("runner", "MaaFgoTaskAdmissionTest")):
+        for package, test in (("project", "MaaFgoCompatibilityTest"), ("runner", "MaaFgoTaskAdmissionTest"),
+                              ("domain", "MaaFgoStatusTest")):
             target = staged / "app/src/test/java/com/aliothmoon/maafw" / package / f"{test}.kt"
             if target.exists():
                 raise RuntimeError(f"外壳测试文件已存在: {target.name}")

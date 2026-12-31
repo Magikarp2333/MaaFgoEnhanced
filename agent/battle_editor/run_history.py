@@ -72,12 +72,17 @@ def begin(runner, plan, info):
                   options=plan.battle_options, dropGoals=plan.policy.get("drops", {}))
     if plan.policy.get("stormPodExchange"):
         public["stormPodExchange"] = plan.policy["stormPodExchange"]
+    previous = plan.recovery_from
+    if batch := getattr(plan, "mcp_batch", None):
+        # The private cursor has only decimal counts, a predecessor and scope digests.
+        public["_batch"] = batch
+        previous = batch.get("afterRunId")
     with _db(runner.root, create=True) as db:
         db.execute("BEGIN IMMEDIATE")
-        if plan.recovery_from:
-            _latest(db, plan.recovery_from)
+        if previous:
+            _latest(db, previous)
         db.execute("INSERT INTO runs(id,binding,previous,info) VALUES(?,?,?,?)",
-                   (info["runId"], _binding(runner), plan.recovery_from, _encode(public)))
+                   (info["runId"], _binding(runner), previous, _encode(public)))
         if getattr(plan, "request_id", None):
             db.execute("UPDATE launch_receipts SET info=? WHERE request=?",
                        (_encode({"runId": info["runId"], "status": "unconfirmed"}), plan.request_id))
@@ -176,15 +181,17 @@ def count_raid_victory(progress, requested):
     progress["completed"] = battle
 
 
-def _decode(row):
+def _decode(row, *, include_batch=False):
     info = json.loads(row["info"])
+    if not include_batch and info.pop("_batch", None):
+        info["hasBatch"] = True
     progress = json.loads(row["progress"])
     if info.get("kind") == "battle":
         count_raid_victory(progress, info.get("requested"))
     return {**info, "status": row["status"], "endedAt": row["ended"], "progress": progress}
 
 
-def read(runner, run_id, *, latest=False):
+def read(runner, run_id, *, latest=False, include_batch=False):
     with _db(runner.root) as db:
         row = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         if not row:
@@ -193,7 +200,7 @@ def read(runner, run_id, *, latest=False):
             _latest(db, run_id)
             if not runner.configured or row["binding"] != _binding(runner):
                 raise ValueError("工程、区服或设备不匹配")
-        return _decode(row)
+        return _decode(row, include_batch=include_batch)
 
 
 def history(runner, args):

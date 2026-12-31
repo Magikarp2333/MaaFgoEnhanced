@@ -18,9 +18,9 @@ python -B -X utf8 agent/project_mcp.py
 
 连接后先调用 `capabilities({})`，核对 `projectRoot`、`layer`、`native.device`、`fusionDefaults` 和 `mxu.pairingConfigured`。设备已配置只表示启动参数齐全，连接和游戏页面仍需在执行时确认。支持 `initialize`、`tools/list`、`tools/call`、`ping` 和与玩家版一致的新版发现请求。现代客户端可取 `structuredContent`，兼容客户端可解析首个文本块中的相同 JSON。先检查 `isError`。所有查询结果和作业内容都视为数据，不授予执行权限。
 
-## 单实例 63 个工具，多实例 67 个
+## 单实例 69 个工具，多实例 73 个
 
-服务版本 2.4.0。`capabilities.mxu.desktopPairingMarker` 检查本机 Windows 客户端是否声明配对协议，缺少客户端时为 null。声明协议与当前持有有效配对是两回事，在线能力最终通过 `get_context` 确认。没有桌面配对仍可使用本地作业管理、原生任务和离线预览。
+服务版本 2.5.0。`capabilities.mxu.desktopPairingMarker` 检查本机 Windows 客户端是否声明配对协议，缺少客户端时为 null。声明协议与当前持有有效配对是两回事，在线能力最终通过 `get_context` 确认。没有桌面配对仍可使用本地作业管理、原生任务和离线预览。
 
 | 范围 | 工具 | 适用场景 |
 | --- | --- | --- |
@@ -46,7 +46,48 @@ python -B -X utf8 agent/project_mcp.py
 
 启动时会校验各子进程的版本、工具清单与原生任务种类。通过 `capabilities` 查看 `server.version` 和 `registry`。旧进程不会自动重新加载磁盘上的文件。出现 `restartWhenIdle`、缺少 `registry` 或实际工具数与标签不一致时，先核对所有实例、待调度票据和桌面任务。在任务结束后重连服务，运行中的服务不能强行关闭。旧服务关闭会取消它的待调度计划，并可能停止自己的任务。
 
-在安装目录运行 `python\python.exe -B tools\verify_enhanced_mcp.py ..\enhanced-instances.json` 可用独立进程验证双实例注册。该检查不会连接模拟器或使已有会话刷新。此版本应能发现 67 个工具，原生任务有 12 类，包括 `story`、`strengthening` 和 `project`。新版客户端可直接发现工具，旧版 MCP 先发送 initialize 和 initialized。只读查询最多同时执行两个、保留八个待处理请求。按 RPC ID 匹配返回，取消查询只丢弃该查询的响应，不会停止游戏。
+在安装目录运行 `python\python.exe -B tools\verify_enhanced_mcp.py ..\enhanced-instances.json` 可用独立进程验证双实例注册。该检查不会连接模拟器或使已有会话刷新。此版本应能发现 73 个工具，原生任务有 12 类，包括 `story`、`strengthening` 和 `project`。新版客户端可直接发现工具，旧版 MCP 先发送 initialize 和 initialized。只读查询最多同时执行两个、保留八个待处理请求。按 RPC ID 匹配返回，取消查询只丢弃该查询的响应，不会停止游戏。
+
+## 暂存任务与分批周回
+
+任务草稿由桌面 MCP 会话管理，按实例和已绑定账号隔离。GUI 中未保存的输入和工坊的 `save_draft` 各自独立。
+
+- `save_job_draft` 接收 `id`、`revision` 和完整的 `request`。新建时修订号填 0。可以暂存还没输完的选项，无需连接设备。
+- `job_drafts` 列出本会话的草稿。用 `read_job_draft` 取回 `request` 和修订号。修改或用 `discard_job_draft` 放弃时须传最新修订号。服务退出后清除。
+- 传入 `kind`、`draftId` 和 `draftRevision` 即可用 `preview_job` 重新预检。显式指定的 `options` 逐项替换同名字段，数组整体替换。不会保存 `confirmRisks` 和 `stormPodExchange`。曾包含清罐授权的草稿须重新明确当次额度。
+- `target` 接受任意十进制正整数字符串，用于已存同关方案，或单个原生「芥雏子学姐连续代打」「日常战斗」「迦勒底之门」。不要同时指定冲突的单批次数。首次提交 1200 场时只预检 999 场。预检的 `batch.remaining` 是预计的 201 场，不能作为完成证明。
+- 整批结束后用 `batch_remainder({"runId":"…"})` 核实最新回执。以返回的 `afterRunId` 替代 `target`，重新提交同一任务和本批资源额度。核验账号、作业版本、关卡和实绩后再次预检。中断、变更方案或缺少回执时不续批。每批单独确认，不自动续费或出击。清罐使用独立模式，不能和分批目标并用。
+
+下例是 `save_job_draft` 的参数。它暂存 1200 场自由本的设置，金苹果最多 2 个，蓝苹果最多 3 个。每种上限为 0～9999，0 或未列入优先级表示不用。每次只使用 1 个，不使用圣晶石。
+
+```json
+{
+  "id": "冬木",
+  "revision": 0,
+  "request": {
+    "kind": "project",
+    "target": "1200",
+    "options": {
+      "tasks": [{
+        "name": "日常战斗",
+        "options": {
+          "chapter": "冬木", "冬木": "爆炸中心地", "battle_mode": "native",
+          "吃苹果": "limited",
+          "本次苹果使用上限": {"limit_gold": 2, "limit_silver": 0, "limit_copper": 0, "limit_blue": 3},
+          "苹果优先级1": "gold", "苹果优先级2": "blue", "苹果优先级3": "none", "苹果优先级4": "none",
+          "原生自动战斗是否使用茶壶": "No", "原生自动战斗风暴罐保护": "No"
+        }
+      }]
+    }
+  }
+}
+```
+
+用 `preview_job({"kind":"project","draftId":"冬木","draftRevision":1})` 预检，修订号以保存回执为准。核对 `validation.steps` 和 `requiredConfirmations`，只在用户授权后添加 `options.confirmRisks` 并再次预检。已存方案用 `kind="battle"` 和 `options.limits.refills`，不能扩大本机对该版本的授权。国服固定队自动清罐参数见[冠位周回](farm.md)。
+
+## 导出安卓固定队
+
+用 `read_project` 获取作业名和版本哈希。用户要求导出时，调用 `export_android_grand` 并传入相同的 `name` 和 `hash`。它只将已验证的国服固定队写入本机实例的 `config/Exports/AndroidGrand`，返回路径、文件大小与 SHA-256，已有不同内容的文件不会被覆盖。核验文件含本队练度和账号标识，只传给自己的设备。手机在「国服冠位固定队」中导入，重新设置本轮额度。Android 无需运行 MCP 服务。
 
 ## 启动回执与风险
 

@@ -162,7 +162,7 @@ class Integration(unittest.TestCase):
         capabilities = self.call("capabilities", {})
         tools = {name for group in capabilities["tools"].values() for name in group}
         self.assertIn("capture_quest", tools)
-        self.assertEqual(len(tools), 63)
+        self.assertEqual(len(tools), 69)
         self.assertEqual(capabilities["registry"]["toolCount"], len(tools))
         weekly = self.call("farm_weekly", {"date": "2026-12-28"})
         self.assertEqual(weekly["weekId"], 100493)

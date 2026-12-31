@@ -39,12 +39,18 @@ def verify(python, entry, manifest):
     tools = {t["name"]: t["inputSchema"] for t in catalog}
     global_cap = results[3]["structuredContent"]
     declared = {key for group in global_cap["tools"].values() for key in group}
-    expected = {"farm_weekly", "farm_quest", "farm_search", "farm_status", "farm_cancel", "farm_prepare", "capture_quest"}
+    expected = {"farm_weekly", "farm_quest", "farm_search", "farm_status", "farm_cancel", "farm_prepare", "capture_quest",
+                "job_drafts", "save_job_draft", "read_job_draft", "discard_job_draft", "export_android_grand",
+                "batch_remainder", "preview_job"}
     if (len(tools) != len(catalog) or tools.keys() != declared or not expected <= declared
             or "request_id" not in tools["enqueue_job"]["properties"]
             or len(tools) != global_cap["registry"]["toolCount"] or global_cap["registry"]["sourceChanged"]):
         raise ValueError("工具发现与服务声明不一致")
-    kinds = set(tools["preview_job"]["properties"]["kind"]["enum"])
+    preview_fields = tools["preview_job"]["properties"]
+    if (not {"target", "afterRunId", "draftId", "draftRevision"} <= preview_fields.keys()
+            or "stormPodExchange" not in preview_fields["options"]["properties"]):
+        raise ValueError("缺少分批周回、任务草稿或自动清罐参数")
+    kinds = set(preview_fields["kind"]["enum"])
     if not {"story", "strengthening", "project"} <= kinds:
         raise ValueError("缺少主线、强化本或原生项目任务")
     children = {}

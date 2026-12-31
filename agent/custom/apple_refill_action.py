@@ -40,7 +40,7 @@ def _active_policies():
 
 
 def _policy_for(action):
-    limited = getattr(action, "android_policy", None)
+    limited = getattr(action, "limited_policy", None)
     if limited is not None:
         return limited
     policies = _active_policies()
@@ -82,7 +82,7 @@ def apple_row_disabled(image, y, tolerance):
 class AppleRefill:
     def __init__(self, context, row_color_tolerance):
         self.row_color_tolerance = row_color_tolerance
-        self.android_policy = None
+        self.limited_policy = None
         self.cn = False
         self.context = context
         self.controller = context.tasker.controller
@@ -192,12 +192,18 @@ class AppleRefill:
             if policy.refill_reserves:
                 if not self.verify_reserve(apple, box, policy.refill_reserves):
                     return False
-            limited = getattr(self, "android_policy", None) is not None
+            limited = getattr(self, "limited_policy", None) is not None
             if limited or policy.refill_reserves or getattr(policy, "storm_exchange", None):
                 override[PREFIX + "确认文字"]["recognition"]["param"].update(
                     refill.single_confirmation(apple, cn=self.cn))
             if limited:
                 android_refills.reserve(self.context, policy, apple)
+                if getattr(self, "project_limited", False):
+                    if __package__ and __package__.endswith(".custom"):
+                        from ..battle.runtime.progress import publish
+                    else:
+                        from battle.runtime.progress import publish
+                    publish(spent=dict(policy.spent))
             else:
                 policy.reserve(apple, policy.apples.get(apple, 0))
         mfaalog.info(f"[苹果接续] 核对并使用 {apple}")
@@ -282,7 +288,8 @@ class RefillWithOtherApples(CustomAction):
                 if preferred != "custom" or not policy or not policy.refill_reserves:
                     raise RefillUnconfirmed("本次任务的库存保护设置未绑定，已停止补体")
             action = AppleRefill(context, settings.get("row_color_tolerance", 8))
-            action.android_policy = android_refills.limited_policy(context, settings)
+            action.limited_policy = android_refills.limited_policy(context, settings)
+            action.project_limited = settings.get("project_limited") is True
             if preferred == "custom":
                 budget = _policy_for(action)
                 limited = budget is not None
