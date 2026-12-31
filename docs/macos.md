@@ -6,11 +6,15 @@
 
 **使用自动构建包**　Apple Silicon 和 macOS 15 及以上可在 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 下载 `MaaFgoEnhanced-macOS-arm64`。解压并核对随附的 SHA-256，再打开 DMG。
 
-1. 双击映像中的 `安装到个人应用程序.command`。安装程序将完整目录复制到 `~/Applications/MaaFgo Enhanced`，复制前后均校验应用签名。已有同名目录时会停止，保留原有配置和存档。
-2. 也可以手动安装。在访达按 ⇧⌘H 打开个人主目录，将整个 `MaaFgo Enhanced` 文件夹复制到本机可写、未同步的位置。升级请先备份并选择空位置，避免合并覆盖。应用依赖同目录的 Python 和资源，不能单独拖出。
-3. 推出 DMG，打开复制后的 `MaaFgo Console.app`。连接模拟器时另需 ADB。
+1. 将左侧的 **MaaFgo Enhanced** 拖到右侧「应用程序」文件夹，等复制完成后推出 DMG。
+2. 从「应用程序」打开 **MaaFgo Enhanced**。App 已内置 Flutter、Python、MaaFramework、后台和资源。连接模拟器还需要 ADB。当前构建使用临时签名，未经 Apple 公证，首次打开可能出现系统提示。
+3. 更新时先结束任务并退出 App，再拖入新版，选择「替换」。配置、编队、BOX、截图、历史和多实例数据保存在 `~/Library/Application Support/MaaFgo Enhanced/`，替换 App 时会保留。可用菜单「MaaFgo Enhanced → 在访达中打开用户数据文件夹」定位，退出 App 后备份整个目录。
 
-如果复制后出现 `FinderInfo` 或 `resource fork` 签名错误，可能是云盘在同步「桌面」或「文稿」时为应用添加了[影响签名校验的文件属性](https://developer.apple.com/library/archive/qa/qa1940/_index.html)。请从核验过的原始 DMG 重新复制到本机非同步目录，保留旧目录以便迁移配置。若原始映像也无法通过校验，请停止安装。
+### 从旧版文件夹迁移
+
+先退出旧版并备份。首次启动且上面的数据目录尚不存在时，新版会从旧版安装器的默认目录 `~/Applications/MaaFgo Enhanced/` 复制本地数据，保留旧目录。已有新版数据时直接使用，不会重新导入或合并。请核对连接、编队、账号和历史后再决定是否清理备份。
+
+旧版若安装在自选目录，可在**首次打开新版前**把完整旧目录复制到上述旧版默认位置，避免覆盖同名目录。若 `config/gui-instances.json` 记录了原安装位置的绝对路径，请在副本中将主目录改为 `..`，子实例改为 `../Instances/实例名`。外部独立工程请先将相应实例复制到旧目录的 `Instances/` 下并调整路径。发现外部实例、数据链接等异常时会停止迁移，保留原件。可选的 Laplace 引擎需重新安装。
 
 ### 从源码安装
 
@@ -53,7 +57,14 @@ adb devices -l
 
 ## 接入本机 Laplace
 
-安装器默认查找相邻的 `../fgomaa`，也可用环境变量 `MAAFGO_LAPLACE_SOURCE` 指定来源。只导入匹配版本的引擎、源码、许可和公开资料，不导入原账号。组件校验后放在 `config/Farm/`，源目录移动后仍能运行。单独安装并检查示例关卡可运行以下命令。
+DMG 版首次启动后退出 App，在终端运行以下命令，将最后的路径换成本机 fgomaa 目录。选装引擎保存在用户数据目录的 `config/Farm/` 下。
+
+```sh
+runtime="/Applications/MaaFgo Enhanced.app/Contents/Resources/MaaFgo"
+"$runtime/python/python3" -B "$runtime/tools/install_farm_laplace.py" --mac-source "/实际路径/fgomaa"
+```
+
+源码版安装器默认查找相邻的 `../fgomaa`，也可用环境变量 `MAAFGO_LAPLACE_SOURCE` 指定来源。只导入匹配版本的引擎、源码、许可和公开资料，不导入原账号。组件校验后放在 `config/Farm/`，源目录移动后仍能运行。单独安装并检查示例关卡可运行以下命令。
 
 ```sh
 .venv/bin/python -B tools/install_farm_laplace.py --mac-source ../fgomaa

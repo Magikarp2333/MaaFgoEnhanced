@@ -215,10 +215,35 @@ class InstanceTests(unittest.TestCase):
     def test_shared_program_has_two_real_workers_and_private_drafts(self):
         self._copy_program(self.temp)
         self.shared_profiles()
-        self._assert_stdio_isolation(self.temp)
+        self._assert_stdio_isolation(self.temp, shared=True)
         self.assertFalse((self.temp / "config/BattleEditor").exists())
         for row in self.rows:
             self.assertFalse((self.temp / row["root"] / "agent").exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS bundle layout")
+    def test_mac_app_primary_and_secondary_workers_use_application_support(self):
+        home = self.temp
+        program = home / "移动后的应用.app/Contents/Resources/MaaFgo"
+        self._copy_program(program)
+        self.enterContext(patch.dict(os.environ, HOME=str(home)))
+        self.enterContext(patch.object(paths, "_INSTALL", program))
+        self.enterContext(patch.object(paths, "_APP_DATA", paths._mac_app_data()))
+        self.temp = home / "Library/Application Support/MaaFgo Enhanced"
+        self.assertEqual(paths.instance_root(), self.temp)
+        self.file = self.temp / "config/gui-instances.json"
+        self.file.parent.mkdir(parents=True)
+        second = self.temp / "Instances/b"
+        second.mkdir(parents=True)
+        for invalid in (second, program, home / "a"):
+            with self.assertRaises(ValueError):
+                self.load([{"alias": "invalid", "root": str(invalid)}])
+        (second / ".shared-runtime").touch()
+        self.rows = [{"alias": "a", "root": ".."}, {"alias": "b", "root": "../Instances/b"}]
+        self._assert_stdio_isolation(program, shared=True)
+        self.assertTrue((self.temp / "config/BattleEditor/drafts/local.json").is_file())
+        self.assertFalse((second / "config/BattleEditor/drafts/local.json").exists())
+        for name in ("config", "debug", "Instances", "history", "cache"):
+            self.assertFalse((program / name).exists())
 
     def test_shared_markers_and_account_registries(self):
         self.shared_profiles()
@@ -267,7 +292,7 @@ class InstanceTests(unittest.TestCase):
                 step.recheck(root)
             self.assertEqual(scan_files(root, spec)[template.name].read_bytes(), b"updated")
 
-    def _assert_stdio_isolation(self, program):
+    def _assert_stdio_isolation(self, program, *, shared=False):
         # The worker round-trips its AVD in capabilities. No task is started.
         self.rows[0].update(adb=sys.executable, device="emulator-5556", avd="Pixel_7", autoReconnect=True)
         self.load(self.rows, maxParallel=2)
@@ -295,9 +320,9 @@ class InstanceTests(unittest.TestCase):
         self.assertEqual(results[0]["maxParallel"], 2)
         self.assertEqual([s["instance"] for s in results[1]["instances"]], list("ab"))
         self.assertEqual([Path(s["projectRoot"]) for s in results[1]["instances"]],
-                         [self.temp / r["root"] for r in self.rows])
+                         [(self.file.parent / r["root"]).resolve() for r in self.rows])
         self.assertEqual([s.get("sharedRuntime", False) for s in results[1]["instances"]],
-                         [program == self.temp] * 2)
+                         [shared] * 2)
         self.assertEqual(results[1]["instances"][0]["avd"], "Pixel_7")
         self.assertNotIn("avd", results[1]["instances"][1])
         self.assertEqual(results[5]["data"], {"title": "A"})

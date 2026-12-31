@@ -15,7 +15,12 @@ typedef AdbQuery = Future<Json> Function({
 
 /// A short-lived helper keeps discovery and slow emulator commands off the
 /// long-lived MCP pipe used for task events and stop requests.
-Future<Json> runAdbQuery(String python, String root, Json request) async {
+Future<Json> runAdbQuery(
+  String python,
+  String root,
+  Json request, {
+  String? workingDirectory,
+}) async {
   final Process process;
   try {
     process = await Process.start(python, [
@@ -23,7 +28,7 @@ Future<Json> runAdbQuery(String python, String root, Json request) async {
       '-X',
       'utf8',
       p.join(root, 'console', 'adb_devices.py'),
-    ], workingDirectory: root);
+    ], workingDirectory: workingDirectory ?? root);
   } on ProcessException {
     throw const FormatException('无法启动 ADB 检测程序，请检查项目的 Python 环境。');
   }

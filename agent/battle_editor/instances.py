@@ -16,12 +16,14 @@ import uuid
 
 if __package__ and __package__.endswith(".battle_editor"):
     from ..core.leases import device_key
+    from ..core.paths import worker_program
 else:
     from core.leases import device_key
+    from core.paths import worker_program
 
 from .adb_identity import valid_avd_binding
 from .local_runner import CAPTURES, INPUTS
-from .storage import EditorError, program_root, worker_environment
+from .storage import EditorError, worker_environment
 
 
 @dataclass(frozen=True)
@@ -77,7 +79,7 @@ def load_instances(path):
                 or row["alias"] in profiles or not isinstance(row.get("root"), str) or not row["root"]):
             raise ValueError("实例要求唯一的小写英文 alias、工程 root 和受支持的字段")
         root = (path.parent / row["root"]).resolve(strict=True)
-        program = program_root(root)
+        program = worker_program(root)
         if not (program / "agent/project_mcp.py").is_file() or not (program / "agent/main.py").is_file():
             raise ValueError(f"{row['alias']} 需要完整工程或 Instances 下带 .shared-runtime 的数据目录")
         if program != root:
@@ -122,7 +124,7 @@ class Worker:
         self.lock = threading.Lock()
         self.replies = Queue()
         self.process = subprocess.Popen(
-            [sys.executable, "-B", "-X", "utf8", str(program_root(spec.root) / "agent/project_mcp.py"), *spec.argv()],
+            [sys.executable, "-B", "-X", "utf8", str(worker_program(spec.root) / "agent/project_mcp.py"), *spec.argv()],
             cwd=spec.root, env=spec.environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -148,7 +150,7 @@ class Worker:
                          "pairingConfigured": cap["mxu"]["pairingConfigured"]}
             if spec.avd is not None:
                 self.info["avd"] = spec.avd
-            if program_root(spec.root) != spec.root:
+            if worker_program(spec.root) != spec.root:
                 self.info["sharedRuntime"] = True
         except BaseException:
             self.close()

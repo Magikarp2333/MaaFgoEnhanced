@@ -22,6 +22,8 @@ CONSOLE = ROOT / "console"
 RUNNER = CONSOLE / "macos/Runner"
 OUTPUT = CONSOLE / "build/local"
 NAME = "MaaFgo Console"
+RELEASE_NAME = "MaaFgo Enhanced"
+PAYLOAD = Path("Contents/Resources/MaaFgo")
 BUNDLE_ID = "local.maafgo.enhanced.console"
 
 
@@ -91,21 +93,24 @@ def install_bundle(app, target):
             raise
 
 
-def package(*, destination=ROOT, minimum_macos="13.0"):
+def package(*, destination=ROOT, minimum_macos="13.0", payload=None):
     from PIL import Image
 
-    target = destination / f"{NAME}.app"
+    # Source builds run beside the checkout. The DMG instead carries a complete
+    # runtime sealed inside the app, independent of its name and install location.
+    name = RELEASE_NAME if payload is not None else NAME
+    target = destination / f"{name}.app"
     version = re.search(r"^version:\s*([\d.]+)\+(\d+)", (CONSOLE / "pubspec.yaml").read_text(), re.M)
     if not version:
         raise ValueError("无法读取 console/pubspec.yaml 版本号")
     with tempfile.TemporaryDirectory(prefix="MaaFgo-console-") as folder:
         app = Path(folder) / target.name
         contents = app / "Contents"
-        for name in ("MacOS", "Resources", "Frameworks"):
-            (contents / name).mkdir(parents=True)
+        for directory in ("MacOS", "Resources", "Frameworks"):
+            (contents / directory).mkdir(parents=True)
         info = plistlib.loads((RUNNER / "Info.plist").read_bytes())
         info.update(CFBundleDevelopmentRegion="zh_CN", CFBundleLocalizations=["zh-Hans", "en"],
-                    CFBundleName=NAME, CFBundleExecutable="MaaFgoConsole", CFBundleIdentifier=BUNDLE_ID,
+                    CFBundleName=name, CFBundleExecutable="MaaFgoConsole", CFBundleIdentifier=BUNDLE_ID,
                     CFBundleVersion=version[2], CFBundleShortVersionString=version[1],
                     NSHumanReadableCopyright="MaaFgo Enhanced contributors",
                     CFBundleIconFile="AppIcon.icns", LSMinimumSystemVersion=minimum_macos)
@@ -125,6 +130,8 @@ def package(*, destination=ROOT, minimum_macos="13.0"):
             dst = contents / "Frameworks" / framework.name
             run("ditto", "--norsrc", "--noextattr", framework, dst)
             run("codesign", "--force", "--sign", "-", "--timestamp=none", dst)
+        if payload is not None:
+            run("ditto", "--norsrc", "--noextattr", payload, app / PAYLOAD)
         run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
         run("codesign", "--verify", "--deep", "--strict", app)
         install_bundle(app, target)

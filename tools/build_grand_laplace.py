@@ -20,7 +20,11 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FARM = ROOT / "config" / "Farm"
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+from agent.core.paths import installation_data_root
+
+FARM = installation_data_root() / "config" / "Farm"
 SOURCE = FARM / "v1.0.0-preview.20261206" / "engine" / "sources" / "chaldea-source.zip"
 SOURCE_SHA = "bff8cb5d1d7e13394a6d4e0d5780e973a598e18450c6f1f6fc586657eab9c573"
 TEMPLATE = Path(__file__).with_name("grand_laplace.dart")

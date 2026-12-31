@@ -1,18 +1,16 @@
-"""Package the staged Flutter console as a portable Apple Silicon disk image."""
+"""Build a signed, drag-installable Apple Silicon app and verify it off the DMG."""
 import argparse
 import hashlib
 from pathlib import Path
 import platform
-import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 
 from desktop.mac import build_console, opencv
 
-FOLDER = "MaaFgo Enhanced"
-INSTALLER = "安装到个人应用程序.command"
+APP = f"{build_console.RELEASE_NAME}.app"
+PAYLOAD = build_console.PAYLOAD
 ARTIFACT = "MaaFgoEnhanced-macOS-arm64.dmg"
 # Astral python-build-standalone 20261215, install_only_stripped, aarch64-apple-darwin.
 PYTHON_SHA256 = "608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255"
@@ -49,6 +47,9 @@ def bundle_python(root, archive):
     # pip generates optional CLI scripts (f2py, etc.) with absolute shebangs.
     for script in set(executable.parent.iterdir()) - original:
         script.unlink()
+    # pip records the builder's absolute path for the locally compiled wheel.
+    for origin in (runtime / "lib").glob("python*/site-packages/opencv*dist-info/direct_url.json"):
+        origin.unlink()
     for binary in native_python_files(runtime):
         # Some universal wheels (e.g. protobuf) sign only their arm64 slice.
         if subprocess.check_output(["lipo", "-archs", binary]).strip() != b"arm64":
@@ -57,14 +58,18 @@ def bundle_python(root, archive):
             run("codesign", "--sign", "-", "--timestamp=none", binary)
 
 
-def verify_installation(root):
-    app = root / f"{build_console.NAME}.app"
+def verify_installation(app):
+    root = app / PAYLOAD
     runtime = root / "python"
     for tree in (app, runtime):
         for link in tree.rglob("*"):
             if link.is_symlink() and (link.readlink().is_absolute()
                                       or not link.resolve(strict=True).is_relative_to(tree)):
                 raise ValueError(f"Non-portable link: {link}")
+    for entry in ("console/macos_data.py", "console/stdio_host.py", "agent/project_mcp.py",
+                  "assets/interface.json", "python/python3"):
+        if not (root / entry).is_file():
+            raise FileNotFoundError(root / entry)
     run("codesign", "--verify", "--deep", "--strict", app)
     # Xcode 16's lipo treats every argument after -verify_arch as an architecture.
     run("lipo", app / "Contents/MacOS/MaaFgoConsole", "-verify_arch", "arm64")
@@ -73,8 +78,37 @@ def verify_installation(root):
     for binary in native_python_files(runtime):
         run("lipo", binary, "-verify_arch", "arm64")
         run("codesign", "--verify", "--strict", binary)
-    with tempfile.TemporaryDirectory(dir=root, prefix=".writable-"):
-        pass
+
+
+def copy_from_image(mount, installed):
+    visible = {item.name for item in mount.iterdir() if not item.name.startswith(".")}
+    link = mount / "Applications"
+    if (visible != {APP, "Applications"} or not link.is_symlink()
+            or link.readlink() != Path("/Applications") or (mount / APP).is_symlink()):
+        raise ValueError("The disk image must contain only the app and the Applications shortcut")
+    installed.mkdir()
+    run("ditto", mount / APP, installed / APP)
+
+
+def arrange_icons(source):
+    """Use Finder's native icon view without opening a GUI on the CI runner."""
+    from ds_store import DSStore
+
+    (source / "Applications").symlink_to("/Applications", target_is_directory=True)
+    with DSStore.open(str(source / ".DS_Store"), "w+") as store:
+        store["."]["vSrn"] = ("long", 1)
+        store["."]["vstl"] = ("type", b"icnv")
+        store["."]["bwsp"] = {
+            "WindowBounds": "{{180, 160}, {560, 270}}", "ShowSidebar": False,
+            "ShowToolbar": False, "ShowPathbar": False, "ShowStatusBar": False,
+        }
+        store["."]["icvp"] = {
+            "viewOptionsVersion": 1, "arrangeBy": "none", "backgroundType": 0,
+            "iconSize": 104.0, "textSize": 13.0, "labelOnBottom": True,
+            "showIconPreview": True, "showItemInfo": False,
+        }
+        store[APP]["Iloc"] = (146, 113)
+        store["Applications"]["Iloc"] = (414, 113)
 
 
 def install_image(dmg, work):
@@ -85,12 +119,10 @@ def install_image(dmg, work):
     installed = work / "installed"
     run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg)
     try:
-        # Exercise the user-facing installer without touching the builder's home.
-        run("/usr/bin/env", f"HOME={work}", mount / INSTALLER)
+        copy_from_image(mount, installed)
     finally:
         run("hdiutil", "detach", mount)
-    (work / "Applications" / FOLDER).rename(installed)
-    verify_installation(installed)
+    verify_installation(installed / APP)
 
 
 def build(work, *, offline=False):
@@ -98,25 +130,24 @@ def build(work, *, offline=False):
         raise RuntimeError("Use an Apple Silicon macOS runner and native Python")
     root = work / "stage"
     build_console.assemble(offline=offline)
-    # Keep the published minimum separate from the local source build target.
-    build_console.package(destination=root, minimum_macos="15.0")
     bundle_python(root, work / "python.tar.gz")
+    create_image(work)
+
+
+def create_image(work):
+    source = work / "image"
+    source.mkdir()
+    build_console.package(destination=source, minimum_macos="15.0", payload=work / "stage")
+    arrange_icons(source)
     output = work / "output"
     output.mkdir()
     dmg = output / ARTIFACT
-    # Moving the stage invalidates any references to the original build path.
-    source = work / "image"
-    source.mkdir()
-    root.rename(source / FOLDER)
-    shutil.copyfile(Path(__file__).with_name("安装说明.txt"), source / "安装说明.txt")
-    shutil.copyfile(Path(__file__).with_name(INSTALLER), source / INSTALLER)
-    (source / INSTALLER).chmod(0o755)
     # HFS+ adds FinderInfo to Flutter's .otf files and breaks strict signature checks.
-    run("hdiutil", "create", "-volname", FOLDER, "-fs", "APFS", "-format", "UDZO",
+    run("hdiutil", "create", "-volname", f"安装 {build_console.RELEASE_NAME}", "-fs", "APFS", "-format", "UDZO",
         "-srcfolder", source, dmg)
     run("codesign", "--sign", "-", "--timestamp=none", dmg)
     install_image(dmg, work)
-    opencv.verify(work / "installed/python/python3")
+    opencv.verify(work / "installed" / APP / PAYLOAD / "python/python3")
     (output / f"{ARTIFACT}.sha256").write_text(f"{sha256(dmg)}  {ARTIFACT}\n", encoding="ascii")
 
 

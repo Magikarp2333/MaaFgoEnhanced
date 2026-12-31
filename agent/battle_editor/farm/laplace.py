@@ -15,8 +15,10 @@ from urllib.request import urlopen
 from ..common_teams import grand_quest_class
 from ..storage import EditorError, program_root, within
 if __package__ and __package__.endswith(".battle_editor.farm"):
+    from ...core.paths import installation_data_root
     from ...modules.farm import replay
 else:
+    from core.paths import installation_data_root
     from modules.farm import replay
 
 Rejected = replay.Rejected
@@ -95,8 +97,8 @@ class PublicData:
         # Only the pinned release is shared. Overrides, downloads and jobs belong to the instance.
         root = Path(root)
         self.home = within(root / "config/Farm", root)
-        program = program_root(root)
-        installation = within(program / "config/Farm", program)
+        primary = installation_data_root(program_root(root))
+        installation = within(primary / "config/Farm", primary)
         self.release = within(installation / VERSION, installation)
         self.offline = offline
         self.loaded = {}
@@ -324,7 +326,7 @@ def verify_grand_runtime(release, *, mac):
             or manifest.get("source_sha256") != "bff8cb5d1d7e13394a6d4e0d5780e973a598e18450c6f1f6fc586657eab9c573"
             or not isinstance(manifest.get("files"), dict)):
         raise ValueError("冠位引擎来源或版本不匹配")
-    build_tools = release.parents[2] / "tools"
+    build_tools = program_root(release.parents[2]) / "tools"
     for key, name in (("builder_sha256", "build_grand_laplace.py"), ("adapter_sha256", "grand_laplace.dart")):
         if hashlib.sha256((build_tools / name).read_bytes()).hexdigest() != manifest.get(key):
             raise ValueError("冠位回放适配器已更新，请重新构建")

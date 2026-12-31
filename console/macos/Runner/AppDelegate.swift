@@ -37,9 +37,21 @@ final class AppDelegate: FlutterAppDelegate, NSMenuItemValidation {
   }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if item.action == #selector(showUserData(_:)) {
+      return FileManager.default.fileExists(atPath: dataDirectory.path)
+    }
     guard let command = item.representedObject as? String else { return true }
     if NSApp.keyWindow is MainFlutterWindow { return flutterEditor != nil }
     return NSApp.target(forAction: NSSelectorFromString(command)) != nil
+  }
+
+  private var dataDirectory: URL {
+    FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/Application Support/MaaFgo Enhanced", isDirectory: true)
+  }
+
+  @objc private func showUserData(_ sender: NSMenuItem) {
+    NSWorkspace.shared.open(dataDirectory)
   }
 
   @objc private func editText(_ item: NSMenuItem) {
@@ -63,14 +75,18 @@ final class AppDelegate: FlutterAppDelegate, NSMenuItemValidation {
 
   func createMenu() {
     let bar = NSMenu()
-    let app = NSMenu(title: "MaaFgo Console")
+    let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "MaaFgo Console"
+    let app = NSMenu(title: name)
     let appItem = NSMenuItem()
     appItem.submenu = app
     bar.addItem(appItem)
-    app.addItem(withTitle: "关于 MaaFgo Console", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    app.addItem(withTitle: "关于 \(name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    if Bundle.main.url(forResource: "MaaFgo", withExtension: nil) != nil {
+      app.addItem(withTitle: "在访达中打开用户数据文件夹", action: #selector(showUserData(_:)), keyEquivalent: "").target = self
+    }
     app.addItem(.separator())
-    app.addItem(withTitle: "隐藏 MaaFgo Console", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-    app.addItem(withTitle: "退出 MaaFgo Console", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    app.addItem(withTitle: "隐藏 \(name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    app.addItem(withTitle: "退出 \(name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     let edit = NSMenu(title: "编辑")
     let editItem = NSMenuItem()
     editItem.submenu = edit

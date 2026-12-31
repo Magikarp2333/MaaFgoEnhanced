@@ -51,7 +51,7 @@ class LocalSession
       'adb': ?adb,
       'device': ?device,
       'avd': ?avd,
-    });
+    }, workingDirectory: _data);
   }
 
   Future<Map<String, Json>>? _schemas;
@@ -102,8 +102,8 @@ class LocalSession
         p.join(_root, 'console', 'workshop_service.py'),
         root,
         layer,
-      ], workingDirectory: _root);
-      return LocalSession._(process, _python, _images, _root, null);
+      ], workingDirectory: _data);
+      return LocalSession._(process, _python, _images, _root, _data, null);
     });
     LocalSession? editor;
     try {
@@ -138,7 +138,7 @@ class LocalSession
         kind,
         ?save,
       ],
-      workingDirectory: _root,
+      workingDirectory: _data,
       stdoutEncoding: utf8,
       stderrEncoding: utf8,
     );
@@ -151,6 +151,7 @@ class LocalSession
     this._python,
     this._images,
     this._root,
+    this._data,
     this.manifest,
   ) {
     _process.stdout
@@ -164,21 +165,13 @@ class LocalSession
 
   final Process _process;
   final String _python;
-  final String _images, _root;
+  final String _images, _root, _data;
   final File? manifest;
   final _pending = <int, Completer<Json>>{};
   int _seq = 0;
   bool _closed = false;
 
-  static Future<LocalSession> connect(List<String> args) async {
-    String? option(String flag) {
-      final i = args.indexOf(flag);
-      if (i < 0) return null;
-      if (i + 1 >= args.length) throw FormatException('请指定 $flag 的值');
-      return args[i + 1];
-    }
-
-    var root = Directory(Platform.resolvedExecutable).parent;
+  static Directory _projectRoot(Directory root) {
     bool project(Directory dir) =>
         File(p.join(dir.path, 'agent', 'project_mcp.py')).existsSync();
     while (!project(root) && root.path != root.parent.path) {
@@ -187,17 +180,60 @@ class LocalSession
     if (!project(root)) root = Directory.current;
     if (!project(root) && project(root.parent)) root = root.parent;
     if (!project(root)) throw const FormatException('请在 Enhanced 工程目录中启动控制台');
+    return root;
+  }
+
+  static Future<String> _macData(String root, String python) async {
+    final script = p.join(root, 'console', 'macos_data.py');
+    if (!File(python).existsSync() || !File(script).existsSync()) {
+      throw const FormatException('应用缺少运行文件，请从 DMG 重新复制整个应用。');
+    }
+    final result = await Process.run(
+      python,
+      ['-I', '-B', script],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+    final path = (result.stdout as String).trimRight();
+    if (result.exitCode != 0 ||
+        !p.isAbsolute(path) ||
+        !Directory(path).existsSync()) {
+      final error = (result.stderr as String).trim();
+      throw FormatException(error.isEmpty ? '无法准备 MaaFgo 用户数据目录。' : error);
+    }
+    return path;
+  }
+
+  static Future<LocalSession> connect(
+    List<String> args, {
+    String? executable,
+  }) async {
+    String? option(String flag) {
+      final i = args.indexOf(flag);
+      if (i < 0) return null;
+      if (i + 1 >= args.length) throw FormatException('请指定 $flag 的值');
+      return args[i + 1];
+    }
+
+    // A release may be renamed, moved or placed inside another project. Never
+    // search its ancestors for code or write configuration into its bundle.
+    final bin = File(executable ?? Platform.resolvedExecutable).parent;
+    final payload = Directory(p.join(bin.parent.path, 'Resources', 'MaaFgo'));
+    final packaged = Platform.isMacOS && payload.existsSync();
+    final root = packaged ? payload : _projectRoot(bin);
+    final pythonName = Platform.isWindows ? 'python.exe' : 'python3';
+    final bundled = p.join(root.path, 'python', pythonName);
+    final data = packaged ? await _macData(root.path, bundled) : root.path;
     final explicit = option('--instances');
     final manifest = File(
-      explicit ?? p.join(root.path, 'config', 'gui-instances.json'),
+      explicit ?? p.join(data, 'config', 'gui-instances.json'),
     ).absolute;
     if (explicit != null && !manifest.existsSync()) {
       throw const FormatException('找不到指定的实例配置');
     }
     final multi = manifest.existsSync();
-    final pythonName = Platform.isWindows ? 'python.exe' : 'python3';
     final environments = [
-      p.join(root.path, 'python', pythonName),
+      bundled,
       for (final venv in ['.venv', 'venv'])
         p.join(
           root.path,
@@ -222,19 +258,20 @@ class LocalSession
         );
       }
     }
-    final python =
-        option('--python') ??
-        environments.firstWhere(
-          (s) => File(s).existsSync(),
-          orElse: () => Platform.isWindows ? 'python' : 'python3',
-        );
+    final python = packaged
+        ? bundled
+        : option('--python') ??
+              environments.firstWhere(
+                (s) => File(s).existsSync(),
+                orElse: () => Platform.isWindows ? 'python' : 'python3',
+              );
     final process = await Process.start(python, [
       '-B',
       '-X',
       'utf8',
       p.join(root.path, 'console', 'stdio_host.py'),
       if (multi) ...['--instances', manifest.path],
-    ], workingDirectory: root.path);
+    ], workingDirectory: data);
     final base = Directory(p.join(root.path, 'assets', 'resource')).existsSync()
         ? 'assets'
         : '';
@@ -243,6 +280,7 @@ class LocalSession
       python,
       p.join(root.path, base, 'resource', 'base', 'image'),
       root.path,
+      data,
       explicit == null ? manifest : null,
     );
     try {
@@ -350,7 +388,7 @@ class LocalSession
   }
 
   Future<void> validateManifest(File file) async {
-    final host = p.join(file.parent.parent.path, 'console', 'stdio_host.py');
+    final host = p.join(_root, 'console', 'stdio_host.py');
     final result = await Process.run(_python, [
       '-B',
       '-X',
@@ -360,7 +398,7 @@ class LocalSession
       file.path,
       '--print-config',
       'json',
-    ]);
+    ], workingDirectory: _data);
     if (result.exitCode != 0) {
       throw const FormatException('无法加载该配置，请核对设备地址、程序路径和实例目录。');
     }
@@ -377,7 +415,7 @@ class LocalSession
         p.join(_root, 'console', 'workshop_catalog.py'),
         device['projectRoot'] as String,
       ],
-      workingDirectory: _root,
+      workingDirectory: _data,
       stdoutEncoding: utf8,
       stderrEncoding: utf8,
     );

@@ -15,6 +15,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 from agent.battle_editor.farm.laplace import MAC_PIN, VERSION as RELEASE, verify_runtime
 from agent.battle_editor.storage import EditorError
+from agent.core.paths import installation_data_root
 
 URL = (f"https://github.com/FORSTNOVA/fgomaa/releases/download/{RELEASE}/"
        f"FGO-MAA-{RELEASE}-windows-x64.zip")
@@ -109,7 +110,7 @@ if __name__ == "__main__":
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--archive", type=Path, help="已下载的 Windows FGO-MAA 发布包")
     mode.add_argument("--mac-source", type=Path, help="本机 Apple Silicon 版 fgomaa 根目录，含 runtime/laplace 和 data/laplace/public")
-    cli.add_argument("--project", type=Path, default=ROOT)
+    cli.add_argument("--project", type=Path, default=installation_data_root())
     args = cli.parse_args()
     if sys.platform == "darwin" and args.mac_source is None:
         cli.error("macOS 请指定 --mac-source <本机 fgomaa 目录>")

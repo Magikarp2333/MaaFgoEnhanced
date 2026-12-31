@@ -118,6 +118,18 @@ class LaplacePlatformTests(unittest.TestCase):
             laplace.PublicData(self.root / "one")
         self.assertEqual(error.exception.code, "unsafe_path")
 
+    def test_mac_app_keeps_the_optional_worker_outside_the_signed_bundle(self):
+        payload = self.root / "MaaFgo.app/Contents/Resources/MaaFgo"
+        second = self.root / "Instances/second"
+        write(second / ".shared-runtime", "")
+        with patch.object(paths, "_INSTALL", payload), patch.object(paths, "_APP_DATA", self.root):
+            self.assertEqual(paths.installation_data_root(), self.root)
+            for profile in (self.root, second):
+                self.assertEqual(paths.program_root(profile), payload)
+                public = laplace.PublicData(profile, offline=True)
+                self.assertEqual(public.home, profile / "config/Farm")
+                self.assertEqual(public.release, self.release)
+
     def test_windows_still_requires_both_dll_copies_and_exe(self):
         engine = self.release / "engine"
         self.assertEqual(set(laplace.WINDOWS_PIN), {"flutter_tester.exe", "assets/kernel_blob.bin",
