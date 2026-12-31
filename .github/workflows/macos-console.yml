@@ -9,7 +9,9 @@ permissions:
 jobs:
   installer:
     name: Native macOS arm64
-    runs-on: macos-15
+    # retry-macos.yml requeues unassigned jobs up to three times. Alternate
+    # standard Apple Silicon images rather than waiting on one label four times.
+    runs-on: ${{ (github.run_attempt == '2' || github.run_attempt == '4') && 'macos-15' || 'macos-26' }}
     timeout-minutes: 60
     env:
       FLUTTER_VERSION: '3.50.4'
@@ -19,6 +21,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Identify the Apple Silicon builder
+        id: host
+        run: |
+          test "$(uname -m)" = arm64
+          echo "major=$(sw_vers -productVersion | cut -d. -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -27,11 +34,10 @@ jobs:
         uses: actions/cache@v5
         with:
           path: build/mac/opencv
-          key: macos-15-arm64-cp312-opencv-${{ hashFiles('desktop/mac/opencv.py') }}
+          key: macos-${{ steps.host.outputs.major }}-arm64-cp312-opencv-${{ hashFiles('desktop/mac/opencv.py') }}
 
       - name: Bootstrap the pinned Apple Silicon Flutter SDK
         run: |
-          test "$(uname -m)" = arm64
           git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_REVISION"
           echo "FLUTTER_ROOT=$RUNNER_TEMP/flutter" >> "$GITHUB_ENV"
