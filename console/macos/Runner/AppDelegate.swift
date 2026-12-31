@@ -29,7 +29,30 @@ struct ConsoleApplication {
   }
 }
 
-final class AppDelegate: FlutterAppDelegate {
+final class AppDelegate: FlutterAppDelegate, NSMenuItemValidation {
+  private var flutterEditor: MainFlutterWindow? {
+    guard let window = NSApp.keyWindow as? MainFlutterWindow,
+          window.firstResponder is NSTextView else { return nil }
+    return window
+  }
+
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    guard let command = item.representedObject as? String else { return true }
+    if NSApp.keyWindow is MainFlutterWindow { return flutterEditor != nil }
+    return NSApp.target(forAction: NSSelectorFromString(command)) != nil
+  }
+
+  @objc private func editText(_ item: NSMenuItem) {
+    guard let command = item.representedObject as? String else { return }
+    if let window = flutterEditor {
+      // The macOS field editor mirrors Flutter's text for accessibility.
+      // Editing that mirror directly leaves the value submitted by Dart stale.
+      window.editing?.invokeMethod(command, arguments: nil)
+    } else if !(NSApp.keyWindow is MainFlutterWindow) {
+      NSApp.sendAction(NSSelectorFromString(command), to: nil, from: item)
+    }
+  }
+
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     true
   }
@@ -48,7 +71,19 @@ final class AppDelegate: FlutterAppDelegate {
     app.addItem(.separator())
     app.addItem(withTitle: "隐藏 MaaFgo Console", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     app.addItem(withTitle: "退出 MaaFgo Console", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-    // Let Flutter handle text editing and the workshop's Command shortcuts.
+    let edit = NSMenu(title: "编辑")
+    let editItem = NSMenuItem()
+    editItem.submenu = edit
+    bar.addItem(editItem)
+    for (title, action, key) in [
+      ("剪切", #selector(NSText.cut(_:)), "x"), ("复制", #selector(NSText.copy(_:)), "c"),
+      ("粘贴", #selector(NSText.paste(_:)), "v"), ("全选", #selector(NSText.selectAll(_:)), "a")
+    ] {
+      let item = edit.addItem(withTitle: title, action: #selector(editText(_:)), keyEquivalent: key)
+      item.representedObject = NSStringFromSelector(action)
+      item.target = self
+    }
+
     let windows = NSMenu(title: "窗口")
     let windowItem = NSMenuItem()
     windowItem.submenu = windows

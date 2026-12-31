@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:maafgo_enhanced/session.dart';
@@ -67,6 +68,14 @@ class Documents extends Agent {
       'save_draft' => {'id': args['id'], 'revision': args['revision'] + 1},
       _ => {'name': args['name'], 'hash': 'saved', 'data': args['data']},
     };
+  }
+}
+
+class _DesktopDocuments extends Documents implements WorkshopGateway {
+  @override
+  Future<Json> workshop(Json device, String method, Json args) async {
+    log.add((method, args));
+    return {};
   }
 }
 
@@ -260,6 +269,83 @@ void main() {
     await click(t, '取消');
   });
 
+  testWidgets(
+    'Mac save dialog commits Chinese input and pastes text instead of an image',
+    (t) async {
+      final desktop = _DesktopDocuments();
+      final messenger = t.binding.defaultBinaryMessenger;
+      const channel = MethodChannel('maafgo/workshop');
+      const edit = MethodChannel('maafgo/edit');
+      Future<void> menu(String selector) async {
+        await messenger.handlePlatformMessage(
+          edit.name,
+          edit.codec.encodeMethodCall(MethodCall(selector)),
+          null,
+        );
+        await t.pumpAndSettle();
+      }
+
+      var clipboard = '队伍A12';
+      final nativeCalls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        nativeCalls.add(call.method);
+        return null;
+      });
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') return {'text': clipboard};
+        if (call.method == 'Clipboard.setData') {
+          clipboard = call.arguments['text'] as String;
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+      await start(t, desktop);
+      await click(t, '编队工坊');
+      await click(t, '保存');
+      await t.showKeyboard(find.byType(TextField).last);
+      t.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'xin',
+          selection: TextSelection.collapsed(offset: 3),
+          composing: TextRange(start: 0, end: 3),
+        ),
+      );
+      await t.pump();
+      final input = t.widget<EditableText>(find.byType(EditableText).last);
+      expect(
+        input.controller.value.composing,
+        const TextRange(start: 0, end: 3),
+      );
+      t.testTextInput.enterText('新');
+      await t.pump();
+      expect(input.controller.value.composing, TextRange.empty);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await t.pumpAndSettle();
+      expect(input.controller.text, '新队伍A12');
+
+      // The macOS menu must update the same editable value as the keyboard.
+      await menu('selectAll:');
+      await menu('copy:');
+      expect(clipboard, '新队伍A12');
+      await menu('cut:');
+      expect(input.controller.text, isEmpty);
+      clipboard = 'ABC验收X';
+      await menu('paste:');
+      expect(input.controller.text, clipboard);
+      expect(nativeCalls, isNot(contains('pasteImage')));
+      expect(desktop.log.map((e) => e.$1), isNot(contains('pasteImage')));
+      await click(t, '另存为');
+      final saved = desktop.log.singleWhere((e) => e.$1 == 'create_project');
+      expect(saved.$2['name'], 'ABC验收X');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
   for (final width in [360.0, 800.0, 1230.0]) {
     testWidgets('Edit a servant, skill, NP and save at $width', (t) async {
       await start(t, service, width);
@@ -279,7 +365,7 @@ void main() {
       await click(t, '自动补牌');
       await click(t, '宝具');
       await click(t, '保存');
-      await t.enterText(find.byType(TextField).last, '新方案');
+      await t.enterText(find.byType(TextField).last, '新方案A12');
       await t.pumpAndSettle();
       await click(t, '另存为');
       expect(
@@ -293,6 +379,7 @@ void main() {
       final sent = service.log
           .singleWhere((item) => item.$1 == 'create_project')
           .$2;
+      expect(sent['name'], '新方案A12');
       expect(sent['data']['actions'][0]['type'], 'skill');
       expect(sent['data']['actions'][1]['attacks'][0]['isTD'], true);
       expect(t.takeException(), isNull);

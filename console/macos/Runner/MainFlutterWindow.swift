@@ -4,6 +4,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 final class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination {
+  private(set) var editing: FlutterMethodChannel?
   private var drops: FlutterMethodChannel?
   private var acceptingFiles = false
   private static let filters = [
@@ -18,6 +19,7 @@ final class MainFlutterWindow: NSWindow, NSWindowDelegate, NSDraggingDestination
     setFrame(initial, display: true)
     RegisterGeneratedPlugins(registry: controller)
     let messenger = controller.engine.binaryMessenger
+    editing = FlutterMethodChannel(name: "maafgo/edit", binaryMessenger: messenger)
     let workshop = FlutterMethodChannel(name: "maafgo/workshop", binaryMessenger: messenger)
     workshop.setMethodCallHandler { [weak self] call, reply in
       switch call.method {

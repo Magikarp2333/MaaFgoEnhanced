@@ -9,6 +9,8 @@ import 'utilities.dart';
 
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart';
 
 import 'adb.dart';
@@ -131,9 +133,26 @@ class _ConsoleState extends State<Console> {
     if (manual && d == w) toast(context, link.detail);
   }
 
+  static const _editing = MethodChannel('maafgo/edit');
+
   @override
   void initState() {
     super.initState();
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
+      _editing.setMethodCallHandler((call) async {
+        final context = primaryFocus?.context;
+        if (context == null) return;
+        const cause = SelectionChangedCause.keyboard;
+        final intent = switch (call.method) {
+          'cut:' => const CopySelectionTextIntent.cut(cause),
+          'copy:' => CopySelectionTextIntent.copy,
+          'paste:' => const PasteTextIntent(cause),
+          'selectAll:' => const SelectAllTextIntent(cause),
+          _ => null,
+        };
+        if (intent != null) Actions.maybeInvoke(context, intent);
+      });
+    }
     if (widget.startInWorkshop) page = PageId.workshop;
     lifetime = AppLifecycleListener(onExitRequested: onExit);
     connect();
@@ -165,6 +184,9 @@ class _ConsoleState extends State<Console> {
 
   @override
   void dispose() {
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
+      _editing.setMethodCallHandler(null);
+    }
     timer?.cancel();
     lifetime.dispose();
     scroll.dispose();
