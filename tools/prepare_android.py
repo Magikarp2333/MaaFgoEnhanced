@@ -193,7 +193,7 @@ def copy_agent(source: Path, target: Path):
     def ignore(folder, names):
         patterns = ["__pycache__", "*.pyc"]
         if Path(folder) == source:
-            patterns += ["battle_editor", "maafgo_mcp.py", "maafgo_knowledge"]
+            patterns += ["battle_editor", "maafgo_mcp.py", "project_mcp.py", "maafgo_knowledge"]
         if Path(folder) == source / "custom":
             patterns += ["bbc*.py", "chaldea_import_action.py", "battle_editor_action.py"]
         if Path(folder) == source / "chaldea":
