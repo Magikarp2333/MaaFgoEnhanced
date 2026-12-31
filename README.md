@@ -46,10 +46,12 @@ MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化�
 | --- | --- | --- |
 | Windows x64 | `MaaFgoEnhanced-Windows-x64` | 运行其中的 `Setup.exe` 安装程序 |
 | Windows 11 ARM64 | `MaaFgoEnhanced-Windows-arm64` | 运行 ARM64 版安装程序，应用和 Python 均为原生 ARM64 |
-| Android ARM64 | `MaaFGO-android-arm64-v8a-debug` | 安装 APK，按 [Android 指南](Android/README.md)配置 |
+| Android ARM64 | `MaaFGO-android-arm64-v8a-release` | 仅从 `main` 下载，解压后安装同名 `.apk`。首次换签请先备份，详见 [Android 指南](Android/README.md#下载与设备要求) |
 | Apple Silicon Mac，macOS 15 及以上 | `MaaFgoEnhanced-macOS-arm64` | 打开 DMG，将 `MaaFgo Enhanced.app` 拖到「应用程序」。更新时退出并替换 App，配置和存档独立保存。旧版迁移详见 [Mac 使用指南](docs/macos.md) |
 
-桌面包内含 Flutter 控制台、Python 和 MaaFramework。连接模拟器需另备 ADB，[Laplace 回放引擎](docs/farm.md)按需安装。升级前请备份配置和存档。Windows 安装程序没有发行者签名，Mac 使用临时签名，未经 Apple 公证。桌面包附 SHA-256 校验文件。Android 使用调试签名，不同构建间可能无法直接覆盖安装。自动构建不会创建 GitHub Release。
+桌面包内含 Flutter 控制台、Python 和 MaaFramework。连接模拟器需另备 ADB，[Laplace 回放引擎](docs/farm.md)按需安装。升级前请备份配置和存档。Windows 安装程序没有发行者签名，Mac 使用临时签名，未经 Apple 公证。桌面包附 SHA-256 校验文件。自动构建不会创建 GitHub Release。
+
+Android 主分支使用 Enhanced 固定签名。后续更新也请从本仓库 `main` 的 **Enhanced installers** 下载同一附件，勿安装中间产物。PR 和其他分支的调试包、上游标签版与 Enhanced 主分支版使用不同证书，不能互相覆盖安装。
 
 ### 从源码构建
 

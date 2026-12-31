@@ -66,6 +66,28 @@ class ReleaseVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "不一致"):
             self.validate(tag="v2.0.11")
 
+    def test_changed_application_id_cannot_update_an_existing_install(self):
+        other = self.badging.replace("com.aliothmoon.maafw.maafgo", "com.aliothmoon.maafw.maafgo.debug")
+        with self.assertRaisesRegex(ValueError, "包名"):
+            self.validate(badging=other, tag=None)
+
+    def test_wrong_version_code_rejects_a_validly_signed_build_before_writing_report(self):
+        with TemporaryDirectory() as temp:
+            report = Path(temp) / "report.json"
+            argv = ["verify", "signed.apk", "--abi", "arm64-v8a", "--version-code", "2186", "--report", str(report)]
+            with patch("sys.argv", argv), patch.object(release, "verify", return_value={"version_code": 1}), \
+                    patch("sys.stderr"), self.assertRaises(SystemExit) as exc:
+                release.main()
+            self.assertEqual(exc.exception.code, 2)
+            self.assertFalse(report.exists())
+
+    def test_main_has_a_distinct_pinned_certificate(self):
+        digest = release.certificate_digest(ROOT / "Android/signing/enhanced-certificate.pem")
+        self.assertNotEqual(self.digest, digest)
+        self.assertEqual(digest, "6945a64f74c0b5467dbb3982fc999d85b8bbf3311b8abf211b60ae304e1d3424")
+        with self.assertRaisesRegex(ValueError, "正式证书"):
+            release.validate_metadata(self.signers, self.badging, digest, "arm64-v8a")
+
     def test_missing_manifest_metadata_is_rejected(self):
         for badging in ("", "native-code: 'arm64-v8a'\n", self.badging.replace("versionCode='1200'", "versionCode='0'")):
             with self.subTest(badging=badging), self.assertRaises(ValueError):
@@ -112,7 +134,7 @@ class AndroidWorkflowTriggerTests(unittest.TestCase):
         events = set(re.findall(r"^  ([a-z_]+):", block, re.MULTILINE))
         self.assertEqual(events, {"pull_request", "workflow_dispatch", "workflow_call"})
 
-    def test_arm64_branch_packages_do_not_require_release_secrets(self):
+    def test_branch_builder_does_not_require_tag_release_secrets(self):
         path = ROOT / ".github/workflows/android.yml"
         call = self.trigger_block(path).split("  workflow_dispatch:", 1)[0]
         self.assertRegex(call, r"arm64_only:\n(?: +description: .*\n)? +type: boolean\n +default: false")
@@ -122,6 +144,25 @@ class AndroidWorkflowTriggerTests(unittest.TestCase):
         self.assertIn("""fromJSON(inputs.arm64_only && '["arm64-v8a"]' || '["arm64-v8a","x86_64"]')""", workflow)
         self.assertIn("startsWith(github.ref, 'refs/tags/v') || inputs.release", workflow)
         self.assertIn("path: Android/out/MaaFGO-android-${{ matrix.abi }}-${{ env.APK_BUILD_TYPE }}.apk", workflow)
+
+    def test_main_signing_only_runs_after_the_credential_free_build(self):
+        caller = (ROOT / ".github/workflows/packages.yml").read_text(encoding="utf-8")
+        self.assertIn("sign_main: ${{ github.repository == 'Magikarp2333/MaaFgoEnhanced' && github.ref == 'refs/heads/main' }}", caller)
+        self.assertNotIn("secrets:", caller)
+        workflow = (ROOT / ".github/workflows/android.yml").read_text(encoding="utf-8")
+        build, signer = workflow.split("\n  sign-main:\n")
+        self.assertIn("inputs.sign_main && 'unsigned'", build)
+        self.assertIn("--unsigned-release", build)
+        self.assertNotIn("android-main-signing", build)
+        self.assertIn("needs: apk", signer)
+        self.assertIn("github.ref == 'refs/heads/main'", signer)
+        self.assertIn("name: android-main-signing", signer)
+        self.assertIn("needs.apk.outputs.signing_input", signer)
+        self.assertIn("needs.apk.outputs.apk_sha256", signer)
+        self.assertIn("--certificate Android/signing/enhanced-certificate.pem", signer)
+        self.assertIn("--version-code", signer)
+        self.assertNotIn("gradle", signer.lower())
+        self.assertLess(signer.index("check_android_release.py \"$APK\""), signer.index("actions/upload-artifact@"))
 
     def test_unified_release_still_builds_android_only_for_v_tags(self):
         workflow = (ROOT / ".github/workflows/install.yml").read_text(encoding="utf-8")

@@ -1,32 +1,50 @@
-# 安卓正式签名
+# 安卓签名与升级
 
-所有 `v*` tag（包括 beta）使用 Release 构建和同一把长期签名密钥。分支和 PR 默认生成 debug APK；仓库维护者可手动运行安卓工作流，将 `release` 设为 `true`，在合并前验证签名构建，产物仅保存到 Actions 附件。
+## Enhanced 主分支
 
-## 公开证书
+登录 GitHub，进入 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml)，选择 `main` 上 Android 签名任务成功的运行。在 **Artifacts** 下载 `MaaFGO-android-arm64-v8a-release`，解压后安装 `MaaFGO-android-arm64-v8a-release.apk`。这是 Enhanced 固定签名的 ARM64 非调试版。不要安装工作流中间产物。主分支构建不会创建 GitHub Release。
 
-`release-certificate.pem` 只包含公开证书，可用于校验 APK；不包含签名私钥或密码。证书的 SHA-256 指纹为：
+**后续更新请继续从同一工作流的 `main` 下载新版 APK。** PR 和其他分支的调试包、上游标签包与 Enhanced 主分支版签名不同，无法相互覆盖。首次从其他签名切换时，先备份并核对本地库存、队伍缓存和运行配置，再卸载旧版、安装新版并重新授权。卸载或清除数据会删除应用数据。
+
+### 主分支签名配置
+
+向 `Magikarp2333/MaaFgoEnhanced` 的 `main` 推送提交，或在该工作流手动选择 `main` 和 `android` 或 `all`，会触发独立签名任务。维护者需在仓库的 **Settings → Environments** 创建 `android-main-signing`，将允许部署的分支限制为 `main`，不允许标签部署。仅在此环境配置以下两个 Secrets。
+
+| 环境 Secret | 用途 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Enhanced 专用 PKCS12 密钥库的 Base64 内容，密钥别名固定为 `maafgo-enhanced` |
+| `ANDROID_KEYSTORE_PASSWORD` | 该密钥库的密码 |
+
+公开证书为 [enhanced-certificate.pem](enhanced-certificate.pem)。PR 和其他分支构建仍生成 debug APK，不使用该签名环境。不要将上游密钥放入该环境，也不要用调试包替代签名失败的主分支包。
+
+### 核对下载的签名
+
+在仓库根目录运行以下命令。第二条命令中的文件名指解压后的 APK。将第一条输出的 SHA-256 指纹与第二条的签名证书 SHA-256 摘要比较，忽略冒号和大小写。签名验证失败或指纹不同，请停止安装。
+
+```sh
+openssl x509 -in Android/signing/enhanced-certificate.pem -noout -fingerprint -sha256
+apksigner verify --verbose --print-certs MaaFGO-android-arm64-v8a-release.apk
+```
+
+## 上游标签签名
+
+上游所有 `v*` 标签（包括 beta）使用独立的 Release 签名和 [release-certificate.pem](release-certificate.pem)。该公开证书仅用于校验上游 APK，不能用于核对 Enhanced 主分支版。上游证书的 SHA-256 指纹如下。
 
 ```text
 1822fd4a3d09ed5400d72b72c6b8857d2a4f60d5b9e17bd464f2b469def2c929
 ```
 
-CI 使用 Android SDK 的 `apksigner verify` 验证 APK 签名，并用 `aapt` 检查非调试标志、ABI 和版本。tag 构建的 APK 版本必须与 tag 一致；任一校验失败均阻止上传。每个正式签名构建还会保存 `release-verification-<abi>.json` 验证报告。
+上游统一发布流程显式传递下列仓库级 Secrets。前两项名称与 Enhanced 的环境 Secrets 相同，分别属于两套不同的签名配置。
 
-## GitHub Secrets
-
-主项目配置以下仓库级 Secrets，统一发布流程显式传给安卓工作流：
-
-| Secret | 用途 |
+| 仓库 Secret | 用途 |
 | --- | --- |
-| `ANDROID_KEYSTORE_BASE64` | PKCS12 密钥库的 Base64 内容 |
+| `ANDROID_KEYSTORE_BASE64` | 上游 PKCS12 密钥库的 Base64 内容 |
 | `ANDROID_KEYSTORE_PASSWORD` | 密钥库密码 |
-| `ANDROID_KEY_ALIAS` | 签名密钥别名 |
-| `ANDROID_KEY_PASSWORD` | 签名密钥密码 |
+| `ANDROID_KEY_ALIAS` | 上游签名密钥别名 |
+| `ANDROID_KEY_PASSWORD` | 上游签名密钥密码 |
 
-缺少签名配置时，Release 构建会失败，不会退回调试签名。CI 将密钥恢复到 runner 的临时文件，构建收尾时清理；APK 附件仅包含指定架构和构建类型的文件。
+上游标签构建使用 Android SDK 的 `apksigner verify` 验证签名，并用 `aapt` 检查非调试标志、ABI 和版本。APK 版本必须与标签一致。任一校验失败均阻止上传。每个正式签名构建还会保存 `release-verification-<abi>.json` 验证报告。
 
-## 备份与升级
+## 密钥备份
 
-私钥、密码和跨盘备份均保存在 Git 仓库之外，并限制本机文件访问权限。只提交公开证书，不提交密钥库、密码或 Base64 内容。备份恢复时需核对文件哈希、重新打开密钥库，并确认导出的证书指纹仍与本文件一致。
-
-后续正式版和 beta 应继续使用同一证书。已有 debug 包切换到新证书时通常无法直接覆盖安装，应先备份运行配置、库存和队伍缓存，再处理旧包。不要为解决构建问题重新生成正式签名密钥。
+两套签名只提交各自的公开证书。私钥、密码、密钥库、Base64 内容和备份均保存在 Git 仓库之外，限制访问权限。备份恢复时需核对文件哈希、重新打开密钥库，并确认导出的证书指纹与相应公开证书一致。不要为解决构建问题重新生成签名密钥。

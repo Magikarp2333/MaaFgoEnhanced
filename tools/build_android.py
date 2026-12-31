@@ -141,7 +141,9 @@ def main():
     parser.add_argument("--flutter", type=Path, help="Flutter SDK 根目录，默认从 FLUTTER_ROOT 或 PATH 查找")
     parser.add_argument("--chaldea-source", type=Path, help="已下载的固定版本官方源码 ZIP")
     parser.add_argument("--offline-bridge", action="store_true", help="仅用本地源码和 pub 缓存构建回放桥")
-    parser.add_argument("--release", action="store_true", help="使用 KEYSTORE_PATH 等变量签名 release 包")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--release", action="store_true", help="使用 KEYSTORE_PATH 等变量签名 release 包")
+    mode.add_argument("--unsigned-release", action="store_true", help="构建供独立签名任务使用的未签名 release 包")
     args = parser.parse_args()
     os.environ["MAAFGO_ANDROID_ABI"] = args.abi
     sdk, ndk, problems = environment()
@@ -157,7 +159,10 @@ def main():
     if args.check_env:
         print(f"构建环境就绪：SDK={sdk}，NDK={ndk}")
         return 0
-    if args.release and not all(os.environ.get(name) for name in ("KEYSTORE_PATH", "KEYSTORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD")):
+    signing_vars = ("KEYSTORE_PATH", "KEYSTORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD")
+    if args.unsigned_release and any(os.environ.get(name) for name in signing_vars):
+        parser.error("独立签名模式的构建任务不能持有签名密钥")
+    if args.release and not all(os.environ.get(name) for name in signing_vars):
         parser.error("release 需要 KEYSTORE_PATH、KEYSTORE_PASSWORD、KEY_ALIAS、KEY_PASSWORD；日常测试使用默认 debug")
     with android_build_lock(ROOT):
         return build_apk_locked(args, sdk, ndk)
@@ -192,7 +197,7 @@ def build_apk_locked(args, sdk: Path, ndk: Path):
 
 
 def assemble_apk(shell, args):
-    mode = "release" if args.release else "debug"
+    mode = "release" if args.release or args.unsigned_release else "debug"
     apk_dir = shell / f"app/build/outputs/apk/{mode}"
     gradle = shell / ("gradlew.bat" if os.name == "nt" else "gradlew")
     if os.name != "nt":
@@ -204,7 +209,8 @@ def assemble_apk(shell, args):
     validate_apk(apks[0], args.abi)
     with zipfile.ZipFile(apks[0]) as archive:
         android_laplace.validate_bridge(archive, args.abi)
-    out = ROOT / "Android/out" / f"MaaFGO-android-{args.abi}-{mode}.apk"
+    suffix = "unsigned" if args.unsigned_release else mode
+    out = ROOT / "Android/out" / f"MaaFGO-android-{args.abi}-{suffix}.apk"
     out.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(apks[0], out)
     print(f"APK 已生成并校验：{out}")

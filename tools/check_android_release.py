@@ -12,6 +12,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 CERTIFICATE = ROOT / "Android/signing/release-certificate.pem"
+APPLICATION_ID = "com.aliothmoon.maafw.maafgo"
 
 
 def certificate_digest(path: Path) -> str:
@@ -34,6 +35,8 @@ def validate_metadata(signers: str, badging: str, expected_digest: str, abi: str
     package = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
     if package is None or int(package[2]) <= 0:
         raise ValueError("APK 缺少有效的包名或版本信息")
+    if package[1] != APPLICATION_ID:
+        raise ValueError(f"APK 包名与已安装的 MaaFGO 不一致，预期 {APPLICATION_ID}")
     if tag is not None and package[3] != tag.removeprefix("v"):
         raise ValueError(f"APK 版本 {package[3]} 与 tag {tag} 不一致")
     return {"package": package[1], "version_code": int(package[2]), "version_name": package[3],
@@ -88,12 +91,15 @@ def main():
     parser.add_argument("apk", type=Path)
     parser.add_argument("--abi", choices=("arm64-v8a", "x86_64"), required=True)
     parser.add_argument("--tag")
+    parser.add_argument("--version-code", type=int, help="核对完整 Git 历史计算的 Android 版本码")
     parser.add_argument("--certificate", type=Path, default=CERTIFICATE)
     sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ROOT / "Android/sdk")
     parser.add_argument("--build-tools", type=Path, default=sdk / "build-tools/37.0.0")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     report = verify(args.apk, args.abi, args.build_tools, args.certificate, args.tag)
+    if args.version_code is not None and report["version_code"] != args.version_code:
+        parser.error(f"APK 版本码 {report['version_code']} 与预期 {args.version_code} 不一致")
     serialized = json.dumps(report, indent=2, ensure_ascii=False)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

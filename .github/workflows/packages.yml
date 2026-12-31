@@ -38,3 +38,4 @@ jobs:
     uses: ./.github/workflows/android.yml
     with:
       arm64_only: true
+      sign_main: ${{ github.repository == 'Magikarp2333/MaaFgoEnhanced' && github.ref == 'refs/heads/main' }}

@@ -8,16 +8,21 @@
 
 **建议将手机系统升级到 Android 14 或更高版本。** 如果你经常边刷本边使用其他应用，升级后可以利用系统的独立焦点功能，减少主屏操作对[后台模式](#后台模式)的干扰。
 
-前往 [GitHub Releases](https://github.com/xlxyvergil/MaaFgo/releases)，在对应版本的 **Assets** 中下载适合设备的 APK，直接安装；已完成同步的版本也可从 [Mirror酱](https://mirrorchyan.com/zh/projects) 选择 Android 和对应架构下载。安卓包与 Windows 包在同一个版本中提供；部分旧版本没有 APK，请选择包含 APK 附件的版本。
+### 安装和更新 Enhanced 主分支版
 
-| 设备 | Releases 下载文件 | 使用要求 |
+1. 登录 GitHub，打开本仓库的 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml)，选择 `main` 上最近一次 Android 构建成功的运行。
+2. 在 **Artifacts** 下载 **`MaaFGO-android-arm64-v8a-release`**。解压后安装 `MaaFGO-android-arm64-v8a-release.apk`。这是使用 Enhanced 固定证书签名的非调试版，适合 ARM64 安卓手机。请勿安装签名前的中间产物。
+3. 更新时先停止运行中的任务，再从同一工作流下载 `main` 上的新版 APK，直接覆盖安装。主分支构建只提供 Actions 附件，不会创建 GitHub Release。不要用上游 GitHub Releases 或 Mirror酱的 APK 覆盖 Enhanced 版。
+
+**首次换签前请备份。** 如果之前装的是调试包或上游版，签名与 Enhanced 主分支版不同，无法直接覆盖。请先导出重要的运行配置、库存、队伍方案和缓存，确认备份可用后再卸载旧版，安装主分支版并重新授权。卸载会删除旧版应用数据。
+
+### 其他构建和设备
+
+| 用途 | 下载位置和文件 | 注意事项 |
 | --- | --- | --- |
-| 常见 ARM64 安卓手机 | `MaaFGO-android-arm64-v8a-<版本号>.apk` | 目标系统 Android 10+；Shizuku 或已具备 Root 的设备 |
-| MuMu 12 等 x86_64 模拟器 | `MaaFGO-android-x86_64-<版本号>.apk` | 选择模拟器实际架构，并启用 Shizuku 或 Root |
-
-文件名中的 `<版本号>` 对应所选版本。正式版和 beta 均使用同一证书签名的 Release APK；旧版调试包可能带有 `-debug` 后缀。新版 APK 的更新来源可选 Mirror酱或 GitHub：Mirror酱下载需要有效 CDK；GitHub 下载不需要。旧包若提示更新源未配置，请先手动安装已接入更新配置的新版 APK。
-
-需要手机开发版时，登录 GitHub，打开[分支打包工作流](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml)，选择一次成功的构建，在 **Artifacts** 中下载 `MaaFGO-android-arm64-v8a-debug`，解压后安装其中的 APK。需要 x86_64 模拟器版本时，可从 [Android 双架构工作流](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/android.yml) 的相关 PR 或手动构建中下载 `MaaFGO-android-x86_64-debug`。
+| PR 或其他分支测试 | 相应 Actions 运行的 `MaaFGO-android-arm64-v8a-debug` | 调试签名，不能覆盖主分支固定签名版 |
+| MuMu 12 等 x86_64 模拟器测试 | [Android 双架构工作流](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/android.yml) 的 `MaaFGO-android-x86_64-debug` | 请按模拟器实际架构选择，开启 Shizuku 或 Root |
+| 继续使用上游正式版或 beta | [上游 GitHub Releases](https://github.com/xlxyvergil/MaaFgo/releases) 的 `MaaFGO-android-<架构>-<版本号>.apk` | 使用上游独立证书，后续仅安装相同签名的上游版本 |
 
 外壳安装下限为 Android 9 / API 28，后台模式要求 Android 10 / API 29 以上；当前支持和测试目标为 Android 10+，能安装不代表所有功能已验收。MuMu 对普通 ARM 应用的兼容不能代替原生库兼容：本机 ARM64 包在 x86_64 MuMu 上虽能安装和打开界面，特权服务及部分推理未通过，请使用 x86_64 包。
 
@@ -182,12 +187,12 @@ Android 对 `Android/data` 的访问限制因系统而异；这些是手机数�
 | --- | --- |
 | 覆盖安装后仍是旧任务或旧资源 | 同一 Git 提交的开发构建可能使用相同 `versionCode`。停止任务后，在“设置 → 项目资源 → 重新解压资源”手动刷新；APK 版本码变化后会自动准备资源 |
 | 担心库存、队伍缓存丢失 | 同签名覆盖升级及手动重解会保留运行配置、应用日志与完整 `pi/config/`；其他 PI 资源和临时记录会重新生成。重要数据仍应另行备份 |
-| 提示签名冲突，无法覆盖安装 | 旧调试包与正式签名包的证书不同，通常无法直接覆盖安装；后续正式版和 beta 共用固定证书。切换前先备份本地库存、队伍缓存与配置。卸载应用或系统“清除数据”会删除应用数据 |
+| 提示签名冲突，无法覆盖安装 | 核对下载来源和[签名证书](signing/README.md)。已装 Enhanced 固定签名版时，重新下载本仓库 `main` 的 `MaaFGO-android-arm64-v8a-release`。从调试包或上游版首次换签时先备份，切勿直接清除数据 |
 | Shizuku 已安装但无法连接 | 确认 Shizuku 显示运行中，且已允许 MaaFGO 使用。只有安装管理器、没有启动服务时无法控制游戏 |
 | 前台有点击但位置不对，或任务因尺寸变化停止 | 先停止任务，确认游戏处于横屏 16:9，重新从悬浮面板开始；超宽屏可改用后台 |
 | 任务失败需要反馈 | 从“设置 → 日志 → 导出日志”保存或分享日志，附手机型号、安卓版本、APK 架构、Shizuku/Root 和前台/后台模式 |
 
-安卓版资源和 Agent 随 APK 更新。安卓使用 Mirror酱整包项目 `MaaFgo_exec`，桌面继续使用增量项目 `MaaFgo`；安卓按安装包架构查询 Android APK。升级保留规则不包含卸载后重装，也不会自动导入桌面的个人配置。
+安卓版资源和 Agent 随 APK 更新。Enhanced 主分支版请继续从 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 下载。升级保留规则不包含卸载后重装，也不会自动导入桌面的个人配置。
 
 ## 已验收范围
 
@@ -240,7 +245,13 @@ python tools/build_android.py --abi x86_64 --skip-runtime
 
 上述命令每次都会重新生成安卓资源，包括从编队编辑器的从者目录提取的无目标技能清单，以及从 `extras/support-ce` 生成的助战模板。即使使用 `--skip-runtime`，也会对照 `Android/out/resource-sha256.json` 核对 APK 内 `assets/pi.zip` 的全部 `agent/` 和 `resource/SupportCE/` 文件。两种架构都要求 Python OCR 目录 `resource/model/ocr/` 中的 `det.onnx`、`rec.onnx` 和 `keys.txt` 存在、非空且哈希相符。校验失败时，原有输出包不会更新。直接运行 Gradle 会跳过排队、资源生成和校验，修改战斗代码或识别资料后请使用 `tools/build_android.py`。
 
-正式签名包使用 `python tools/build_android.py --release`，需设置 `KEYSTORE_PATH`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`。tag 构建通过 GitHub Secrets 使用固定正式密钥，签名及验证说明见 [signing/README.md](signing/README.md)。`profile.yaml` 中的 `update.mirrorchyanRid` 固定为 `MaaFgo_exec`，APK 原样上传，不套 ZIP。Windows 上传到 `MaaFgo`，Android ARM64 / x86_64 上传到 `MaaFgo_exec`；更新日志也分别同步两个项目。安卓稳定版上传到 stable，alpha / beta / rc / dev / ci 预发布上传到 beta。
+## Enhanced 主分支构建
+
+向 `Magikarp2333/MaaFgoEnhanced` 的 `main` 推送提交，或在 **Enhanced installers → Run workflow** 选择 `main` 分支和 `android` 或 `all`，即可生成 ARM64 固定签名包。专用签名任务使用仅允许 `main` 部署的 `android-main-signing` 环境。证书和配置见[安卓签名说明](signing/README.md)。其他分支与 PR 继续生成调试包，不使用该环境。
+
+## 上游标签构建与分发
+
+以下说明仅适用于上游标签发布。使用 `python tools/build_android.py --release` 构建时，需设置 `KEYSTORE_PATH`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`。上游标签使用独立的正式签名密钥。`profile.yaml` 中的 `update.mirrorchyanRid` 为 `MaaFgo_exec`，APK 原样上传，不套 ZIP。Windows 上传到 `MaaFgo`，Android ARM64 / x86_64 上传到 `MaaFgo_exec`。安卓稳定版上传到 stable，alpha / beta / rc / dev / ci 预发布上传到 beta。
 
 资源开通且上传工作流合入正式仓库后，可手动运行 `mirrorchyan_release.yml`，输入已有 Release 的 tag（如 `v2.0.11`），选择 `platform=android` 补同步 APK，无需重新打 tag，也不会重复上传已发布的 Windows 包。省略 tag 时选择最新稳定版；默认 `platform=all` 同步全部平台。网页能否下载 Android，以该工作流实际上传成功及 Mirror酱接口返回为准；旧版 APK 的更新配置不会随补上传自动改变。
 
@@ -252,13 +263,13 @@ python tools/build_android.py --abi x86_64 --skip-runtime
 
 保留桌面 `MaaFgo` 的增量更新类型及 token。资源开通前，PR 保持草稿，不触发补传，也不将安卓 Mirror酱分发视为已可用。
 
-## Tag 构建与发布
+### 上游 Tag 构建与发布
 
 推送 `v*` tag 会由统一发布流程同时构建 Windows / MXU、ARM64 安卓和 x86_64 安卓。三个构建均通过后，Windows ZIP 和两个 APK 一起上传到同一个 GitHub Release；`beta` 等预发布标记与 Windows 包一致。任一架构构建或回归失败时，本次 Release 不会发布。
 
 安卓下载文件为 `MaaFGO-android-arm64-v8a-<tag>.apk` 和 `MaaFGO-android-x86_64-<tag>.apk`，手机选 ARM64，MuMu 等 x86_64 模拟器选 x86_64。正式版和 beta tag 均使用正式签名的 Release APK，并验证签名、非调试标志、架构及版本。
 
-推送到 `main` 或手动运行分支打包工作流时，Android 任务只构建 `arm64-v8a` 调试包，无需生产签名密钥。相关 PR 和单独运行的 Android 工作流仍默认构建两种架构的调试包。维护者可在 Android 工作流中启用 `release` 验证正式签名，产物保存在 Actions 附件。已发布的旧标签不会自动补上 APK。
+上游正式版和 beta 的签名证书见 `Android/signing/release-certificate.pem`。Enhanced 主分支的固定证书见 `Android/signing/enhanced-certificate.pem`。两者不能互相覆盖安装。
 
 ## 从 MXU 移植时的维护要点
 
