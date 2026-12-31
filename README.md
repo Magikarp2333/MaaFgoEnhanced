@@ -47,7 +47,7 @@ MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化�
 | Windows x64 | `MaaFgoEnhanced-Windows-x64` | 运行其中的 `Setup.exe` 安装程序 |
 | Windows 11 ARM64 | `MaaFgoEnhanced-Windows-arm64` | 运行 ARM64 版安装程序，应用和 Python 均为原生 ARM64 |
 | Android ARM64 | `MaaFGO-android-arm64-v8a-debug` | 安装 APK，按 [Android 指南](Android/README.md)配置 |
-| Apple Silicon Mac，macOS 15 及以上 | `MaaFgoEnhanced-macOS-arm64` | 打开 DMG，把整个 `MaaFgo Enhanced` 文件夹复制到可写位置，推出磁盘映像后打开其中的 `MaaFgo Console.app` |
+| Apple Silicon Mac，macOS 15 及以上 | `MaaFgoEnhanced-macOS-arm64` | 打开 DMG，运行 `安装到个人应用程序.command`，或按 [Mac 使用指南](docs/macos.md)将整个文件夹复制到本机非同步目录。推出 DMG 后打开 `MaaFgo Console.app` |
 
 桌面包内含 Flutter 控制台、Python 和 MaaFramework。连接模拟器需另备 ADB，[Laplace 回放引擎](docs/farm.md)按需安装。升级前请备份配置和存档。Windows 安装程序没有发行者签名，Mac 使用临时签名，未经 Apple 公证。桌面包附 SHA-256 校验文件。Android 使用调试签名，不同构建间可能无法直接覆盖安装。自动构建不会创建 GitHub Release。
 

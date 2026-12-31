@@ -4,7 +4,13 @@
 
 ## 安装与打开
 
-**使用自动构建包**　Apple Silicon 和 macOS 15 及以上可在 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 下载 `MaaFgoEnhanced-macOS-arm64`。解压、打开 DMG，把整个 `MaaFgo Enhanced` 目录复制到个人主目录等可写位置。推出 DMG 后打开复制出的 `MaaFgo Console.app`。它使用随包提供的 Python，连接模拟器时另需 ADB。不要只移动应用，也不要直接在磁盘映像内运行。
+**使用自动构建包**　Apple Silicon 和 macOS 15 及以上可在 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 下载 `MaaFgoEnhanced-macOS-arm64`。解压并核对随附的 SHA-256，再打开 DMG。
+
+1. 双击映像中的 `安装到个人应用程序.command`。安装程序将完整目录复制到 `~/Applications/MaaFgo Enhanced`，复制前后均校验应用签名。已有同名目录时会停止，保留原有配置和存档。
+2. 也可以手动安装。在访达按 ⇧⌘H 打开个人主目录，将整个 `MaaFgo Enhanced` 文件夹复制到本机可写、未同步的位置。升级请先备份并选择空位置，避免合并覆盖。应用依赖同目录的 Python 和资源，不能单独拖出。
+3. 推出 DMG，打开复制后的 `MaaFgo Console.app`。连接模拟器时另需 ADB。
+
+如果复制后出现 `FinderInfo` 或 `resource fork` 签名错误，可能是云盘在同步「桌面」或「文稿」时为应用添加了[影响签名校验的文件属性](https://developer.apple.com/library/archive/qa/qa1940/_index.html)。请从核验过的原始 DMG 重新复制到本机非同步目录，保留旧目录以便迁移配置。若原始映像也无法通过校验，请停止安装。
 
 ### 从源码安装
 

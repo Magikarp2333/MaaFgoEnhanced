@@ -12,6 +12,7 @@ import tempfile
 from desktop.mac import build_console, opencv
 
 FOLDER = "MaaFgo Enhanced"
+INSTALLER = "安装到个人应用程序.command"
 ARTIFACT = "MaaFgoEnhanced-macOS-arm64.dmg"
 # Astral python-build-standalone 20261215, install_only_stripped, aarch64-apple-darwin.
 PYTHON_SHA256 = "608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255"
@@ -84,9 +85,11 @@ def install_image(dmg, work):
     installed = work / "installed"
     run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg)
     try:
-        run("ditto", mount / FOLDER, installed)
+        # Exercise the user-facing installer without touching the builder's home.
+        run("/usr/bin/env", f"HOME={work}", mount / INSTALLER)
     finally:
         run("hdiutil", "detach", mount)
+    (work / "Applications" / FOLDER).rename(installed)
     verify_installation(installed)
 
 
@@ -106,6 +109,8 @@ def build(work, *, offline=False):
     source.mkdir()
     root.rename(source / FOLDER)
     shutil.copyfile(Path(__file__).with_name("安装说明.txt"), source / "安装说明.txt")
+    shutil.copyfile(Path(__file__).with_name(INSTALLER), source / INSTALLER)
+    (source / INSTALLER).chmod(0o755)
     # HFS+ adds FinderInfo to Flutter's .otf files and breaks strict signature checks.
     run("hdiutil", "create", "-volname", FOLDER, "-fs", "APFS", "-format", "UDZO",
         "-srcfolder", source, dmg)
