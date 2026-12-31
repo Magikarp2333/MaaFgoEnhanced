@@ -45,7 +45,7 @@ class StormPodTests(unittest.TestCase):
     def replay(self, frames, expected, actions, *, desired=False, failed=None):
         runner = tea.TeapotRunner(context(desired=desired))
         queue = deque(frames)
-        runner._item_frame = Mock(side_effect=lambda _: queue.popleft() if queue else UNKNOWN)
+        runner._item_frame = Mock(side_effect=lambda _, paced: queue.popleft() if queue else UNKNOWN)
         runner._run_task = Mock(side_effect=lambda name: NS(status=NS(succeeded=name != failed)))
         runner._repeat_session = Mock(side_effect=AssertionError("must not reuse cached tea"))
         self.assertIs(runner.run(), expected)
@@ -115,8 +115,9 @@ class StormPodTests(unittest.TestCase):
         self.replay([POD_OFF, UNKNOWN, TEA_OFF], False, [])
 
     def test_fixed_grand_entry_accepts_only_a_full_tea_off_observation(self):
+        self.enterContext(patch.object(tea, "sleep"))
         for middle, ok in ((TEA_OFF, True), (TEA_ON, False), (UNKNOWN, False),
-                           (("unreadable_pod", None, None), False)):
+                           (("transition", None, None), False), (("unreadable_pod", None, None), False)):
             ctx = context()
             ctx.nodes[tea.POD_CONFIG_NODE]["attach"]["grand_entry_pod"] = True
             runner = tea.TeapotRunner(ctx)
@@ -124,7 +125,71 @@ class StormPodTests(unittest.TestCase):
             runner._act = Mock()
             self.assertIs(runner.run(), ok)
             self.assertEqual(runner._item_frame.call_count, tea.OBSERVATION_ROUNDS)
+            self.assertEqual([c.kwargs["paced"] for c in runner._item_frame.call_args_list],
+                             [False, True, True, True] + [ok] * 4)
             runner._act.assert_not_called()
+
+    def test_fixed_grand_observation_counts_capture_and_recognition_towards_interval(self):
+        # Model the measured 440ms capture, 200/700ms idle and 70ms recognition.
+        ctx = context()
+        ctx.nodes[tea.POD_CONFIG_NODE]["attach"]["grand_entry_pod"] = True
+        ctx.tasker.controller = NS()
+        starts, seen = [], []
+        now = 0.0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def task(name, pipeline_override=None):
+            self.assertEqual(name, tea.WAIT_NODE)
+            starts.append(now)
+            delays = (pipeline_override or {}).get(name, {})
+            advance(.44 + (delays.get("pre_delay", 200) + delays.get("post_delay", 700)) / 1000)
+            ctx.tasker.controller.cached_image = [[[len(starts), 0, 0]]]
+            return NS(status=NS(succeeded=True))
+
+        def recognize(name, image):
+            if name == "茶壶-识别弹窗":
+                seen.append(int(image[0, 0, 0]))
+                advance(.07)
+            return NS(hit=name in ("茶壶-识别编队页", "茶壶-直接已关闭"))
+
+        ctx.run_task = task
+        ctx.run_recognition = recognize
+        with patch.object(tea, "monotonic", lambda: now), patch.object(tea, "sleep", advance):
+            self.assertTrue(tea.TeapotRunner(ctx).run())
+        self.assertEqual(seen, list(range(1, 9)))
+        self.assertEqual([round(t, 2) for t in starts], [0, 1.41, 2.11, 2.81, 3.51, 4.21, 4.91, 5.61])
+        self.assertAlmostEqual(now, 6.12)  # originally 8 * 1.41 = 11.28s
+
+    def test_fixed_grand_last_frame_change_and_post_input_recheck(self):
+        self.enterContext(patch.object(tea, "sleep"))
+        for last, actions in ((TEA_ON, []), (UNKNOWN, []), (POD_ON, [OPEN]), (POD_POPUP, [DISABLE])):
+            ctx = context()
+            ctx.nodes[tea.POD_CONFIG_NODE]["attach"]["grand_entry_pod"] = True
+            runner = tea.TeapotRunner(ctx)
+            runner._item_frame = Mock(side_effect=[TEA_OFF] * 7 + [last] + [TEA_OFF] * 8)
+            runner._act = Mock()
+            self.assertFalse(runner.run())
+            self.assertEqual([c.args[0] for c in runner._act.call_args_list], actions)
+            self.assertFalse(any(c.kwargs["paced"] for c in runner._item_frame.call_args_list[8:]))
+
+    def test_paced_capture_never_uses_stale_cache_or_continues_after_stop(self):
+        ctx = context()
+        ctx.tasker.controller = NS(cached_image=[[[1, 2, 3]]])
+        runner = tea.TeapotRunner(ctx)
+        ctx.run_task.return_value.status.succeeded = False
+        with self.assertRaisesRegex(tea.TeapotUnconfirmed, "新的编队画面"):
+            runner._capture(paced=True)
+        ctx.run_task.return_value.status.succeeded = True
+        ctx.tasker.controller.cached_image = None
+        with self.assertRaisesRegex(tea.TeapotUnconfirmed, "截图不可用"):
+            runner._capture(paced=True)
+        ctx.tasker.stopping = True
+        with self.assertRaises(tea._Stopped):
+            runner._capture(paced=True)
+        self.assertEqual(ctx.run_task.call_count, 2)
 
     def test_missing_recognition_or_conflicting_switches_are_not_a_negative(self):
         runner = tea.TeapotRunner(context())

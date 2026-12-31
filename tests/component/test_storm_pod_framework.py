@@ -121,6 +121,35 @@ class StormPodFrameworkTests(unittest.TestCase):
                 self.assertEqual(controller.clicks, [])
         self.probe(check)
 
+    def test_fixed_grand_rechecks_eight_real_frames_without_mutating_wait_node(self):
+        parts = ROOT / "tests/fixtures/teapot"
+        layout = json.loads((parts / "fixtures.json").read_bytes())["parts"]
+        page = np.zeros((720, 1280, 3), np.uint8)
+        for key in ("header_cn", "bar_tea_off", "cn_toggle_off"):
+            x, y, w, h = layout[key]["roi"]
+            page[y:y+h, x:x+w] = image(parts / layout[key]["image"])
+        for name, x, y in (("开始任务.png", 1097, 653), ("配置变更.png", 190, 642)):
+            crop = image(ROOT / "assets/resource/cn/image/battle" / name)
+            h, w = crop.shape[:2]
+            page[y:y+h, x:x+w] = crop
+
+        def check(context, controller):
+            self.assertTrue(context.override_pipeline({
+                tea.POD_CONFIG_NODE: {"attach": {"use_storm_pod": False, "grand_entry_pod": True}},
+                tea.CONFIG_NODE: {"attach": {"use_teapot": False}},
+            }))
+            controller.image = page
+            runner = tea.TeapotRunner(context)
+            before = controller.frames
+            wait_node = context.get_node_data(tea.WAIT_NODE)
+            with patch.object(tea, "sleep"):
+                self.assertTrue(runner.run())
+            self.assertEqual(controller.frames - before, 8)
+            self.assertEqual(context.get_node_data(tea.WAIT_NODE), wait_node)
+            self.assertEqual(controller.clicks, [])
+
+        self.probe(check)
+
     @unittest.skipUnless(os.getenv("MAAFGO_STORM_FIXTURES"), "set MAAFGO_STORM_FIXTURES to natural-dual-1227")
     def test_local_cn_captures_and_guarded_input_sequence(self):
         local = Path(os.environ["MAAFGO_STORM_FIXTURES"])
@@ -153,8 +182,8 @@ class StormPodFrameworkTests(unittest.TestCase):
                                     (640, 564): frame("ready-1")}
             capture = runner._capture
 
-            def alternating_bar():
-                current = capture()
+            def alternating_bar(**kwargs):
+                current = capture(**kwargs)
                 if len(controller.clicks) == 3:
                     controller.image = frame("r14-1")
                 return current

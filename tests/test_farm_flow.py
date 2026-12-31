@@ -15,6 +15,7 @@ from project_mcp import Backend, EditorError, NativeRunner
 from battle_editor.farm import planner
 from battle_editor.farm.laplace import PublicData, Rejected, _inspect_effects, check_quest
 from battle_editor.bond_optimizer import BondPlanner
+from battle_editor.box_accounts import bind
 from battle_editor.catalog import build_catalog
 from farm import run
 
@@ -116,6 +117,79 @@ class FarmFlowTests(unittest.TestCase):
         with self.assertRaisesRegex(EditorError, "BOX"):
             self.api.call("start_job", {"planId": preview["planId"]})
         self.launch.assert_not_called()
+
+    def test_bound_fixed_party_tolerates_only_unrelated_box_changes(self):
+        self.mock_engine()
+        home, _ = bind(self.root, "123456789012", adopt=True)
+        path = home / "config/Farm/CN/box.json"
+        key, state = self.search()
+        self.assertEqual(state["status"], "ready", state.get("message"))
+        data = state["result"]["data"]
+        self.assertIn("partyDigest", data["_maaFarm"])
+        # This is what a previously saved full-BOX-only project would contain.
+        legacy = deepcopy(data)
+        meta = legacy["_maaFarm"]
+        for k in ("partyDigest", "bondAliases", "planDigest"):
+            meta.pop(k)
+        meta["planDigest"] = planner.fingerprint(legacy)
+        planner.check_saved(self.root, "cn", legacy, 1)
+        changed = sample_box()
+        owned = planner._owned_ids(data["team"])
+        next(m for m in changed["servants"] if m["svtId"] not in owned)["tdLv"] = 2
+        changed["equips"].append(dict(id=9400480, lv=1, limitBreak=False))
+        changed["mysticCodes"]["20"] = 5
+        changed["supports"].append(dict(changed["supports"][0], svtId=504500))
+        path.write_text(json.dumps(changed))
+        with self.assertRaisesRegex(EditorError, "BOX"):
+            planner.check_saved(self.root, "cn", legacy, 1)
+        request = self.api.call("farm_prepare", key)["request"]
+        preview = self.api.call("preview_job", request)
+        self.assertTrue(preview["canStart"], preview.get("blockers"))
+
+        reserve = data["team"]["backupSvts"][0]["svtId"]
+        with patch("battle_editor.weekly_progress.live_caps", return_value={reserve}):
+            with self.assertRaisesRegex(EditorError, "满绊"):
+                planner.check_saved(self.root, "cn", data, 1)
+        for field in ("support", "code", "reserve", "board", "stats", "attacker"):
+            with self.subTest(field=field):
+                stale = deepcopy(changed)
+                members = {m["svtId"]: m for m in stale["servants"]}
+                if field == "support":
+                    stale["supports"][0]["skillLvs"][0] = 9
+                elif field == "code":
+                    stale["mysticCodes"]["210"] = 9
+                elif field == "reserve":
+                    members[reserve]["remaining"] = 0
+                elif field == "board":
+                    stale["classBoards"] = {"1": {"enhancedSquares": [1]}}
+                elif field == "stats":
+                    stale["classStatistics"] = [dict(classId=1, type=1, typeVal=1)]
+                else:
+                    members[2300500]["lv"] = 70
+                path.write_text(json.dumps(stale))
+                with self.assertRaisesRegex(EditorError, "BOX"):
+                    planner.check_saved(self.root, "cn", data, 1)
+        with self.assertRaisesRegex(EditorError, "BOX"):
+            self.api.call("start_job", {"planId": preview["planId"]})
+        self.launch.assert_not_called()
+        other, _ = bind(self.root, "210987654321")
+        (other / "config/Farm/CN").mkdir(parents=True)
+        (other / "config/Farm/CN/box.json").write_text(json.dumps(sample_box()))
+        with self.assertRaisesRegex(EditorError, "BOX"):
+            planner.check_saved(self.root, "cn", data, 1)
+
+    def test_party_digest_covers_grand_slots_and_shared_bond(self):
+        box = planner.normalize_box(grand_rider_box())
+        owner = box["servants"][400300]
+        team = dict(onFieldSvts=[dict(owner["grand"], svtId=400300, supportType="none")],
+                    backupSvts=[], mysticCode=dict(mysticCodeId=20))
+        expected = planner._party_digest(box, team, [400301])
+        for slot in ("equip1", "equip2", "equip3"):
+            changed = deepcopy(box)
+            changed["equips"][owner["grand"][slot]["id"]]["lv"] -= 1
+            self.assertNotEqual(planner._party_digest(changed, team, [400301]), expected)
+        box["servants"][400301] = dict(owner, svtId=400301, remaining=0)
+        self.assertNotEqual(planner._party_digest(box, team, [400301]), expected)
 
     def test_cancellation_before_any_save(self):
         import threading

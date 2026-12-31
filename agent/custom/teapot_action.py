@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""原生编队的茶壶与风暴罐核验。识别、输入和等待交给 Pipeline。"""
+"""原生编队的茶壶与风暴罐核验。识别与输入交给 Pipeline。"""
 from dataclasses import dataclass
 import html
 from pathlib import Path
 import sys
+from time import monotonic, sleep
 
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
@@ -24,6 +25,7 @@ WAIT_NODE = "茶壶-等待观察"
 NOTICE_NODE = "茶壶-用户提示"
 OBSERVATION_ROUNDS = 8
 ABSENT_STABLE_FRAMES = 3
+GRAND_SAMPLE_INTERVAL = 0.7
 
 
 @dataclass(frozen=True)
@@ -51,12 +53,12 @@ class TeapotRunner:
         if self.context.tasker.stopping:
             raise _Stopped()
 
-    def _run_task(self, name):
-        return self.context.run_task(name)
+    def _run_task(self, name, **kwargs):
+        return self.context.run_task(name, **kwargs)
 
-    def _act(self, name):
+    def _act(self, name, **kwargs):
         self._guard()
-        detail = self._run_task(name)
+        detail = self._run_task(name, **kwargs)
         self._guard()
         status = getattr(detail, "status", None)
         if status is None or not status.succeeded:
@@ -64,10 +66,14 @@ class TeapotRunner:
                 raise TeapotUnconfirmed("未能获取新的编队画面，无法确认茶壶状态。请检查游戏画面是否正常，返回编队确认页后重试")
             raise TeapotUnconfirmed(f"茶壶流程未成功：{name}")
 
-    def _capture(self):
+    def _capture(self, *, paced=False):
         # 让识别节点负责本轮截图。避免等待可能挂起的 Agent 截图 job，
         # 也不在截图失败时读取上一次成功的缓存。
-        self._act(WAIT_NODE)
+        if paced:
+            # 已按截图起始时刻限速，仅本次免除空动作前后延迟，保留截图成功门禁。
+            self._act(WAIT_NODE, pipeline_override={WAIT_NODE: {"pre_delay": 0, "post_delay": 0}})
+        else:
+            self._act(WAIT_NODE)
         image = normalize_frame(self.controller.cached_image, copy=True)
         if image is None:
             raise TeapotUnconfirmed("茶壶检查截图不可用或格式无效")
@@ -184,9 +190,9 @@ class TeapotRunner:
             raise TeapotUnconfirmed(f"{prefix}开关识别冲突")
         return on if on != off else None
 
-    def _item_frame(self, check_tea):
+    def _item_frame(self, check_tea, *, paced=False):
         """Read one unobstructed bar or both independent sides of the popup."""
-        image = self._capture()
+        image = self._capture(paced=paced)
         if self._hit("茶壶-识别弹窗", image):
             pod = self._switch(image, "风暴罐-弹窗")
             tea = self._switch(image, "茶壶-弹窗") if check_tea else None
@@ -222,8 +228,18 @@ class TeapotRunner:
             tea_ok = not check_tea
             empty = 0
             tea_only = entry_pod and not used
+            next_sample = None
             for _ in range(OBSERVATION_ROUNDS):
-                kind, pod, tea = self._item_frame(check_tea)
+                # 仅在固定扣罐且此前各帧都只见关闭的茶壶时加速。首帧、异常后、
+                # 任何输入后沿用普通等待。慢截图已覆盖间隔时不额外等待或追赶。
+                paced = tea_only and next_sample is not None
+                if paced:
+                    remaining = next_sample - monotonic()
+                    if remaining > 0:
+                        sleep(remaining)
+                if tea_only:
+                    next_sample = monotonic() + GRAND_SAMPLE_INTERVAL
+                kind, pod, tea = self._item_frame(check_tea, paced=paced)
                 self._guard()
                 # 国服固定扣罐关卡没有可选罐开关。完整观察期都只能看到关闭的
                 # 茶壶才接受；弹窗、轮播、未知帧仍走普通双开关保护。

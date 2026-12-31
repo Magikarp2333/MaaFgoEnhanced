@@ -256,6 +256,18 @@ class FormationSessions:
                         and not session.collecting
                         and session.continuation_battle == session.battle)
 
+    def same_continuous_support(self, task_id: int, token: str, battle: int, servant_id: str | None) -> bool:
+        """仅提示可先检查当前页签，不能作为本轮选中助战的证据。"""
+        with self._lock:
+            session = self._get(task_id, token)
+            if (session.battle != battle or session.restricted or session.support_fallback
+                    or session.review_ids or not self.awaiting_continuous_support(task_id, token)):
+                return False
+            previous = session.continuation
+            return (all(slot.status in {"identified", "empty"} for slot in previous.slots)
+                    and any(slot.is_support and slot.status == "identified" and slot.servant_id == servant_id
+                            for slot in previous.slots))
+
     def confirm_continuous_first_support(self, task_id: int, token: str) -> InitialFormation | None:
         """首个助战直达战斗后，为羁绊结算发布本场槽位。"""
         with self._lock:
@@ -566,6 +578,8 @@ def session_override(token: str, context=None) -> dict:
         marker = context.get_node_data(CONTINUE_NODE) or {}
         following = continuation.get("next")
         if marker and isinstance(following, list):
+            # 记录快照只操作会话内存。保留继续按钮本身的等待和所有补体分支。
+            override[CONTINUE_NODE] = {"pre_delay": 0, "post_delay": 0}
             jump_back = f"[JumpBack]{CONTINUE_NODE}"
             override["连续出击_继续"] = {"next": [jump_back, *[
                 item for item in following if item != jump_back

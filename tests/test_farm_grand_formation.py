@@ -105,8 +105,8 @@ class FarmGrandFormationTests(unittest.TestCase):
         a.controller = Mock()
         a._confirmed_now = Mock(return_value=True)
         a._equip_entry_state = Mock(side_effect=[None, "grand", "grand", "grand"])
-        a._wait_for_equip_entry_state = Mock(return_value="grand")
-        a._shot = Mock(side_effect=[self.popup(), self.popup(effects=("bond",))])
+        a._wait_for_equip_entry_state = Mock(return_value=("grand", self.popup()))
+        a._shot = Mock(return_value=self.popup(effects=("bond",)))
         a._close_grand_equip_popup = Mock(return_value=True)
         a._run_pipeline = Mock()
         with self.assertRaisesRegex(ValueError, "羁绊效果"):
@@ -114,6 +114,16 @@ class FarmGrandFormationTests(unittest.TestCase):
         a.controller.post_click.assert_called_once_with(*a._equip_slot_center(0))
         a._close_grand_equip_popup.assert_called_once()
         a._run_pipeline.assert_not_called()
+
+    def test_popup_reuses_only_the_last_frame_of_a_stable_pair(self):
+        a = self.action
+        frames = [object() for _ in range(6)]
+        a._shot = Mock(side_effect=frames)
+        a._equip_entry_state = Mock(side_effect=["grand", None, "grand", "select", "grand", "grand"])
+        self.assertEqual(a._wait_for_equip_entry_state(5.), ("grand", frames[-1]))
+        self.assertEqual(a._shot.call_count, len(frames))
+        a.context.tasker.stopping = True
+        self.assertEqual(a._wait_for_equip_entry_state(5.), (None, None))
 
     def test_empty_slot_and_occupied_rotation_both_select_through_grand_slot(self):
         a = self.action

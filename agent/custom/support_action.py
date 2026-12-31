@@ -266,6 +266,14 @@ def _support_scroll_thumb(image):
     return int(rows[0]) + 170, int(rows[-1]) + 170
 
 
+def _on_support_first_page(image, tab):
+    """连续出击必须确认目标页签已选中且列表在顶端。"""
+    if _active_support_tab(image) != tab:
+        return False
+    thumb = _support_scroll_thumb(image)
+    return thumb is not None and thumb[0] <= 181
+
+
 @dataclass(eq=False)
 class _NpcSupportPage:
     centers: tuple
@@ -539,7 +547,7 @@ class SupportAction(CustomAction):
             *self._point_to_screen(x2, y2), duration,
         ).wait().succeeded
 
-    def _shot_frames(self, controller, detector, *, stats=None, after_swipe=False):
+    def _shot_frames(self, controller, detector, *, stats=None, after_swipe=False, first_page_tab=None):
         """截图并检测助战条目，保留两次独立的取帧和检测。
 
         这一阶段除了两次截图没有别的动作, 两帧是同一屏, 所以两帧的坐标都可以直接
@@ -550,7 +558,9 @@ class SupportAction(CustomAction):
             start = time.perf_counter()
             image = self._shot_base(controller)
             captured = time.perf_counter()
-            boxes = detector.detect(image) if image is not None else []
+            # 页签不对时直接回原切换流程，不再做行检测或等待第二帧。
+            ready = image is not None and (first_page_tab is None or _on_support_first_page(image, first_page_tab))
+            boxes = detector.detect(image) if ready else []
             if stats is not None:
                 stats.seconds["截图"] += captured - start
                 stats.seconds["检测"] += time.perf_counter() - captured
@@ -562,7 +572,7 @@ class SupportAction(CustomAction):
 
         start = time.perf_counter()
         img, boxes = sample()
-        if img is None:
+        if img is None or (first_page_tab is not None and not boxes):
             return []
         delay = DETECT_RECHECK_DELAY
         if after_swipe:
@@ -572,6 +582,8 @@ class SupportAction(CustomAction):
         if stats is not None:
             stats.seconds["复核等待"] += time.perf_counter() - waiting
         latest, latest_boxes = sample()
+        if first_page_tab is not None and not latest_boxes:
+            return []
         if latest is None:
             mfaalog.warning("[SupportAction] 复核截图失败, 只使用上一次识别结果")
             return [(img, boxes)]
@@ -1592,7 +1604,18 @@ class SupportAction(CustomAction):
             npc_scan = _NpcSupportScan() if check_npc_only else None
             if skip_servant:
                 mfaalog.info("[SupportAction] 不要求英灵，保留当前职介页签")
-            if tab is not None:
+            stats = _SearchRound()
+            first_page = None
+            if (farm_grand and tab is not None and not context.tasker.stopping
+                    and sessions.same_continuous_support(root, token, search_battle, canonical_servant_id(servant_id))):
+                frames = self._shot_frames(controller, detector, stats=stats, first_page_tab=tab)
+                if frames:
+                    # 仅复用本次的两帧。仍逐行筛选，并在点击前重新截图校验。
+                    first_page = frames
+                    mfaalog.info(f"[SupportAction] 连续出击双帧确认当前职介页签和列表顶部，直接筛选 @ {tab}")
+            if context.tasker.stopping:
+                return CustomAction.RunResult(success=False)
+            if tab is not None and first_page is None:
                 for _ in range(3):
                     self._tap(controller, tab[0], tab[1])
                     time.sleep(0.5)
@@ -1802,13 +1825,15 @@ class SupportAction(CustomAction):
 
             swipe_count = 0
             swipe_ok = False
-            stats = _SearchRound()
             while True:
                 if context.tasker.stopping:
                     return CustomAction.RunResult(success=False)
                 stats.counts["页面"] += 1
-                frames = self._shot_frames(controller, detector, stats=stats,
-                                           after_swipe=swipe_count > 0 and swipe_ok is True)
+                if first_page is not None:
+                    frames, first_page = first_page, None
+                else:
+                    frames = self._shot_frames(controller, detector, stats=stats,
+                                               after_swipe=swipe_count > 0 and swipe_ok is True)
                 started = time.perf_counter()
                 page = try_match(frames)
                 stats.seconds["筛选与操作"] += time.perf_counter() - started

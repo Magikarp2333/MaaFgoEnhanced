@@ -224,6 +224,26 @@ def _exclude_caps(planner, box, opts):
     opts["exclude"] = sorted(caps | {i for i in box["servants"] if planner.canonical.get(i, i) in canon})
 
 
+def _owned_ids(team):
+    return {m["svtId"] for m in team["onFieldSvts"] + team["backupSvts"] if m["supportType"] == "none"}
+
+
+def _party_digest(box, team, aliases):
+    """Keep all account-wide combat data, narrowing only the rosters used by a fixed team."""
+    rows = team["onFieldSvts"] + team["backupSvts"]
+    owned = _owned_ids(team) | set(aliases)
+    friends = {m["svtId"] for m in rows if m["supportType"] == "friend"}
+    equips = {m[k]["id"] for m in rows if m["supportType"] == "none"
+              for k in ("equip1", "equip2", "equip3") if m.get(k)}
+    code = team["mysticCode"]["mysticCodeId"]
+    active = {k: v for k, v in box.items() if k != "warnings"}
+    active.update(servants={sid: box["servants"].get(sid) for sid in owned},
+                  supports=[m for m in box["supports"] if m["svtId"] in friends],
+                  equips={eid: box["equips"].get(eid) for eid in equips},
+                  mysticCodes={code: box["mysticCodes"].get(code)})
+    return fingerprint(active)
+
+
 def weekly_team(root, stage, options, rotation):
     """CN starter free quests and beginner gate only. Dynamic cards, no Laplace proof."""
     if stage["warId"] not in (100, 101) and stage.get("daily") not in ("ember", "training"):
@@ -405,6 +425,12 @@ def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None, rot
             data["_maaFarm"]["grandClass"] = group
         if grand:
             data["_maaFarm"].update(grand=best["grand"], grandStage=grand_stage)
+        if rotation is None and active.get("accountTag"):
+            # Bind alternate ascensions too, even those not yet owned. They share bond caps.
+            owned = _owned_ids(data["team"])
+            shared = {planner.canonical.get(sid, sid) for sid in owned}
+            aliases = sorted(sid for sid, base in planner.canonical.items() if base in shared and sid not in owned)
+            data["_maaFarm"].update(bondAliases=aliases, partyDigest=_party_digest(active, data["team"], aliases))
         data["_maaFarm"]["planDigest"] = fingerprint(data)
     return dict(best, stats=stats, summary=best["forecast"]["summary"],
                 alternatives=[dict(label=r["label"], cost=r["cost"], effective=r["forecast"]["summary"]["effective"],
@@ -464,12 +490,15 @@ def check_saved(root, layer, data, count):
     if meta.get("revision") != REVISION or meta.get("planDigest") != fingerprint(proof):
         raise EditorError("farm_stale", "验证后作业内容已变化，请重新搜索。")
     box = _account(root, meta.get("grandClass"))
-    if fingerprint({k: v for k, v in box.items() if k != "warnings"}) != meta["boxDigest"]:
+    if "partyDigest" in meta:
+        if (not box.get("accountTag")
+                or _party_digest(box, data["team"], meta["bondAliases"]) != meta["partyDigest"]):
+            raise EditorError("farm_stale", "账号或本队所用的 BOX 数据已改变，请重新搜索。")
+    elif fingerprint({k: v for k, v in box.items() if k != "warnings"}) != meta["boxDigest"]:
         raise EditorError("farm_stale", "BOX 已改变，请重新搜索。")
     if box.get("accountTag"):
         from ..weekly_progress import live_caps
-        team = data["team"]
-        owned = {m["svtId"] for m in team["onFieldSvts"] + team["backupSvts"] if m["supportType"] == "none"}
+        owned = _owned_ids(data["team"]) | set(meta.get("bondAliases", ()))
         if owned & live_caps(root):
             raise EditorError("farm_stale", "作业中已有结算确认满绊的自有从者，请重新配队。")
     is_grand = grand_quest_class(meta["questId"], meta["phase"])

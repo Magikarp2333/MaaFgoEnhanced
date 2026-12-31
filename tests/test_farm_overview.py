@@ -2,7 +2,7 @@
 from copy import deepcopy
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
@@ -45,12 +45,12 @@ class FarmOverviewTests(unittest.TestCase):
         a._formation_ocr_line = Mock(side_effect=self.read)
         a._open_initial_configuration = Mock(return_value="edit")
         a._verify_farm_grand_popup = Mock()
-        a._wait_for = Mock(return_value=True)
+        a._formation_page_state = Mock(return_value="confirm")
         a._publish_verified_layout = Mock()
         a._ensure_mystic_code = Mock(return_value=True)
         a._enter_servant_select = Mock(return_value=False)
         a._unequip_relocatable_equip = Mock(return_value="failed")
-        a._run_pipeline = Mock(return_value=False)
+        a._run_pipeline = Mock(side_effect=lambda name: name in ("自动编队-打开配置", "自动编队-关闭冠位礼装弹窗"))
         a._begin_verified_formation_update = a._discard_unpublished_formation = Mock()
         a._init_paths = a._load_equip_database = Mock()
         a._prepare_target_templates = Mock(side_effect=lambda: a.expected[0].update(equip_status="ready"))
@@ -69,14 +69,64 @@ class FarmOverviewTests(unittest.TestCase):
     def test_grand_only_reads_popup_once_and_returns_without_saving(self):
         self.assertTrue(self.run_action())
         a = self.a
-        a._verify_farm_grand_popup.assert_called_once_with(0, a.expected[0])
+        a._verify_farm_grand_popup.assert_called_once_with(0, a.expected[0], overview=self.layout)
         self.ctx.tasker.controller.post_click.assert_called_once_with(140, 677)
-        a._run_pipeline.assert_not_called()
+        a._run_pipeline.assert_called_once_with("自动编队-打开配置")
         a._enter_servant_select.assert_not_called()
         a._unequip_relocatable_equip.assert_not_called()
         a._ensure_mystic_code.assert_called_once()
         a._publish_verified_layout.assert_called_once_with(self.layout)
         self.assertFalse(hasattr(a, "_overview_members"))
+
+    def test_grand_review_reuses_only_consecutive_frames_between_clicks(self):
+        a = self.a
+        del a._initial_formation, a._detect_slots_stable, a._verify_farm_grand_popup
+        # 总览 2、编辑 2、弹窗 4（含关闭前再确认）、返回编辑 2、取消前 1、返回队伍 2。
+        frames = [self.frame.copy() for _ in range(13)]
+        a._shot.side_effect = frames
+        a._init_scale = a._shot
+        a._formation_page_state.side_effect = ["edit", "edit", "confirm", "confirm"]
+        a._in_formation_edit = Mock(side_effect=lambda: a._shot() is not None)
+
+        def entry_state(image=None):
+            image = a._shot() if image is None else image
+            return "grand" if any(image is frame for frame in frames[4:8]) else None
+
+        a._equip_entry_state = Mock(side_effect=entry_state)
+        a._verify_farm_grand_frame = Mock()
+        self.assertTrue(self.run_action())
+        self.assertEqual(a._shot.call_count, 13)
+        self.assertEqual(a._detect_slots.call_count, 5)
+        self.assertEqual([id(c.args[0]) for c in a._verify_farm_grand_frame.call_args_list],
+                         [id(frames[5]), id(frames[6])])
+        self.assertIs(a._ensure_mystic_code.call_args.kwargs["confirmed_frame"], frames[-1])
+        self.assertEqual(a._run_pipeline.call_args_list, [
+            call("自动编队-打开配置"), call("自动编队-关闭冠位礼装弹窗")])
+        self.assertEqual(self.ctx.tasker.controller.post_click.call_args_list,
+                         [call(*a._equip_slot_center(0)), call(140, 677)])
+
+    def test_changed_edit_frame_or_existing_popup_blocks_owner_click(self):
+        a = self.a
+        del a._verify_farm_grand_popup
+        a._formation_page_state.return_value = "edit"
+        altered = deepcopy(self.layout)
+        altered[3]["template"] = "other"
+        for change in ("face", "popup"):
+            with self.subTest(change=change):
+                a._detect_slots.side_effect = [self.layout, self.layout, self.layout, altered]
+                a._equip_entry_state = Mock(side_effect=[None, "grand" if change == "popup" else None])
+                self.assertFalse(self.run_action())
+                self.assertEqual(a._equip_entry_state.call_count, 2)
+                self.ctx.tasker.controller.post_click.assert_not_called()
+                a._publish_verified_layout.assert_not_called()
+
+    def test_unspecified_reserve_must_still_match_overview(self):
+        self.a.expected[5] = dict(kind="EMPTY", svt_id=None)
+        self.a._overview_members = {0: "0"}
+        altered = deepcopy(self.layout)
+        altered[5]["svt_id"] = 1
+        self.assertIsNone(self.a._first_mismatch(altered))
+        self.assertFalse(self.a._same_grand_layout(self.layout, altered))
 
     def test_ordinary_match_stays_on_confirmation(self):
         self.attach["farm_grand"] = False
@@ -103,7 +153,7 @@ class FarmOverviewTests(unittest.TestCase):
                 self.a._verify_farm_grand_popup.side_effect = ValueError("效果不符") if change == "popup" else None
                 self.assertFalse(self.run_action())
                 self.a._publish_verified_layout.assert_not_called()
-                self.a._run_pipeline.assert_not_called()
+                self.assertEqual(self.a._run_pipeline.call_args, call("自动编队-打开配置"))
 
     def test_bad_frame_or_explicit_review_only_excludes_that_position(self):
         a = self.a

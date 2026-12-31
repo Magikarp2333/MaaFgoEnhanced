@@ -598,7 +598,7 @@ class AutoFormationFromChaldea(CustomAction):
                 self._overview_members, frame = self._farm_overview(current)
                 if frame is not None:
                     if self.farm_grand:
-                        current, confirmed_frame = self._confirm_unchanged_grand()
+                        current, confirmed_frame = self._confirm_unchanged_grand(current)
                     else:
                         confirmed_frame = frame
             if confirmed_frame is not None:
@@ -1140,9 +1140,9 @@ class AutoFormationFromChaldea(CustomAction):
         result = self._match_template(image, self.config_marker)
         return result is not None and result[0] >= 0.80
 
-    def _formation_page_state(self):
+    def _formation_page_state(self, image=None):
         """返回当前编队页状态；模板结果需由调用方连续复核。"""
-        image = self._shot()
+        image = self._shot() if image is None else image
         confirm = self._match_template(image, self.config_marker)
         if confirm is not None and confirm[0] >= 0.80:
             return "confirm"
@@ -1180,8 +1180,9 @@ class AutoFormationFromChaldea(CustomAction):
         if self.farm_strict and any(item["kind"] == "LOCAL" and not self._needs_copy_review(item)
                                     for item in self.expected):
             raise ValueError("当前编队画面无法核实严格作业所需的个体练度，停止配队")
-        current = self._confirmation_slots(image)
-        if current is not None and self._matches_confirmation_layout(image, current):
+        # 冠位也可用首帧核对站位和练度，但必须进编辑页查看本人三槽弹窗。
+        current = self._confirmation_slots(image, overview=self.farm_grand)
+        if current is not None and not self.farm_grand and self._matches_confirmation_layout(image, current):
             return current, image
         # 保留复核末帧，不能沿用首帧的页面/礼装证据，也不再对末帧重扫六槽。
         last_image = None
@@ -1202,9 +1203,9 @@ class AutoFormationFromChaldea(CustomAction):
         needs_review = any(self._needs_copy_review(t) for t in self.expected)
         if not needs_review and self._first_mismatch(stable) is not None:
             return stable, None
-        if self._confirmation_slots(last_image, stable) is None:
+        if self._confirmation_slots(last_image, stable, overview=self.farm_grand) is None:
             return stable, None
-        if not self._matches_confirmation_layout(last_image, stable):
+        if self.farm_grand or not self._matches_confirmation_layout(last_image, stable):
             # 站位已在相邻两帧上稳定，复用这两帧检查练度，避免重拍和重扫头像。
             if needs_review and current is not None and reads == 1 and image is not last_image:
                 self._overview_pair = ((image, current), (last_image, stable))
@@ -1336,27 +1337,48 @@ class AutoFormationFromChaldea(CustomAction):
         return (bool(face) and not actual.get("hidden_servant") and actual.get("template") == face
                 and self._matches(self.expected[index], actual))
 
-    def _confirm_unchanged_grand(self):
+    def _same_grand_layout(self, overview, layout):
+        # 空目标允许保留现有候补，但只读进出编辑页时这些槽位也不能变化。
+        return (bool(layout) and len(layout) == len(overview) == 6
+                and self._first_mismatch(layout) is None
+                and all(not b.get("hidden_servant") and a["kind"] == b["kind"]
+                        and a.get("svt_id") == b.get("svt_id") for a, b in zip(overview, layout))
+                and all(self._overview_matches(i, layout[i]) for i in self._overview_members))
+
+    def _wait_grand_review_page(self, page, overview=None):
+        """只读复核时，同一对新截图同时用于判页与核实编队，不跨点击复用。"""
+        frame = None
+
+        def ready():
+            nonlocal frame
+            frame = self._shot()
+            if frame is None or self._formation_page_state(frame) != page:
+                return False
+            if page == "edit":
+                if self._equip_entry_state(frame) is not None:
+                    raise ValueError("核对冠位礼装前已进入礼装页，停止编队")
+                if not self._same_grand_layout(overview, self._detect_slots(frame)):
+                    raise ValueError("进入编辑页后编队发生变化，停止冠位复核")
+            return True
+
+        return frame if self._wait_for(ready, 5.) else None
+
+    def _confirm_unchanged_grand(self, overview):
         """已在确认页核实全队，只读查看冠位弹窗，取消退出，不提交任何编队变更。"""
         owner = next(item for item in self.expected if item.get("farm_grand"))
-        if self._open_initial_configuration() != "edit":
+        if not self._run_pipeline("自动编队-打开配置"):
             raise ValueError("无法进入编队页核对本人冠位")
-        layout = self._detect_slots_stable()
-        if (not layout or self._first_mismatch(layout) is not None
-                or not all(self._overview_matches(i, layout[i]) for i in self._overview_members)):
-            raise ValueError("进入编辑页后编队发生变化，停止冠位复核")
-        self._verify_farm_grand_popup(owner["slot"], owner)
+        self._verify_farm_grand_popup(owner["slot"], owner, overview=overview)
         image = self._shot()
         marker = self.context.run_recognition("自动编队-检测编辑决定", image) if image is not None else None
         cancel = (80, 650, 120, 54)
         if (not marker or not marker.hit or self._formation_ocr_line(image, cancel) != "取消"
                 or self.context.tasker.stopping
-                or not self.controller.post_click(140, 677).wait().succeeded
-                or not self._wait_for(self._on_formation_confirm_page, 5.)):
+                or not self.controller.post_click(140, 677).wait().succeeded):
             raise ValueError("只读核对后未确认已返回队伍确认页，停止出击")
-        frame = self._shot()
+        frame = self._wait_grand_review_page("confirm")
         current = self._confirmation_slots(frame, overview=True)
-        if not current or self._first_mismatch(current) is not None:
+        if not self._same_grand_layout(overview, current):
             raise ValueError("核对冠位礼装后阵容发生变化，停止出击")
         self._verify_copy_layout(current, frame=frame)
         mfaalog.info("[自动编队] 已复用现有冠位队伍，仅查看一次冠位礼装弹窗")
@@ -1758,14 +1780,17 @@ class AutoFormationFromChaldea(CustomAction):
                 raise ValueError(f"本人冠位第{i+1}槽礼装 {preset[f'equip{i+1}']['id']} 与预设不符或未识别")
         verify_grand_effect(image, self._grand_effects, preset["bondMode"])
 
-    def _verify_farm_grand_popup(self, index, owner=None):
+    def _verify_farm_grand_popup(self, index, owner=None, *, overview=None):
         """只核对编队内的冠位三槽弹窗，不点击任何礼装卡片。"""
-        if (not self._confirmed_now(self._in_formation_edit) or self._equip_entry_state() is not None
-                or self.context.tasker.stopping):
+        if overview is not None:
+            ready = self._wait_grand_review_page("edit", overview) is not None
+        else:
+            ready = self._confirmed_now(self._in_formation_edit) and self._equip_entry_state() is None
+        if not ready or self.context.tasker.stopping:
             raise ValueError("核对冠位礼装前未能确认编队编辑页")
         if not self.controller.post_click(*self._equip_slot_center(index)).wait().succeeded:
             raise ValueError("打开冠位礼装弹窗的点击未确认")
-        state = self._wait_for_equip_entry_state(SELECT_PAGE_ENTER_TIMEOUT_SECONDS)
+        state, frame = self._wait_for_equip_entry_state(SELECT_PAGE_ENTER_TIMEOUT_SECONDS)
         if state == "select" and not self.context.tasker.stopping:
             if not self._leave_equip_select():
                 raise ValueError("核对冠位格后未能返回编队编辑页")
@@ -1775,7 +1800,7 @@ class AutoFormationFromChaldea(CustomAction):
             raise ValueError(f"第{index+1}位未确认本人冠位礼装弹窗，无法证明冠位生效")
         try:
             if owner is not None:
-                self._verify_farm_grand_frame(self._shot(), owner["farm_grand"])
+                self._verify_farm_grand_frame(frame, owner["farm_grand"])
                 time.sleep(SCREENSHOT_SETTLE_SECONDS)
                 self._verify_farm_grand_frame(self._shot(), owner["farm_grand"])
         finally:
@@ -2897,7 +2922,7 @@ class AutoFormationFromChaldea(CustomAction):
         # 同从者选择页：礼装列表加载期间不能对同一屏幕坐标重复点击，否则会
         # 直接选中列表中的首个礼装。
         self.controller.post_click(*self._equip_slot_center(slot_index)).wait()
-        state = self._wait_for_equip_entry_state(SELECT_PAGE_ENTER_TIMEOUT_SECONDS)
+        state, _ = self._wait_for_equip_entry_state(SELECT_PAGE_ENTER_TIMEOUT_SECONDS)
         self._last_equip_entry_state = state
         if state == "grand":
             if not self._close_grand_equip_popup("自动编队-关闭冠位礼装弹窗"):
@@ -2927,23 +2952,19 @@ class AutoFormationFromChaldea(CustomAction):
         return None
 
     def _wait_for_equip_entry_state(self, timeout_seconds):
-        """轮询两个目标，要求同一结果连续出现两帧后返回。"""
+        """连续两帧命中同一目标，返回状态及末帧供三槽复核使用。"""
         deadline = time.monotonic() + timeout_seconds
         previous = None
-        consecutive = 0
         while time.monotonic() < deadline:
             if self.context.tasker.stopping:
-                return None
-            state = self._equip_entry_state()
+                break
+            image = self._shot()
+            state = self._equip_entry_state(image) if image is not None else None
             if state is not None and state == previous:
-                consecutive += 1
-                if consecutive >= 2:
-                    return state
-            else:
-                previous = state
-                consecutive = 1 if state is not None else 0
+                return state, image
+            previous = state
             time.sleep(0.4)
-        return None
+        return None, None
 
     def _close_grand_equip_popup(self, pipeline_name):
         """通过单次 ESC/Android Back 关闭冠位礼装弹窗。"""
