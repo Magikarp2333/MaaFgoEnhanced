@@ -32,7 +32,7 @@
 
 ## 本地服务与工坊
 
-本次多实例服务注册 66 项工具。单实例没有多实例列表和调度队列相关的 4 项工具。下表按主要入口列出，同一项只计一次。
+本次多实例服务注册 67 项工具。单实例没有多实例列表和调度队列相关的 4 项工具。下表按主要入口列出，同一项只计一次。
 
 | 主要入口 | 服务工具 |
 | --- | --- |
@@ -40,7 +40,7 @@
 | 方案库和个人 BOX | projects、read_project、favorite、inventory |
 | 个人 BOX → 导入 Chaldea BOX / 养成规划 | 本机工坊 growth，含账号预览、独立档、五套方案、材料与刷本建议 |
 | 工坊文件和草稿 | update_project、create_project、validate、drafts、save_draft、read_draft、export_bbc、import_bbc、import_chaldea |
-| 自动配队和羁绊 | autofill、bond_forecast、farm_weekly、farm_quest、farm_search、farm_cancel、farm_prepare、farm_status |
+| 自动配队和羁绊 | capture_quest、autofill、bond_forecast、farm_weekly、farm_quest、farm_search、farm_cancel、farm_prepare、farm_status |
 | 战斗监控和运行记录 | job_history、preview_recovery、battle_state、capture_battle、estimate_damage |
 | 系统设置 → 资料查询 | search、get_servant、get_equip、get_quest、get_team、search_teams、lookup_bond、catalog、lookup_fgo、training、bond_settings、status_templates、inspect_tactics |
 | 系统设置 → 工坊工具 | workshop_state、write_plan、optimize_bond、compile_workshop、reset_workshop、record_training |

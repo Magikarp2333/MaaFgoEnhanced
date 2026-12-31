@@ -42,6 +42,7 @@ import sys
 sys.path.insert(0, sys.argv[1])
 from modules.farm import quest_catalog
 assert not any(n == 'maa' or n.startswith('battle_editor') for n in sys.modules)
+assert 'modules.formation' not in sys.modules and 'battle.core.models' not in sys.modules
 def offline(path):
     raise AssertionError(path)
 quest_catalog._fetch = offline

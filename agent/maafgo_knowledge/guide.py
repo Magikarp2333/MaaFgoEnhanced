@@ -8,6 +8,11 @@ import re
 import unicodedata
 
 
+# Keep saved task filters working when the display label changes.
+_REPEAT_TASK = "芥雏子学姐连续代打"
+_REPEAT_ALIASES = {"芥学姐连续代打", "🔁芥学姐连续代打", "普通周回"}
+
+
 def _plain(value, limit=420):
     if not isinstance(value, str):
         return ""
@@ -70,6 +75,8 @@ def _score(row, needle):
 def search(tasks, *, query="", task="", page=1, page_size=5):
     """An empty query is a concise table of contents. A task filter uses exact names."""
     needle = _norm(query)
+    if _norm(task) in _REPEAT_ALIASES and _REPEAT_TASK in tasks:
+        task = _REPEAT_TASK
     selected = {name for name, item in tasks.items()
                 if task and _norm(task) in (_norm(name), _norm(item.get("label", "")),
                                             _norm(re.sub(r"^[^\w]+", "", item.get("label", ""))))}

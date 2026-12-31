@@ -2,7 +2,6 @@
 from copy import deepcopy
 
 from ..bond.completion import GRAND_EXTRA_CLASSES, STANDARD_SERVANT_CLASSES
-from ..formation.planner import farm_grand_preset
 from .replay import Rejected
 if __package__ and __package__.endswith(".modules.farm"):
     from ...core.storage import ProjectError
@@ -32,6 +31,8 @@ def check_grand(data):
             or type(stage.get("ap")) is not int or stage["ap"] != 40
             or type(stage.get("stormPods")) is not int or stage["stormPods"] not in (0, 1)):
         raise Rejected("冠位关卡或消耗与已验证的方案不符")
+    # Portable editors can browse the quest catalogue without the formation runtime.
+    from ..formation.planner import farm_grand_preset
     proof = farm_grand_preset(data)
     team = data["team"]
     verify_identity(team["onFieldSvts"] + team["backupSvts"], {"exclude": [], "_grandId": proof["svtId"]})

@@ -428,6 +428,8 @@ class ReferenceTests(unittest.TestCase):
         ids = {row["id"] for row in self.call(query="今天的 90++，多带加成礼装，顺便最大化羁绊")["items"]}
         self.assertTrue({"event", "support-ce", "bond-optimize"} <= ids)
         rows = self.call(task="芥学姐连续代打", page_size=10)["items"]
+        for label in ("普通周回", "普通周回 · 当前关卡（含活动本）"):
+            self.assertEqual(self.call(task=label, page_size=10)["items"], rows)
         self.assertTrue(any("助战、编队或战斗界面" in row["summary"] for row in rows))
         self.assertTrue(all("芥雏子学姐连续代打" in row["tasks"] for row in rows))
         self.assertNotIn("127.0.0.1", str(rows))
