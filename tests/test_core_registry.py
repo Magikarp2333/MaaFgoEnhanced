@@ -15,6 +15,7 @@ from agent.core import registry
 
 
 AGENT = Path(__file__).resolve().parents[1] / "agent"
+ANDROID_ONLY = ("current_quest_action",)
 DESKTOP_ONLY = (
     "bbc_action", "bbc_start", "bbc_stop", "chaldea_import_action", "bbc_to_chaldea_action",
     "battle_editor_action", "bond_flame_once", "bond_replace_once", "merlin_skill_guard", "raid_loot_guard",
@@ -45,8 +46,8 @@ class AgentRegistryTests(unittest.TestCase):
         for platform, setting, expected in (
             ("win32", "", DESKTOP_ONLY + SHARED),
             ("linux", "", DESKTOP_ONLY + SHARED),
-            ("android", "", SHARED),
-            ("win32", "android", SHARED),
+            ("android", "", SHARED + ANDROID_ONLY),
+            ("win32", "android", SHARED + ANDROID_ONLY),
         ):
             with self.subTest(platform=platform, setting=setting), patch.dict(sys.modules, stubs), \
                     patch.object(sys, "platform", platform), patch.object(sys, "path", paths.copy()), \
@@ -92,6 +93,8 @@ else:
     assert not (agent / "battle_editor").exists()
     runpy.run_path(str(agent / "main.py"), run_name="_registration_probe")
     assert not any(name.startswith("battle_editor") for name in sys.modules)
+    from modules.farm.quest_match import BUNDLED, read_index
+    assert read_index(BUNDLED) and BUNDLED.is_relative_to(agent)
 print(json.dumps({
     "actions": sorted(AgentServer._custom_action_holder),
     "recognitions": sorted(AgentServer._custom_recognition_holder),
@@ -114,6 +117,7 @@ print(json.dumps({
 
             source = registrations(AGENT, "source")
             self.assertIn("scan_cn_box", source["actions"])
+            self.assertIn("inspect_current_quest", source["actions"])
             self.assertIn("native_bond_max", source["recognitions"])
             self.assertIn("BondStopLifecycle", source["sinks"])
             self.assertEqual(registrations(packaged, "packaged"), source)

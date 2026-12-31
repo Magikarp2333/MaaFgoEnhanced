@@ -57,14 +57,18 @@ adb devices -l
 
 ## 接入本机 Laplace
 
-DMG 版首次启动后退出 App，在终端运行以下命令，将最后的路径换成本机 fgomaa 目录。选装引擎保存在用户数据目录的 `config/Farm/` 下。
+打开「系统设置 → 通用设置 → Chaldea 与 Laplace」，点「下载源码并编译」。已有 ZIP 时点「编译并加载」。DMG 版内置工具，无需安装 Flutter 或其他客户端。程序在用户数据目录的 `config/Farm/` 下保存源码和编译结果。[查看步骤与校验方式](farm.md#下载源码或安装普通引擎)。
+
+要跟进官方正式版，可在同一窗口开启「自动更新 Chaldea 源码」或点「立即更新源码」。已适配的版本自检通过后启用。若只需要新增的活动本，直接在「普通周回 → 当前关卡」更新关卡目录即可。
+
+已有兼容的本机 fgomaa 目录时，可选择离线安装。DMG 版首次启动后退出 App，在终端运行以下命令，将最后的路径换成本机 fgomaa 目录。
 
 ```sh
 runtime="/Applications/MaaFgo Enhanced.app/Contents/Resources/MaaFgo"
 "$runtime/python/python3" -B "$runtime/tools/install_farm_laplace.py" --mac-source "/实际路径/fgomaa"
 ```
 
-源码版安装器默认查找相邻的 `../fgomaa`，也可用环境变量 `MAAFGO_LAPLACE_SOURCE` 指定来源。只导入匹配版本的引擎、源码、许可和公开资料，不导入原账号。组件校验后放在 `config/Farm/`，源目录移动后仍能运行。单独安装并检查示例关卡可运行以下命令。
+源码版安装器会用本机 Flutter SDK 准备编译工具。需要导入旧版兼容引擎时可用环境变量 `MAAFGO_LAPLACE_SOURCE` 指定来源。仅旧版 MXU 安装模式会自动查找相邻的 `../fgomaa`。只导入匹配版本的引擎、源码、许可和公开资料，不导入原账号。组件校验后放在 `config/Farm/`，源目录移动后仍能运行。单独安装并检查示例关卡可运行以下命令。
 
 ```sh
 .venv/bin/python -B tools/install_farm_laplace.py --mac-source ../fgomaa

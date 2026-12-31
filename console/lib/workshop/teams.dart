@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../session.dart';
+import '../current_quest.dart';
 import '../tasks.dart';
 import '../widgets.dart';
 import 'fields.dart';
@@ -173,7 +174,9 @@ Future<Json?> readShare(
 Future<Json?> commonTeams(BuildContext context, WorkshopModel m) async {
   final grand = await m.tool('grand');
   if (!context.mounted) return null;
-  String tab = 'grand',
+  final scan = canReadQuest(m.workspace);
+  Json? detected;
+  String tab = scan ? 'current' : 'grand',
       job = grand['classes'][0]['id'],
       sort = 'upvotes',
       region =
@@ -204,8 +207,12 @@ Future<Json?> commonTeams(BuildContext context, WorkshopModel m) async {
         ? rows(grand['finale'])
         : quests;
     Future<void> search([int offset = 0]) async {
-      result = await m.tool('teams', {
-        'quest': quest,
+      result = await m.tool(tab == 'current' ? 'currentQuestTeams' : 'teams', {
+        if (tab == 'current') ...{
+          'questId': detected!['questId'],
+          'phase': detected!['phase'],
+        } else
+          'quest': quest,
         if (tab == 'event') ...{'eventId': event, 'region': region},
         'sort': sort,
         'offset': offset,
@@ -215,7 +222,8 @@ Future<Json?> commonTeams(BuildContext context, WorkshopModel m) async {
 
     return stack([
       flow([
-        for (final entry in const {
+        for (final entry in {
+          if (scan) 'current': '当前关卡',
           'grand': '冠位认定战',
           'finale': '终章',
           'event': '活动 Free 本',
@@ -224,12 +232,23 @@ Future<Json?> commonTeams(BuildContext context, WorkshopModel m) async {
             label: Text(entry.value),
             selected: tab == entry.key,
             onSelected: (_) => update(() {
+              if (tab == entry.key) return;
               tab = entry.key;
+              detected = null;
               quest = null;
               reset();
             }),
           ),
       ]),
+      if (tab == 'current')
+        CurrentQuest(
+          m.workspace,
+          onMatch: (row) => update(() {
+            detected = row;
+            quest = row?['questId']?.toString();
+            reset();
+          }),
+        ),
       if (tab == 'grand')
         chooseField(
           '职阶',
@@ -301,19 +320,20 @@ Future<Json?> commonTeams(BuildContext context, WorkshopModel m) async {
           ),
         ],
       ],
-      chooseField<String>(
-        '关卡',
-        quest ?? '',
-        {
-          for (final e in options)
-            '${e['id']}':
-                '${e['spot'] ?? e['level'] ?? ''} ${e['label'] ?? e['name']} ${e['difficulty'] ?? ''}',
-        },
-        (v) => update(() {
-          quest = v;
-          reset();
-        }),
-      ),
+      if (tab != 'current')
+        chooseField<String>(
+          '关卡',
+          quest ?? '',
+          {
+            for (final e in options)
+              '${e['id']}':
+                  '${e['spot'] ?? e['level'] ?? ''} ${e['label'] ?? e['name']} ${e['difficulty'] ?? ''}',
+          },
+          (v) => update(() {
+            quest = v;
+            reset();
+          }),
+        ),
       chooseField(
         '排序',
         sort,

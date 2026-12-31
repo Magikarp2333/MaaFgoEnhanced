@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 
+import cv2
 import maa
 import numpy as np
 from maa.custom_action import CustomAction
@@ -261,6 +262,91 @@ class EntryRoutingTests(unittest.TestCase):
         seen = self.run_graph(nodes, FIRST_BATTLE, [{support}, {MAIN}])
         self.assertEqual(seen, [FIRST_BATTLE, "点击关卡", "全局空节点", "执行进本", "进本流程",
                                 support, MAIN, "执行原生自动战斗", "执行战斗结束_连续出击继续"])
+
+    def test_current_quest_requires_an_already_selected_stage(self):
+        task = json.loads((ROOT / "assets/tasks/原生自动战斗.json").read_bytes())["task"][0]
+        seen = []
+
+        class Record(CustomAction):
+            def run(self, context, argv):
+                seen.append(argv.node_name)
+                return True
+
+        # Keep the real CN/JP template match. Replace only the action that would
+        # start automation and avoid waiting for a transition on these stills.
+        probe = {REPEAT: {"action": {"type": "Custom", "param": {"custom_action": "record"}},
+                          "timeout": 1, "pre_delay": 0, "post_delay": 0}}
+        for server, allowed, rejected in (
+            ("jp", ["strengthening/jp_support_start", "strengthening/jp_formation_start",
+                    "main_story/jp_battle_start"], ["strengthening/jp_list", "interlude/jp_map_locked_free"]),
+            ("cn", ["battle_preset_fallback_cn/main_after_cancel"],
+             ["interlude/cn_list_direct", "interlude/cn_map_free_only_live", "strengthening/cn_download_error"]),
+        ):
+            resource = Resource()
+            resource.use_cpu()
+            for layer in ("base", server):
+                self.assertTrue(resource.post_bundle(ROOT / "assets/resource" / layer).wait().succeeded)
+            resource.register_custom_action("record", Record())
+            controller = MemoryController(np.zeros((720, 1280, 3), dtype=np.uint8))
+            self.assertTrue(controller.post_connection().wait().succeeded)
+            tasker = Tasker()
+            self.assertTrue(tasker.bind(resource, controller))
+            try:
+                for name in allowed + rejected:
+                    with self.subTest(page=name):
+                        seen.clear()
+                        controller.image = cv2.imdecode(np.fromfile(ROOT / f"tests/fixtures/{name}.png", np.uint8), 1)
+                        job = tasker.post_task(task["entry"], [task["pipeline_override"], probe]).wait()
+                        self.assertEqual(job.succeeded, name in allowed)
+                        self.assertEqual(seen, [REPEAT] if name in allowed else [])
+                        self.assertEqual(controller.inputs, 0)
+            finally:
+                tasker.post_stop().wait()
+
+    def test_current_quest_needs_a_new_continue_click_after_every_settlement(self):
+        task = json.loads((ROOT / "assets/tasks/原生自动战斗.json").read_bytes())["task"][0]
+        resource = Resource()
+        resource.use_cpu()
+        self.assertTrue(resource.post_bundle(ROOT / "assets/resource/base").wait().succeeded)
+        seen = []
+
+        class Record(CustomAction):
+            def run(self, context, argv):
+                seen.append(argv.node_name)
+                return True
+
+        resource.register_custom_action("record", Record())
+        resource.register_custom_action("auto_battle_repeat", AutoBattleRepeatAction())
+        controller = MemoryController(np.zeros((720, 1280, 3), dtype=np.uint8))
+        self.assertTrue(controller.post_connection().wait().succeeded)
+        tasker = Tasker()
+        self.assertTrue(tasker.bind(resource, controller))
+        self.addCleanup(lambda: tasker.post_stop().wait())
+        fast = dict(pre_delay=0, post_delay=0, timeout=150, rate_limit=5)
+        direct = {"type": "DirectHit"}
+        record = {"type": "Custom", "param": {"custom_action": "record"}}
+        support, battle, again = "进本-选择助战", "执行原生自动战斗", "连续出击_继续"
+        # Simulate a successful return to the event map after 0, 1 or 2
+        # confirmed continue buttons. Only the last case may reach battle 3.
+        for clicks in (0, 1, 2):
+            with self.subTest(clicks=clicks):
+                seen.clear()
+                override = {
+                    REPEAT: dict(fast, attach={"battle_count": 3}),
+                    FIRST_BATTLE: fast, CONTINUOUS_ENTRY: fast, "执行进本": fast,
+                    "进本流程": dict(fast, next=[support]), SUPPORT_PAGE: dict(fast, recognition=direct),
+                    support: dict(fast, recognition=direct, action=record, next=[]),
+                    battle: dict(fast, action=record, next=[]),
+                    "执行战斗结束_连续出击继续": dict(fast, next=[again, "全局空节点"]),
+                    again: dict(fast, recognition=direct, action=record, next=["全局空节点"],
+                                max_hit=max(1, clicks), enabled=bool(clicks)),
+                    "连续出击-记录初始编队": dict(fast, action={"type": "DoNothing"}),
+                    "执行战斗结束_不回主界面": dict(fast, next=[]),
+                }
+                job = tasker.post_task(task["entry"], [task["pipeline_override"], override]).wait()
+                self.assertEqual(job.succeeded, clicks == 2, seen)
+                self.assertEqual(seen, [support, battle, again] * clicks + [support, battle])
+                self.assertEqual(controller.inputs, 0)
 
     def test_continuous_entry_prioritizes_the_configured_support_on_the_same_frame(self):
         for entry, settlement in ((NEXT_BATTLE, "执行战斗结束_连续出击继续"),

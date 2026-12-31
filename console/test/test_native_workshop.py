@@ -30,6 +30,20 @@ class NativeTests(unittest.TestCase):
         self.service._catalog = self.catalog
         self.call = self.service.handle
 
+    def test_current_teams_uses_local_quest_and_repeatable_phase_only(self):
+        request = {"questId": 93000001, "phase": 3, "sort": "upvotes", "offset": 0}
+        with patch("battle_editor.common_teams.search_common_teams", return_value={"teams": []}) as search:
+            for bad in ({"phase": 1}, {"questId": 333}, {"phase": True}, {"url": "invalid"}):
+                self.assertRaises(ValueError, self.call, "currentQuestTeams", {**request, **bad})
+            search.assert_not_called()
+            self.assertEqual(self.call("currentQuestTeams", request), {"teams": []})
+            search.assert_called_once_with("current-cn-93000001-3", region="CN", sort="upvotes", offset=0,
+                                           resolved_quest={"questIds": [93000001], "phase": 3})
+        with patch("battle_editor.current_quest.refresh_quest_index") as refresh:
+            self.assertRaises(ValueError, self.call, "refreshQuestIndex", {"url": "invalid"})
+            self.assertEqual({"updated": True}, self.call("refreshQuestIndex", {}))
+            refresh.assert_called_once_with(project_root=self.root, force=True)
+
     def test_catalog_has_workshop_metadata(self):
         cat = snapshot(ROOT)
         self.assertTrue(cat["special"])

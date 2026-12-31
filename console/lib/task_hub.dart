@@ -1,0 +1,384 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'configure.dart';
+import 'current_quest.dart';
+import 'jobs.dart';
+import 'project_fields.dart';
+import 'project_schema.dart';
+import 'session.dart';
+import 'tasks.dart';
+import 'widgets.dart';
+
+/// Only the presentation is fixed. Read availability, options and their
+/// dependencies from the current instance, just like the sequence editor.
+const _current = '芥雏子学姐连续代打';
+const _runs = {_current: '当前关卡', '日常战斗': '自由本', '迦勒底之门': '日常本'};
+const _guarded = {Task.strengthen: '挑战强化本', Task.story: '自动推主线（beta）'};
+const _countKey = {Task.strengthen: '强化-挑战次数上限', Task.story: '主线-推进上限'};
+const _daily = {
+  '强化从者': Icons.person_add_alt_1_outlined,
+  '技能升级': Icons.bolt_rounded,
+  '被动升级': Icons.auto_awesome_outlined,
+  '搓丸子': Icons.layers_outlined,
+  '整理礼物盒': Icons.inventory_2_outlined,
+  '种树': Icons.spa_outlined,
+  '素材兑换': Icons.shopping_bag_outlined,
+  '免费友情10连': Icons.people_outline_rounded,
+  '常驻每日1抽': Icons.card_giftcard_outlined,
+  '自动抽护符': Icons.confirmation_number_outlined,
+  '每日1石': Icons.diamond_outlined,
+};
+
+class TaskHub extends StatefulWidget {
+  const TaskHub(
+    this.workspace, {
+    required this.daily,
+    required this.disabled,
+    required this.preview,
+    required this.previewProject,
+    required this.resources,
+    required this.planQuest,
+    super.key,
+  });
+  final Workspace workspace;
+  final bool daily, disabled;
+  final VoidCallback preview, resources;
+  final PreviewJob previewProject;
+  final ValueChanged<Json> planQuest;
+
+  @override
+  State<TaskHub> createState() => _TaskHubState();
+}
+
+class _TaskHubState extends State<TaskHub> {
+  Workspace get w => widget.workspace;
+  late final catalog = ProjectCatalog(w);
+  final available = <String, Json>{};
+  bool loading = true;
+  String? error;
+  ProjectForm? form;
+  String? get name => form?.name;
+  bool get jp => w.device['layer'] == 'jp';
+  bool get ordinary =>
+      !widget.daily &&
+      (form == null ? w.draft.task == Task.battle : _runs.containsKey(name));
+  Iterable<String> get modes => _runs.keys.where(available.containsKey);
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final list = await catalog.tasks();
+      if (!mounted) return;
+      for (final task in list) {
+        if (task['available'] != false) available[task['name']] = task;
+      }
+      if (widget.daily) {
+        final initial = _daily.keys.where(available.containsKey).firstOrNull;
+        if (initial != null) form = project(initial);
+      } else if (w.draft.task == Task.battle &&
+          w.selected == null &&
+          modes.isNotEmpty) {
+        form = project(modes.first);
+      }
+    } catch (e) {
+      error = message(e);
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  // A shortcut starts with a new one-task draft. Only active fields are sent.
+  // BBC has a separate apple selector and stays in the sequence editor.
+  ProjectForm project(String id) => ProjectForm(
+    catalog,
+    available[id]!,
+    initial: {
+      if (!widget.daily) ...{
+        'battle_mode': 'native',
+        '主线-战斗方式': 'native',
+        'Free-战斗方式': 'native',
+        '吃苹果': 'none',
+        '铜苹果一次拉满': 'No',
+        '消耗完后吃其他苹果': 'No',
+        '原生自动战斗是否使用茶壶': 'No',
+        '原生自动战斗风暴罐保护': 'No',
+        '幕间-挑战次数上限': 1,
+        '强化-挑战次数上限': 1,
+        '主线-推进上限': 1,
+        'Free-战斗上限': 1,
+      },
+    },
+  );
+
+  void select(Object entry) {
+    if (entry == (name ?? w.draft.task)) return;
+    setState(() {
+      w.clearLimits();
+      final draft = w.draft;
+      if (entry is Task) {
+        // Changes between quick and detailed controls keep the same count.
+        // Switching to another task must not inherit a large repeat count.
+        final same = form != null && name == _guarded[entry];
+        draft.count = same
+            ? int.tryParse('${form!.values[_countKey[entry]]}') ?? 1
+            : 1;
+        draft.task = entry;
+        form = null;
+      } else {
+        final detail = form == null && _guarded[draft.task] == entry;
+        form = project(entry as String);
+        if (detail) {
+          form!.values[_countKey[draft.task]!] = draft.count;
+          form!.values['关前满绊处理'] = draft.bond;
+        } else {
+          draft.count = 1;
+        }
+        if (_runs.containsKey(entry)) draft.task = Task.battle;
+      }
+    });
+  }
+
+  Widget menu(bool compact) {
+    final items = <(Object, String, IconData)>[];
+    void native(String id, IconData icon) {
+      final task = available[id];
+      if (task != null) items.add((id, projectLabel(task), icon));
+    }
+
+    void quick(Task t, [String? title]) {
+      items.add((t, title ?? t.label, taskIcons[t]!.$1));
+    }
+
+    if (widget.daily) {
+      _daily.forEach(native);
+    } else {
+      quick(Task.battle, modes.isEmpty ? null : '普通周回');
+      if (jp) {
+        native(_guarded[Task.strengthen]!, taskIcons[Task.strengthen]!.$1);
+      } else {
+        quick(
+          Task.strengthen,
+          available.containsKey(_guarded[Task.strengthen]) ? '自动打强化本' : null,
+        );
+      }
+      native('自动幕间副本', Icons.menu_book_rounded);
+      if (jp) {
+        native(_guarded[Task.story]!, taskIcons[Task.story]!.$1);
+      } else {
+        quick(
+          Task.story,
+          available.containsKey(_guarded[Task.story]) ? '自动推主线' : null,
+        );
+      }
+      native('自动清free本', Icons.explore_outlined);
+      if (!jp) {
+        quick(Task.weekly);
+        quick(Task.rotate);
+      }
+      quick(Task.formation, '仅编队');
+      if (!jp) quick(Task.scan);
+    }
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        final columns = compact ? (box.maxWidth / 135).floor().clamp(2, 4) : 1;
+        return Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            for (final (id, title, icon) in items)
+              SizedBox(
+                width: (box.maxWidth - (columns - 1) * 6) / columns,
+                child: Builder(
+                  builder: (context) {
+                    final selected = id == Task.battle
+                        ? ordinary
+                        : id == (name ?? w.draft.task) ||
+                              id is Task &&
+                                  name != null &&
+                                  _guarded[id] == name;
+                    return Tile(
+                      selected: selected,
+                      padding: compact ? 8 : 12,
+                      tap: widget.disabled
+                          ? null
+                          : () {
+                              if (selected) return;
+                              if (id == Task.battle &&
+                                  modes.isNotEmpty &&
+                                  w.selected == null) {
+                                select(modes.first);
+                              } else {
+                                select(id);
+                              }
+                            },
+                      child: Row(
+                        children: [
+                          if (!compact || box.maxWidth / columns >= 136) ...[
+                            Icon(icon, size: 19, color: selected ? sea : muted),
+                            const SizedBox(width: 8),
+                          ],
+                          Expanded(
+                            child: Text(
+                              title,
+                              maxLines: 2,
+                              style: strong.copyWith(
+                                color: selected ? sea : ink,
+                              ),
+                            ),
+                          ),
+                          if (selected && !compact)
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              color: sea,
+                              size: 18,
+                            ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget settings() {
+    final active = form;
+    final guarded = _guarded[w.draft.task];
+    final canSwitch =
+        !jp &&
+        guarded != null &&
+        available.containsKey(guarded) &&
+        (active == null || active.name == guarded);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (ordinary && modes.isNotEmpty) ...[
+          Wrap(
+            spacing: 5,
+            runSpacing: 4,
+            children: [
+              for (final (Object id, title) in [
+                for (final key in modes) (key, _runs[key]!),
+                (Task.battle, '已存方案'),
+              ])
+                Tile(
+                  selected: (name ?? Task.battle) == id,
+                  tap: widget.disabled ? null : () => select(id),
+                  padding: 10,
+                  child: Text(
+                    title,
+                    style: strong.copyWith(
+                      color: (name ?? Task.battle) == id ? sea : muted,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const Divider(height: 22),
+        ] else ...[
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  active == null
+                      ? w.draft.task.label
+                      : projectLabel(active.task),
+                  style: heading,
+                ),
+              ),
+              if (canSwitch)
+                TextButton(
+                  onPressed: widget.disabled
+                      ? null
+                      : () => select(active == null ? guarded : w.draft.task),
+                  child: Text(active == null ? '详细设置' : '快速设置'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (active?.name == _current && canReadQuest(w)) ...[
+          CurrentQuest(
+            w,
+            key: ValueKey((w, w.device['device'], w.device['window'])),
+            ordinary: true,
+            enabled: !widget.disabled,
+            onPlan: (match) => widget.planQuest({
+              ...match,
+              'runs': int.tryParse('${active!.values['原生自动战斗次数']}') ?? 1,
+            }),
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (active == null)
+          Configure(
+            w,
+            widget.disabled ? null : widget.preview,
+            onResources: widget.resources,
+            key: ValueKey(w.draft.task),
+          )
+        else
+          quickProjectFields(
+            active,
+            widget.disabled
+                ? null
+                : (step) => widget.previewProject(
+                    projectRequest([step], [active.task]),
+                  ),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (loading) return const LinearProgressIndicator();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (error != null) ...[
+          Row(
+            children: [
+              Expanded(child: Text('读取任务目录失败，$error', style: caption)),
+              TextButton(onPressed: load, child: const Text('重试')),
+            ],
+          ),
+          gap,
+        ],
+        if (widget.daily && form == null && error == null)
+          const Panel(Blank('当前实例没有可用的养成任务')),
+        if (!widget.daily || form != null)
+          LayoutBuilder(
+            builder: (_, box) {
+              final compact = box.maxWidth < 700;
+              final nav = Panel(menu(compact), padding: 10);
+              final detail = Panel(settings(), padding: compact ? 14 : 20);
+              return compact
+                  ? Column(children: [nav, gap, detail])
+                  : Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(width: 202, child: nav),
+                        const SizedBox(width: 16),
+                        Expanded(child: detail),
+                      ],
+                    );
+            },
+          ),
+      ],
+    );
+  }
+}

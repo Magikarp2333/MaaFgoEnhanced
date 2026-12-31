@@ -36,6 +36,7 @@ python -B -X utf8 agent/project_mcp.py
 | 任务历史 | `job_history`、`preview_recovery` | 核对原生任务、调度票据、结算进度与剩余场次。不会自动重放 |
 | [御主周常选本](weekly-vision.md) | `farm_weekly` | 离线计算国服 Free 本路线、AP 与未覆盖目标 |
 | 国服 BOX 周回 | `farm_quest`、`farm_search`、`farm_status`、`farm_cancel`、`farm_prepare` | 选关、配队搜索、验证与保存 |
+| 国服当前关卡 | `capture_quest` | 仅在获得读取许可、设备空闲时读取一帧，在本机匹配唯一的关卡卡片或「任务开始」确认框。不点击、不保存截图、不联网。只有 `status=matched` 时才可将 `questId` 和 `phase` 传给配队工具。多实例需指定 `instance` |
 | 原生任务 | `preview_job`、`start_job`、`status`、`pause`、`resume`、`stop`、`start` | 由本工程 Agent 执行，旧工具 start 仍可直接按作业版本启动周回 |
 | [战斗观察](battle-state.md) | `battle_state`、`capture_battle` | 前者查询原生任务最近的身份、血量、技能、目标和手牌，后者仅在空闲时从已绑定的设备采集一帧 |
 | 多实例专用 | `instances`、`enqueue_job`、`queue_status`、`cancel_queued` | 列出绑定、限并发排队、查看运行和最近结果、撤销未下发计划 |

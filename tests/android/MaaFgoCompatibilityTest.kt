@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.domain.*
 import com.aliothmoon.maafw.runner.RunPlanBuilder
 import com.aliothmoon.maafw.runner.RunPlanResult
 import com.aliothmoon.maafw.runner.RuntimeTask
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -50,6 +51,31 @@ class MaaFgoCompatibilityTest {
         // 同时要求 JSON boolean，避免字符串 "false" 被 Python 当作真值。
         val writes = attachPatches(task, node).mapNotNull { it[key] }
         assertEquals("$node.$key 的有序写入不正确", listOf(JsonPrimitive(expected)), writes)
+    }
+
+    @Test fun farmControlsCompileTenRunsAndGoldOnlyWhileDisabledIgnoresStaleFallback() {
+        val definition = definition()
+        val controls = listOf("原生自动战斗次数", "吃苹果")
+        val repeat = "原生自动战斗_多次入口"
+        fun refillRoutes(task: RuntimeTask) =
+            task.pipelineOverrides.mapNotNull { it["全局-战前吃体力"]?.jsonObject?.get("next") }
+
+        for (name in listOf("日常战斗", "迦勒底之门", "芥雏子学姐连续代打", "直接bbc战斗")) {
+            val task = requireNotNull(definition.task(name))
+            assertTrue("$name 缺少顶层次数和补体设置", controls in task.optionNames.windowed(2))
+            val off = compile(
+                definition, name, mapOf("消耗完后吃其他苹果" to OptionValue.SingleCase("Yes")),
+            ).plan.tasks.single()
+            assertTrue(refillRoutes(off).isEmpty())
+            assertEquals(listOf(JsonPrimitive(1)), attachPatches(off, repeat).mapNotNull { it["battle_count"] })
+            val values = mapOf(
+                "原生自动战斗次数" to OptionValue.Inputs(mapOf("battle_count" to "10")),
+                "吃苹果" to OptionValue.SingleCase("gold"),
+            )
+            val gold = compile(definition, name, values).plan.tasks.single()
+            assertEquals(listOf(JsonPrimitive(10)), attachPatches(gold, repeat).mapNotNull { it["battle_count"] })
+            assertEquals(listOf(JsonArray(listOf(JsonPrimitive("全局-吃体力选择金")))), refillRoutes(gold))
+        }
     }
 
     @Test fun sixFileListsKeepIconsDefaultsAndAgentFilenames() {

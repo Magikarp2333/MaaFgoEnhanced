@@ -519,6 +519,17 @@ class Backend(Endpoint):
                 status = run_history.read(self.runner, args["runId"])
                 return {**battle_state(status, args), "archived": True, "stale": True}
             return battle_state(status, args)
+        if name == "capture_quest":
+            if self.runner.layer != "cn":
+                raise ValueError("关卡资料匹配仅支持国服，日服可以直接周回当前关卡。")
+            from battle_editor.current_quest_screen import capture_quest_screen
+            from battle_editor.current_quest import resolve_current_quest
+            frame = capture_quest_screen(self.runner)
+            if not frame["lines"]:
+                return {"screen": frame["screen"], "status": "unknown", "message": frame["message"]}
+            # No OCR text leaves the device worker. Network refreshes run separately.
+            result = resolve_current_quest(frame["lines"], project_root=self.root, offline=True)
+            return {**result, "screen": frame["screen"]}
         if name == "capture_battle":
             from battle_editor.battle_probe import capture_battle
             return capture_battle(self.runner, **({"run_id": args["runId"]} if args else {}))

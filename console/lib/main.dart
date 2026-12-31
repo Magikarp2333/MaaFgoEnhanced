@@ -22,8 +22,10 @@ import 'landscape.dart';
 import 'library.dart';
 import 'session.dart';
 import 'tasks.dart';
+import 'task_hub.dart';
 import 'widgets.dart';
 import 'workshop/model.dart';
+import 'workshop/tools.dart' show farmTeam;
 import 'workshop/workshop.dart';
 
 void main(List<String> args) => runApp(
@@ -63,6 +65,18 @@ enum PageId {
 
   const PageId(this.title, this.icon);
   final String title;
+  final IconData icon;
+}
+
+enum TaskTab {
+  battle('战斗', Icons.sports_esports_outlined),
+  daily('日常养成', Icons.spa_outlined),
+  sequence('任务编排', Icons.playlist_add_check),
+  advanced('活动与高级', Icons.explore_outlined),
+  queue('调度队列', Icons.low_priority_rounded);
+
+  const TaskTab(this.label, this.icon);
+  final String label;
   final IconData icon;
 }
 
@@ -157,7 +171,7 @@ class _ConsoleState extends State<Console> {
   bool showEquips = false;
   Workspace get w => devices[index];
   PageId page = PageId.tasks;
-  int taskTab = 0;
+  TaskTab taskTab = TaskTab.battle;
   bool loading = true, action = false, polling = false, editor = false;
   String? error;
   bool get effectiveBusy =>
@@ -513,7 +527,7 @@ class _ConsoleState extends State<Console> {
       if (mounted) {
         toast(context, '${target.name}  ·  ${labelOf(result['status'])}');
         setState(() {
-          taskTab = 0;
+          taskTab = TaskTab.battle;
           page = PageId.tasks;
         });
       }
@@ -566,7 +580,7 @@ class _ConsoleState extends State<Console> {
         devices.clear();
         books.clear();
         page = PageId.tasks;
-        taskTab = 0;
+        taskTab = TaskTab.battle;
         await connect(preferredAlias: previousAlias);
       }
     } catch (e) {
@@ -599,8 +613,32 @@ class _ConsoleState extends State<Console> {
     if (mounted) navigate(PageId.workshop);
   }
 
+  Future<void> planQuest(Json match) async {
+    if (loading || action || editor) return;
+    final selected = w, target = book;
+    setState(() => action = true);
+    Json? request;
+    try {
+      await target.loadCatalog();
+      await target.loadPreferences();
+      if (!mounted || selected != w) return;
+      request = await farmTeam(context, target, step: match);
+    } catch (e) {
+      if (mounted) toast(context, message(e));
+    } finally {
+      if (mounted) setState(() => action = false);
+    }
+    if (!mounted || selected != w || request == null) return;
+    if (request['name'] != null) {
+      await workshop(request);
+    } else {
+      openPrepared(request);
+    }
+  }
+
   void usePlan() {
     final draft = w.draft;
+    w.clearLimits();
     draft.task = Task.battle;
     draft.project = book.source;
     draft.useCurrent = members(book.document).every((m) => m == null);
@@ -617,7 +655,7 @@ class _ConsoleState extends State<Console> {
     if (editor || action) return;
     if (scroll.hasClients) scroll.jumpTo(0);
     setState(() {
-      if (target == PageId.tasks) taskTab = 0;
+      if (target == PageId.tasks) taskTab = TaskTab.battle;
       page = target;
     });
   }
@@ -893,8 +931,8 @@ class _ConsoleState extends State<Console> {
     child: CustomPaint(
       painter: const Skyline(),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 21),
-        constraints: const BoxConstraints(minHeight: 154),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        constraints: const BoxConstraints(minHeight: 112),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisAlignment: MainAxisAlignment.center,
@@ -931,7 +969,7 @@ class _ConsoleState extends State<Console> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 10),
             Wrap(
               spacing: 18,
               runSpacing: 4,
@@ -1048,7 +1086,7 @@ class _ConsoleState extends State<Console> {
             Expanded(child: Text('最近运行', style: heading)),
             TextButton(
               onPressed: () => navigate(PageId.history),
-              child: const Text('查看全部  ›'),
+              child: const Text('查看全部'),
             ),
           ],
         ),
@@ -1088,37 +1126,30 @@ class _ConsoleState extends State<Console> {
           ),
           gap,
         ],
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final left = running(w.device) || pending(w.device)
-                ? live()
-                : Configure(
-                    w,
-                    loading || action || error != null ? null : preview,
-                    onResources: () => navigate(PageId.resources),
-                    key: ValueKey(w.alias),
-                  );
-            if (constraints.maxWidth < 816) {
-              return Column(children: [left, gap, recent()]);
-            }
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(flex: 60, child: left),
-                const SizedBox(width: 20),
-                Expanded(flex: 40, child: recent()),
-              ],
-            );
-          },
-        ),
+        if (running(w.device) || pending(w.device))
+          live()
+        else
+          TaskHub(
+            w,
+            key: ValueKey((w, w.lastRequestId, taskTab, w.device['layer'])),
+            daily: taskTab == TaskTab.daily,
+            disabled: loading || action || error != null,
+            preview: preview,
+            previewProject: previewRequest,
+            planQuest: planQuest,
+            resources: () => navigate(PageId.resources),
+          ),
+        gap,
+        recent(),
         gap,
       ],
     ),
   );
 
   Widget taskCenter() {
-    const labels = ['常用任务', '任务编排', '活动与高级', '调度队列'];
-    final current = taskTab == 3 && !w.multi ? 0 : taskTab;
+    final current = taskTab == TaskTab.queue && !w.multi
+        ? TaskTab.battle
+        : taskTab;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1126,34 +1157,36 @@ class _ConsoleState extends State<Console> {
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
-              for (final (i, label) in labels.indexed)
-                if (i != 3 || w.multi)
+              for (final tab in TaskTab.values)
+                if (tab != TaskTab.queue || w.multi)
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
                     child: Tile(
-                      tap: () => setState(() => taskTab = i),
+                      tap: action
+                          ? null
+                          : () {
+                              if (tab == current) return;
+                              if (scroll.hasClients) scroll.jumpTo(0);
+                              if (current == TaskTab.battle) w.clearLimits();
+                              setState(() => taskTab = tab);
+                            },
                       padding: 10,
-                      selected: current == i,
+                      selected: current == tab,
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (MediaQuery.sizeOf(context).width > 670) ...[
                             Icon(
-                              const [
-                                Icons.grid_view_rounded,
-                                Icons.playlist_add_check,
-                                Icons.explore_outlined,
-                                Icons.low_priority_rounded,
-                              ][i],
+                              tab.icon,
                               size: 17,
-                              color: current == i ? sea : muted,
+                              color: current == tab ? sea : muted,
                             ),
                             const SizedBox(width: 6),
                           ],
                           Text(
-                            label,
+                            tab.label,
                             style: strong.copyWith(
-                              color: current == i ? sea : muted,
+                              color: current == tab ? sea : muted,
                             ),
                           ),
                         ],
@@ -1166,19 +1199,19 @@ class _ConsoleState extends State<Console> {
         const SizedBox(height: 14),
         Expanded(
           child: switch (current) {
-            1 => ProjectTasks(
+            TaskTab.sequence => ProjectTasks(
               w,
               preview: previewRequest,
               openWorkshop: () => workshop(),
               key: ValueKey(revision),
             ),
-            2 => NativeJobs(
+            TaskTab.advanced => NativeJobs(
               w,
               previewRequest,
-              () => setState(() => taskTab = 1),
+              () => setState(() => taskTab = TaskTab.sequence),
             ),
-            3 => QueuePanel(w, poll),
-            _ => dashboard(),
+            TaskTab.queue => QueuePanel(w, poll),
+            TaskTab.battle || TaskTab.daily => dashboard(),
           },
         ),
       ],
@@ -1198,32 +1231,37 @@ class _ConsoleState extends State<Console> {
     }
   }
 
+  void openPrepared(Json request) {
+    final kind = request['kind'] as String;
+    w.forms['job-$kind'] = copyJson(request['options']);
+    navigate(PageId.tasks);
+    setState(() => taskTab = TaskTab.advanced);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || page != PageId.tasks || taskTab != TaskTab.advanced) {
+        return;
+      }
+      final selected = w;
+      final req = await configureJob(context, selected, kind);
+      if (req != null && mounted && w == selected) {
+        await previewRequest(req);
+      }
+    });
+  }
+
   Widget body() => switch (page) {
     PageId.tasks => taskCenter(),
     PageId.workshop => Workshop(
       book,
       key: ValueKey(workshopRevision),
       onUse: usePlan,
-      onPrepared: (request) {
-        final kind = request['kind'] as String;
-        w.forms['job-$kind'] = copyJson(request['options']);
-        navigate(PageId.tasks);
-        setState(() => taskTab = 2);
-        WidgetsBinding.instance.addPostFrameCallback((_) async {
-          if (!mounted || page != PageId.tasks || taskTab != 2) return;
-          final selected = w;
-          final req = await configureJob(context, selected, kind);
-          if (req != null && mounted && w == selected) {
-            await previewRequest(req);
-          }
-        });
-      },
+      onPrepared: openPrepared,
       lock: (b) {
         if (mounted) setState(() => editor = b);
       },
     ),
     PageId.plans => Library(w, (item) {
       final d = w.draft;
+      if (w.limitsFor(item) == null) w.clearLimits();
       d.project = item['name'];
       d.useCurrent = false;
       if (!d.task.usesProject) d.task = Task.battle;
@@ -1232,6 +1270,7 @@ class _ConsoleState extends State<Console> {
     PageId.box => BoxBrowser(
       w,
       () {
+        w.clearLimits();
         w.draft.task = Task.scan;
         navigate(PageId.tasks);
       },
@@ -1246,7 +1285,7 @@ class _ConsoleState extends State<Console> {
       navigate: (label) {
         if (label == '调度队列') {
           navigate(PageId.tasks);
-          setState(() => taskTab = 3);
+          setState(() => taskTab = TaskTab.queue);
         } else {
           navigate(
             PageId.values.where((p) => p.title == label).firstOrNull ??

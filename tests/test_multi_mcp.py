@@ -57,6 +57,14 @@ class QueueTests(unittest.TestCase):
         row = self.call("preview_job", {"instance": alias, "kind": "inventory"})
         return {"instance": alias, "planId": row["planId"]}
 
+    def test_quest_capture_respects_admission_and_queued_ownership(self):
+        self.server()
+        self.call("start_job", self.plan("a"))
+        self.call("enqueue_job", self.plan("b"))
+        for alias, error in (("a", "空闲"), ("b", "排队"), ("c", "空闲")):
+            with self.assertRaisesRegex(ValueError, error):
+                self.call("capture_quest", {"instance": alias})
+
     def test_discovery_and_target_validation(self):
         self.server()
         tools = {r["name"]: r["inputSchema"] for r in self.server_api.tools("2025-06-18")}

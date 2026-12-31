@@ -218,6 +218,7 @@ class AndroidApkTests(unittest.TestCase):
         repeat = "agent/custom/auto_battle_repeat_action.py"
         executor = "agent/battle/execution/executor.py"
         common = {skill_file: b'[["704700",1]]', repeat: b"repeat", "interface.json": b"{}",
+                 **{path: b"quest" for path in build.QUEST_FILES},
                  executor: b"executor",
                  "agent/custom/support_action.py": b"support",
                  "agent/support_ce.py": b"resolver",
@@ -263,7 +264,7 @@ class AndroidApkTests(unittest.TestCase):
                         validate(agent)
                     files[f"lib/{abi}/libncnn.so"] = b"lib"
                     for path in (repeat, skill_file, executor, "resource/SupportCE/manifest.json",
-                                 "interface.json", *models):
+                                 "interface.json", *models, *build.QUEST_FILES):
                         with self.assertRaisesRegex(RuntimeError, path):
                             validate({**agent, path: b"old"})
                         missing = {k: v for k, v in agent.items() if k != path}
@@ -319,6 +320,102 @@ class AndroidNcnnTests(unittest.TestCase):
 
 
 class AndroidInterfaceTests(unittest.TestCase):
+    def test_quest_lookup_is_a_standalone_cn_action_next_to_current_quest_on_android_only(self):
+        assets = ROOT / "assets"
+        source = android.load_interface(assets)
+        phone = android.adapt_interface(source, assets)
+        self.assertNotIn("识别当前关卡", [task["name"] for task in source["task"]])
+        first, lookup = phone["task"][:2]
+        self.assertEqual(first["name"], "芥雏子学姐连续代打")
+        self.assertEqual(lookup["name"], "识别当前关卡")
+        self.assertEqual(lookup["group"], first["group"])
+        self.assertEqual(lookup["controller"], first["controller"])
+        self.assertEqual(lookup["resource"], ["B服(小米/应用宝服)"])
+        self.assertEqual(lookup["option"], ["联网更新活动关卡"])
+        self.assertNotIn("联网更新活动关卡", first["option"])
+        self.assertNotIn("联网更新活动关卡", source["option"])
+        option = phone["option"]["联网更新活动关卡"]
+        self.assertEqual((option["type"], option["default_case"]), ("switch", "No"))
+        self.assertEqual({c["name"]: c["pipeline_override"] for c in option["cases"]}, {
+            "No": {"识别当前关卡": {"attach": {"refresh_quest_index": False}}},
+            "Yes": {"识别当前关卡": {"attach": {"refresh_quest_index": True}}},
+        })
+        self.assertIn("switch", android.compatibility_report(source, phone)["option_types"])
+        self.assertNotIn("pipeline_override", lookup)
+        node = android.QUEST_LOOKUP_PIPELINE[lookup["entry"]]
+        self.assertIs(node["attach"]["refresh_quest_index"], False)
+        self.assertEqual(node["action"], {"type": "Custom", "param": {"custom_action": "inspect_current_quest"}})
+        self.assertEqual(node["next"], [])
+        self.assertEqual(node["on_error"], [])
+
+    def test_current_quest_is_first_and_cannot_select_an_event_list_row(self):
+        assets = ROOT / "assets"
+        source = android.load_interface(assets)
+        for catalog in (source, android.adapt_interface(source, assets)):
+            tasks = {task["name"]: task for task in catalog["task"]}
+            first = next(iter(tasks.values()))
+            self.assertEqual(first["name"], "芥雏子学姐连续代打")
+            self.assertIn("活动本", first["label"])
+            self.assertTrue({"日常战斗", "迦勒底之门", "大活动", "小活动"} <= tasks.keys())
+            self.assertEqual(first["option"][:2], ["原生自动战斗次数", "吃苹果"])
+            self.assertTrue({"chapter", "chaldea_gate_quest_type", "活动处于主界面第几个"}
+                            .isdisjoint(first["option"]))
+            patch = first["pipeline_override"]
+            self.assertIs(patch[first["entry"]]["attach"]["current_quest_only"], True)
+            self.assertFalse(patch["点击关卡"]["enabled"])
+            self.assertFalse(patch["羁绊换人-重进原关卡"]["enabled"])
+            self.assertEqual(patch["连续出击-进本轮询"]["next"], [
+                "[JumpBack]全局-战前吃体力", "连续出击-助战界面",
+                "进本-队伍确认", "进本-战斗主界面已出现", "[JumpBack]进本-关闭告知弹窗",
+            ])
+
+    def test_farm_controls_follow_the_selected_stage_without_changing_dispatch(self):
+        assets = ROOT / "assets"
+        source = android.load_interface(assets)
+        mobile = android.adapt_interface(source, assets)
+        tasks = {task["name"]: task for task in mobile["task"]}
+        controls = ["原生自动战斗次数", "吃苹果"]
+        for name, selectors in (("日常战斗", ["chapter"]), ("迦勒底之门", ["chaldea_gate_quest_type"]),
+                                ("芥雏子学姐连续代打", []), ("直接bbc战斗", [])):
+            with self.subTest(task=name):
+                refs = tasks[name]["option"]
+                self.assertEqual(refs[:len(selectors) + 2], selectors + controls)
+                self.assertEqual(refs.count(controls[0]), 1)
+                self.assertEqual(refs.count(controls[1]), 1)
+
+        mode = mobile["option"]["battle_mode"]["cases"][0]
+        original = next(c for c in source["option"]["battle_mode"]["cases"] if c["name"] == "native")
+        self.assertEqual(mode["pipeline_override"], original["pipeline_override"])
+        self.assertEqual(mode["option"], [key for key in original["option"] if key not in controls])
+        for task in tasks.values():
+            refs = task.get("option", [])
+            if "battle_mode" in refs:
+                self.assertLess(refs.index("吃苹果"), refs.index("battle_mode"))
+        for name, selector in (("自动推主线（beta）", "主线-战斗方式"), ("自动清free本", "Free-战斗方式")):
+            refs = tasks[name]["option"]
+            self.assertLess(refs.index("吃苹果"), refs.index(selector))
+            self.assertNotIn("原生自动战斗次数", refs)
+            self.assertNotIn("吃苹果", mobile["option"][selector]["cases"][0]["option"])
+
+        gate = "chaldea_gate_quest_type"
+        self.assertEqual(tasks["迦勒底之门"]["option"], [gate, *controls, "team_index", "battle_mode"])
+        for kind in mobile["option"][gate]["cases"]:
+            original = next(c for c in source["option"][gate]["cases"] if c["name"] == kind["name"])
+            self.assertEqual(kind["option"] + ["team_index", "battle_mode"], original["option"])
+            self.assertEqual(kind.get("pipeline_override"), original.get("pipeline_override"))
+
+    def test_non_battle_gate_branch_does_not_gain_resource_controls(self):
+        source = android.load_interface(ROOT / "assets")
+        gate = "chaldea_gate_quest_type"
+        source["option"][gate]["cases"].append({"name": "仅导航"})
+        result = android.adapt_interface(source, ROOT / "assets")
+        task = next(t for t in result["task"] if t["name"] == "迦勒底之门")
+        self.assertEqual(task["option"], [gate])
+        cases = result["option"][gate]["cases"]
+        self.assertNotIn("option", cases[-1])
+        for case in cases[:-1]:
+            self.assertEqual(case["option"][-4:], ["原生自动战斗次数", "吃苹果", "team_index", "battle_mode"])
+
     def test_support_and_enhancement_cover_every_selectable_servant_once(self):
         from servant_aliases import selectable_servants
         from generate_support_servant_options import CLASS_KEYS
@@ -854,9 +951,10 @@ class AndroidInterfaceTests(unittest.TestCase):
                 self.assertNotIn("doc", tasks[name])
                 text = (ROOT / path).read_text(encoding="utf-8-sig")
                 self.assertTrue(tasks[name]["description"].endswith("\n\n" + text))
+        self.assertEqual(converted["option"].keys() - source["option"].keys(), {"联网更新活动关卡"})
         for name, option in converted["option"].items():
             self.assertIn(option.get("type", "select"), android.ANDROID_OPTION_TYPES)
-            if source["option"][name].get("type") != "scan_select":
+            if source["option"].get(name, {}).get("type") != "scan_select":
                 continue
             for case in option["cases"]:
                 self.assertTrue((ROOT / "assets" / case["icon"]).is_file())
@@ -876,10 +974,12 @@ class AndroidInterfaceTests(unittest.TestCase):
 
         def settings(interface):
             tasks = {item["entry"]: item for item in interface["task"] if "entry" in item}
-            self.assertIn("主线-战斗方式", tasks["自动推主线调度"]["option"])
+            story = tasks["自动推主线调度"]["option"]
+            self.assertIn("主线-战斗方式", story)
             cases = interface["option"]["主线-战斗方式"]["cases"]
             native = next(c for c in cases if c["name"] == "native")
-            return native["option"], tasks["挑战强化本调度"]["option"]
+            promoted = [name for name in story if name == "吃苹果"]
+            return promoted + native["option"], tasks["挑战强化本调度"]["option"]
 
         teapot = "原生自动战斗是否使用茶壶"
         storm = "原生自动战斗风暴罐保护"

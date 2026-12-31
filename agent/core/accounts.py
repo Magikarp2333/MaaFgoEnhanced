@@ -20,7 +20,7 @@ POINTER = "config/BoxAccounts/active-cn.json"
 PERSONAL_FILES = (
     "Inventory/player_servants.json", "Inventory/player_equips.json",
     "Inventory/box_cn.json", "Inventory/box_run_cn.json",
-    "BattleEditor/ai-team/training.json", "Farm/CN/box.json", "Farm/CN/overrides.json",
+    "BattleEditor/ai-team/training.json", "Farm/CN/box.json", "Farm/CN/overrides.json", "Farm/CN/growth.json",
 )
 
 

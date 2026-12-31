@@ -26,6 +26,78 @@ def fixture(pins, folder):
     return {name: hashlib.sha256(name.encode()).hexdigest() for name in pins}
 
 
+class QuestRefreshTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.public = laplace.PublicData(self.root, offline=True)
+        self.cn = self.public.home / "public/CN/quest/94999377_1.json"
+        self.jp = self.public.home / "public/JP/quest/94999377_1.json"
+        self.meta = dict(id=94999377, phase=1, type="event", name="新活动", bond=50,
+                         afterClear="repeatLast", stages=[dict(wave=1, enemies=[])])
+        enemy = dict(deck="enemy", svt={"className": "saber"}, hp=321)
+        self.full = dict(self.meta, stages=[dict(wave=1, enemies=[enemy])], enemyHash="sample")
+        self.fetch = self.enterContext(patch.object(laplace, "urlopen", side_effect=AssertionError("unexpected")))
+        self.clock = self.enterContext(patch.object(laplace.time, "monotonic", return_value=1000))
+
+    def online(self):
+        return laplace.PublicData(self.root)
+
+    def test_shipped_metadata_refreshes_to_profile_only_and_invalidates_jp_confirmation(self):
+        bundled = self.public.release / "public/CN/quest/94999377_1.json"
+        write(bundled, json.dumps(self.meta))
+        write(self.jp, json.dumps(dict(self.full, closedAt=1)))
+        self.assertEqual(self.public.quest(94999377, 1, "sample")[1], "JP")
+        self.fetch.side_effect = [io.BytesIO(json.dumps(self.full).encode())]
+        with self.assertRaisesRegex(laplace.Rejected, "移除 jpEnemyHash"):
+            self.online().quest(94999377, 1, "sample")
+        self.assertEqual(self.online().quest(94999377, 1), (self.full, "CN"))
+        self.assertEqual(laplace.PublicData(self.root, offline=True).quest(94999377, 1), (self.full, "CN"))
+        self.assertEqual(json.loads(bundled.read_bytes()), self.meta)
+        self.assertEqual(json.loads(self.cn.read_bytes()), self.full)
+        self.assertEqual(self.fetch.call_count, 1)
+        self.assertTrue(self.fetch.call_args.args[0].endswith("/nice/CN/quest/94999377/1"))
+
+    def test_failed_refresh_preserves_cache_and_requires_matching_jp_hash(self):
+        write(self.cn, json.dumps(self.meta))
+        write(self.jp, json.dumps(dict(self.full, closedAt=1)))
+        original = self.cn.read_bytes()
+        self.fetch.side_effect = [TimeoutError(), io.BytesIO(b"bad"),
+                                  io.BytesIO(json.dumps(dict(self.full, phase=2)).encode()),
+                                  io.BytesIO(json.dumps(dict(self.full, id=4)).encode())]
+        for step in range(4):
+            self.clock.return_value += laplace.EVENT_CACHE_SECONDS
+            self.assertTrue(self.online().describe(94999377, 1)["needsJpEnemyHash"])
+            with self.assertRaisesRegex(laplace.Rejected, "jpEnemyHash=sample"):
+                self.online().quest(94999377, 1, "wrong")
+            self.assertEqual(self.online().quest(94999377, 1, "sample")[1], "JP")
+            self.assertEqual(self.fetch.call_count, step + 1)
+            self.assertEqual(self.cn.read_bytes(), original)
+
+    def test_new_metadata_does_not_trigger_a_second_request_until_cache_window_passes(self):
+        self.fetch.side_effect = [io.BytesIO(json.dumps(q).encode()) for q in (self.meta, self.full)]
+        for _ in range(3):
+            self.assertEqual(self.online().get("quest", 94999377, 1), self.meta)
+        self.assertEqual(self.fetch.call_count, 1)
+        self.clock.return_value += laplace.EVENT_CACHE_SECONDS
+        self.assertEqual(self.online().quest(94999377, 1), (self.full, "CN"))
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_closed_event_requires_valid_reopening_before_replacing_enemies(self):
+        old = dict(self.full, name="上期", closedAt=100)
+        write(self.cn, json.dumps(old))
+        reopened = dict(self.full, openedAt=150, closedAt=300)
+        self.fetch.side_effect = [io.BytesIO(json.dumps(q).encode()) for q in
+                                  (old, dict(self.meta, closedAt=300), dict(reopened, openedAt=210), reopened)]
+        with patch.object(laplace.time, "time", return_value=200):
+            for _ in range(3):
+                with self.assertRaisesRegex(laplace.Rejected, "已关闭"):
+                    self.online().quest(94999377, 1)
+                self.assertEqual(json.loads(self.cn.read_bytes()), old)
+                self.clock.return_value += laplace.EVENT_CACHE_SECONDS
+            self.assertEqual(self.online().quest(94999377, 1), (reopened, "CN"))
+        self.assertEqual(json.loads(self.cn.read_bytes()), reopened)
+
+
 class LaplacePlatformTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="Laplace 试算 "))).resolve()

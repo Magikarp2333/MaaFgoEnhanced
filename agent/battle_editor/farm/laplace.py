@@ -1,19 +1,25 @@
 """Offline Chaldea Laplace protocol 4. Only public game IDs go to Atlas."""
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import uuid
 from urllib.request import urlopen
 
-from ..common_teams import grand_quest_class
-from ..storage import EditorError, program_root, within
+from ..common_teams import EVENT_CACHE_SECONDS, grand_quest_class
+from ..storage import EditorError, atomic_write, program_root, within
+from . import bridge
 if __package__ and __package__.endswith(".battle_editor.farm"):
     from ...core.paths import installation_data_root
     from ...modules.farm import replay
@@ -30,7 +36,7 @@ _player = replay.player_record
 _turns = replay.turn_records
 
 VERSION = "v1.0.0-preview.20261206"
-REVISION = "9970a57a7d150d5d551f583f6b2c4862a9f7e798"
+REVISION = bridge.REVISION
 KERNEL_SHA = "1bc450050bb7c3a1931c9583b10c2661f85dc60b54d110146ce0e7a55ee7fd5b"
 WINDOWS_PIN = {
     "flutter_tester.exe": "aa74a5364640bd1d34cc7a2063160da00b8153500c7193878d9a56ee44af6bba",
@@ -47,6 +53,69 @@ PIN = MAC_PIN if sys.platform == "darwin" else WINDOWS_PIN
 MAX_PUBLIC = 16 * 1024 * 1024
 EXPORTS = {"class_board", "grand_graph"}
 AI_PATHS = {"field_ai": "ai/field", "svt_ai": "ai/svt"}
+_quest_attempts = OrderedDict()
+_quest_lock = threading.Lock()
+
+
+def _claim_refresh(cache):
+    # A preview and its follow-up searches use separate PublicData instances.
+    # Atlas can legitimately have no CN enemies for weeks. Limit retries per profile.
+    with _quest_lock:
+        now = time.monotonic()
+        last = _quest_attempts.get(cache)
+        if last is not None and 0 <= now - last < EVENT_CACHE_SECONDS:
+            return False
+        _quest_attempts[cache] = now
+        _quest_attempts.move_to_end(cache)
+        if len(_quest_attempts) > 512:
+            _quest_attempts.popitem(last=False)
+        return True
+
+
+def _expired(obj, region):
+    # A closed JP event can still supply a valid sample for an active CN rerun.
+    end = obj.get("closedAt")
+    return region == "CN" and type(end) is int and 0 < end <= time.time()
+
+
+def _download(endpoint, kind, identity, phase):
+    tls = {}
+    if sys.platform == "darwin" and not ssl.get_default_verify_paths().cafile:
+        tls["context"] = ssl.create_default_context(cafile="/etc/ssl/cert.pem")
+    with urlopen(f"https://api.atlasacademy.io/{endpoint}", timeout=10, **tls) as response:
+        raw = response.read(MAX_PUBLIC + 1)
+    if len(raw) > MAX_PUBLIC:
+        raise ValueError("响应过大")
+    obj = json.loads(raw)
+    if not _matches(kind, obj, identity, phase):
+        raise ValueError("数据编号或阶段不符")
+    return obj, raw
+
+
+def _refresh_quest(cache, endpoint, region, obj):
+    expired = _expired(obj, region)
+    if (not expired and _complete(obj)) or not _claim_refresh(cache):
+        return obj
+    try:
+        fresh, raw = _download(endpoint, "quest", obj["id"], obj["phase"])
+        now = time.time()
+        if (not fresh.get("name") or type(fresh.get("bond")) is not int
+                or fresh.get("openedAt", 0) > now
+                or (expired and fresh.get("closedAt", 0) <= now) or _expired(fresh, region)):
+            return obj
+        if _complete(fresh):
+            check_quest(fresh, grand_preview=grand_quest_class(obj["id"], obj["phase"]))
+        elif (not expired or _complete(obj) or not _waves(fresh)
+              or any(s.get("enemies") or s.get("call") for s in _waves(fresh))):
+            # Reopened metadata can support the usual JP confirmation flow,
+            # but a partial response may never replace a complete enemy sample.
+            return obj
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(cache, raw, prefix="quest-")
+        return fresh
+    except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
+        # Keep a usable CN + confirmed JP pair if the public service is unavailable.
+        return obj
 
 
 def _matches(kind, obj, identity, phase):
@@ -100,6 +169,7 @@ class PublicData:
         primary = installation_data_root(program_root(root))
         installation = within(primary / "config/Farm", primary)
         self.release = within(installation / VERSION, installation)
+        self.installation = installation
         self.offline = offline
         self.loaded = {}
 
@@ -124,25 +194,24 @@ class PublicData:
         cache = within(self.home / "public" / key, self.home)
         shipped = within(self.release / "public" / key, self.release)
         try:
-            cached = cache.is_file() or shipped.is_file()
-            if cached:
-                obj = _read(cache if cache.is_file() else shipped)
+            local = cache if cache.is_file() else shipped
+            if local.is_file():
+                obj = _read(local)
+                if not _matches(kind, obj, identity, phase):
+                    raise ValueError("数据编号或阶段不符")
+                if kind == "quest" and not self.offline:
+                    obj = _refresh_quest(cache, endpoint, region, obj)
             else:
                 if self.offline:
-                    raise Rejected(f"本地缺少 {key}")
-                with urlopen(f"https://api.atlasacademy.io/{endpoint}", timeout=10) as response:
-                    raw = response.read(MAX_PUBLIC + 1)
-                if len(raw) > MAX_PUBLIC:
-                    raise ValueError("响应过大")
-                obj = json.loads(raw)
-            if not _matches(kind, obj, identity, phase):
-                raise ValueError("数据编号或阶段不符")
-            if not cached:
+                    raise Rejected(f"本地缺少 {key}，可取消「仅用本地资料」以按需获取公开数据。")
+                obj, raw = _download(endpoint, kind, identity, phase)
                 cache.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=cache.parent, delete=False) as f:
-                    f.write(raw)
-                Path(f.name).replace(cache)
-        except (OSError, ValueError) as exc:
+                atomic_write(cache, raw, prefix="public-")
+                if kind == "quest" and not _complete(obj):
+                    _claim_refresh(cache)
+            if kind == "quest" and not self.offline and _expired(obj, region):
+                raise Rejected("缓存的国服关卡已关闭，未取得重新开放后的有效样本。")
+        except (OSError, HTTPException, ValueError) as exc:
             self.loaded[key] = f"无法读取 {key}，{exc}"
             raise Rejected(self.loaded[key]) from exc
         self.loaded[key] = obj
@@ -201,12 +270,20 @@ class Laplace:
         self.engine = public.release / "engine"
         self.mac = sys.platform == "darwin"
         try:
-            self.constants = verify_runtime(public.release, mac=self.mac)
+            self.bridge = bridge.available(public.installation)
+            if self.bridge:
+                self.constants = bridge.verify(self.bridge)
+            else:
+                self.constants = verify_runtime(public.release, mac=self.mac)
         except (OSError, ValueError) as exc:
-            args = " --mac-source <fgomaa 目录>" if self.mac else ""
-            raise EditorError("farm_runtime", f"请运行 tools/install_farm_laplace.py{args} 安装已校验的 Laplace 组件") from exc
+            raise EditorError("farm_runtime", "请在「系统设置 → Chaldea 与 Laplace」编译或检查模拟引擎。") from exc
 
     def _execute(self, request, data):
+        if self.bridge and self.grand is None:
+            try:
+                return bridge.replay(self.bridge, self.public.home, request, data)
+            except (OSError, ValueError) as exc:
+                raise EditorError("farm_laplace", f"Enhanced 本地回放失败，{exc}") from exc
         job_id = uuid.uuid4().hex
         raw = json.dumps(dict(request=request, data=data), separators=(",", ":"), ensure_ascii=False)
         digest = hashlib.sha256(raw.encode()).hexdigest()

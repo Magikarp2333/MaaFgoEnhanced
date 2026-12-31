@@ -6,6 +6,7 @@ import 'widgets.dart';
 import 'workshop/fields.dart';
 import 'workshop/model.dart';
 import 'workshop/box.dart';
+import 'workshop/growth.dart';
 import 'collection.dart';
 
 class Library extends StatefulWidget {
@@ -413,6 +414,8 @@ class _BoxBrowserState extends State<BoxBrowser> {
                 },
               ),
             if (count != null) Text('库存 $count', style: caption),
+            if (book.native && w.device['layer'] == 'cn')
+              ...growthActions(context, book, fetch),
             if (book.native && w.device['layer'] == 'cn')
               TextButton.icon(
                 icon: const Icon(Icons.tune),

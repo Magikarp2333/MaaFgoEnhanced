@@ -6,7 +6,8 @@
 
 | 从哪里打开 | 可用功能 |
 | --- | --- |
-| 任务中心 → 常用任务 | 同关周回、仅编队、御主周常、满绊轮换、推进主线、强化关卡、扫描 BOX |
+| 任务中心 → 战斗 | 普通周回（默认当前关卡，含活动本；另有自由本、日常本、已存方案）、国服识别当前副本并带入自动配队、自动打强化本、自动刷幕间、自动推主线、自由本首通、御主周常、满绊轮换、仅编队、扫描 BOX |
+| 任务中心 → 日常养成 | 自动强化从者、强化技能、追加技能强化、礼装强化、整理礼物盒、种树、兑换和召唤 |
 | 任务中心 → 活动与高级 | 上述任务的完整配置、爬塔、大奥、巧克力兑换、挖矿，以及跳转至任务编排的组合任务 |
 | 任务中心 → 任务编排 | 搜索、分类、按顺序组合 1–100 步，参数随选择联动。每个实例保留单独的会话草稿 |
 | 任务中心 → 调度队列 | 多实例并发状态、已预检计划排队、撤销等待任务 |
@@ -37,6 +38,7 @@
 | --- | --- |
 | 任务、预检、运行和调度 | preview_job、start_job、start、status、stop、pause、resume、instances、enqueue_job、cancel_queued、queue_status |
 | 方案库和个人 BOX | projects、read_project、favorite、inventory |
+| 个人 BOX → 导入 Chaldea BOX / 养成规划 | 本机工坊 growth，含账号预览、独立档、五套方案、材料与刷本建议 |
 | 工坊文件和草稿 | update_project、create_project、validate、drafts、save_draft、read_draft、export_bbc、import_bbc、import_chaldea |
 | 自动配队和羁绊 | autofill、bond_forecast、farm_weekly、farm_quest、farm_search、farm_cancel、farm_prepare、farm_status |
 | 战斗监控和运行记录 | job_history、preview_recovery、battle_state、capture_battle、estimate_damage |

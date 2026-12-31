@@ -141,6 +141,7 @@ class AutoBattleRepeatAction(CustomAction):
                 mfaalog.warning(f"[auto_battle_repeat] 读取节点 attach 失败: {e}")
 
         battle_count = _parse_battle_count(param)
+        current_quest_only = same_quest and attach.get("current_quest_only") is True
         # Direct repeats in FGO can skip the party screen. A per-battle
         # preflight must route through confirmation again, in the same native
         # session and under the original, cumulative spending budget.
@@ -448,6 +449,13 @@ class AutoBattleRepeatAction(CustomAction):
                     f"[auto_battle_repeat] Battle {current}/{battle_count} 成功 "
                     f"(累计 {success_count})"
                 )
+                # 从玩家选好的关卡接手时，结算回列表也可能返回 succeeded。
+                # 必须是这一场点了连续出击，不能拿上场的命中或地图的「上次执行」猜关。
+                if current_quest_only and not is_last and context.get_hit_count("连续出击_继续") <= continued:
+                    publish(stopReason="current_quest_ended")
+                    mfaalog.progress(f"已完成 {success_count}/{battle_count} 场。未确认同关连续出击，已停止。"
+                                      "请在游戏中重新进入目标副本后再启动。")
+                    return CustomAction.RunResult(success=False)
             if resumed:
                 if not finale_inventory.recover(context):
                     last_error = "仓满处理未完成，请按上方提示处理后重试。"

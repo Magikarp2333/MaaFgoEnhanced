@@ -2,13 +2,13 @@
     "option": {
         "吃苹果": {
             "type": "select",
-            "label": "是否吃苹果",
+            "label": "AP 不足时使用",
             "default": "none",
             "default_case": "none",
             "cases": [
                 {
                     "name": "none",
-                    "label": "不食用"
+                    "label": "不使用苹果"
                 },
                 {
                     "name": "custom",
@@ -96,7 +96,7 @@
                 },
                 {
                     "name": "colorful",
-                    "label": "彩苹果",
+                    "label": "圣晶石（彩苹果）",
                     "option": ["消耗完后吃其他苹果"],
                     "pipeline_override": {
                         "全局-苹果接续-执行": {"attach": {"preferred": "colorful"}},

@@ -6,11 +6,15 @@ An ID is accepted only next to an explicit Team label and a Chaldea footer.
 """
 from __future__ import annotations
 
-from functools import lru_cache
 from pathlib import Path
 import re
 
 from .storage import EditorError, program_root
+
+if __package__ and __package__.endswith(".battle_editor"):
+    from ..utils.line_ocr import LineReader as _Reader, load_reader
+else:
+    from utils.line_ocr import LineReader as _Reader, load_reader
 
 MAX_TEAM_ID = 2**53 - 1
 _TEAM = re.compile(r"team\s*(?:id\s*)?[:：#]?\s*([1-9][0-9]{0,15})\Z", re.I)
@@ -102,52 +106,13 @@ def _footer_lines(image):
     return results
 
 
-class _Reader:
-    def __init__(self, model, keys):
-        try:
-            from ..utils.onnx_session import create_session
-        except ImportError:
-            from utils.onnx_session import create_session
-        # 每张分享图只读少量变宽文本，优先降低首次导入的等待时间。
-        self.session = create_session(model, intra_op_num_threads=1, allow_directml=False)
-        self.input_name = self.session.get_inputs()[0].name
-        self.keys = Path(keys).read_text(encoding='utf-8').splitlines() + [' ']
-
-    def read(self, image, binary=False):
-        import cv2
-        import numpy as np
-        if binary:
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-            _, gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
-            image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-        height, width = image.shape[:2]
-        resized_width = min(1536, max(8, round(width * 48 / height)))
-        tensor = cv2.resize(image, (resized_width, 48), interpolation=cv2.INTER_CUBIC)
-        tensor = (tensor[:, :, ::-1].astype(np.float32) / 127.5 - 1).transpose(2, 0, 1)[None]
-        probabilities = self.session.run(None, {self.input_name: tensor})[0][0]
-        indexes = probabilities.argmax(axis=1)
-        result, scores, previous = [], [], 0
-        for index, score in zip(indexes, probabilities.max(axis=1)):
-            if index and index != previous:
-                result.append(self.keys[index-1] if index <= len(self.keys) else '?')
-                scores.append(float(score))
-            previous = index
-        return ''.join(result), sum(scores) / len(scores) if scores else 0.0
-
-
-@lru_cache(maxsize=2)
 def _reader(root):
-    root = Path(root)
-    for relative in ('resource/model/ocr', 'assets/resource/model/ocr',
-                     'resource/base/model/ocr', 'assets/resource/base/model/ocr',
-                     'resource/base/model/OCR', 'assets/resource/base/model/OCR'):
-        directory = root / relative
-        if (directory / 'rec.onnx').is_file() and (directory / 'keys.txt').is_file():
-            try:
-                return _Reader(directory / 'rec.onnx', directory / 'keys.txt')
-            except Exception as exc:
-                raise EditorError('chaldea_ocr_unavailable', 'Chaldea 图片文字识别组件无法加载，请使用完整桌面资源包，或手动输入分享链接 / Team ID。', 503) from exc
-    raise EditorError('chaldea_ocr_unavailable', '缺少 Chaldea 图片文字识别模型，请使用完整桌面资源包，或手动输入分享链接 / Team ID。', 503)
+    try:
+        return load_reader(root, _Reader)
+    except FileNotFoundError as exc:
+        raise EditorError('chaldea_ocr_unavailable', '缺少 Chaldea 图片文字识别模型，请使用完整桌面资源包，或手动输入分享链接 / Team ID。', 503) from exc
+    except Exception as exc:
+        raise EditorError('chaldea_ocr_unavailable', 'Chaldea 图片文字识别组件无法加载，请使用完整桌面资源包，或手动输入分享链接 / Team ID。', 503) from exc
 
 
 def recognize_chaldea_image(image, root):

@@ -252,7 +252,7 @@ const labels = {
   'seals': '令咒',
   'gold': '金苹果',
   'silver': '银苹果',
-  'blue': '青苹果',
+  'blue': '蓝苹果',
   'copper': '铜苹果',
   'colorful': '圣晶石',
 };

@@ -33,6 +33,8 @@ on:
       - "extras/support-ce/**"
       - "tools/build_support_extension.py"
       - "tools/*android*.py"
+      - "tools/build_laplace_bridge.py"
+      - "tools/laplace_bridge/**"
       - "tests/test_android*.py"
       - "tests/android/**"
       - ".github/workflows/android.yml"
@@ -53,6 +55,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
+      FLUTTER_VERSION: '3.50.4'
+      FLUTTER_REVISION: fd84ba6db81a704a5cc59ea539c3ecc244c930b3
       APK_BUILD_TYPE: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.release) && 'release' || 'debug' }}
     strategy:
       fail-fast: false
@@ -73,6 +77,12 @@ jobs:
         with:
           java-version: '17'
           distribution: temurin
+      - name: Prepare Flutter for the local replay engine
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_REVISION"
+          "$RUNNER_TEMP/flutter/bin/flutter" --suppress-analytics precache --android
+          echo "FLUTTER_ROOT=$RUNNER_TEMP/flutter" >> "$GITHUB_ENV"
       - uses: android-actions/setup-android@v3
         with:
           cmdline-tools-version: '13114758'

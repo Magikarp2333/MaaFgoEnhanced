@@ -39,7 +39,7 @@ def verify(python, entry, manifest):
     tools = {t["name"]: t["inputSchema"] for t in catalog}
     global_cap = results[3]["structuredContent"]
     declared = {key for group in global_cap["tools"].values() for key in group}
-    expected = {"farm_weekly", "farm_quest", "farm_search", "farm_status", "farm_cancel", "farm_prepare"}
+    expected = {"farm_weekly", "farm_quest", "farm_search", "farm_status", "farm_cancel", "farm_prepare", "capture_quest"}
     if (len(tools) != len(catalog) or tools.keys() != declared or not expected <= declared
             or "request_id" not in tools["enqueue_job"]["properties"]
             or len(tools) != global_cap["registry"]["toolCount"] or global_cap["registry"]["sourceChanged"]):

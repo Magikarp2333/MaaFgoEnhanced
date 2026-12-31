@@ -11,6 +11,7 @@ import '../collection.dart';
 import '../widgets.dart';
 import 'desktop.dart';
 import 'fields.dart';
+import 'growth.dart';
 import 'model.dart';
 import 'panels.dart';
 
@@ -350,6 +351,8 @@ Future<void> boxManager(BuildContext context, WorkshopModel m) async {
     return stack([
       flow([
         Text(box['account']?['label'] ?? '当前实例', style: strong),
+        if (m.native && m.workspace.device['layer'] == 'cn')
+          ...growthActions(ctx, m, () => run(refresh)),
         action(
           '导入数据',
           () => run(() async {

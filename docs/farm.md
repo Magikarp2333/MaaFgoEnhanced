@@ -22,6 +22,28 @@
 
 ## 初次使用
 
+### 下载源码或安装普通引擎
+
+Windows 和 Apple Silicon Mac 可在「系统设置 → 通用设置 → Chaldea 与 Laplace」或工坊「自动配队」打开[组件窗口](images/enhanced/components.png)。普通周回无需下载。
+
+1. 点**下载源码并编译**。桌面安装包带编译工具，会下载 [Chaldea 官方源码](https://github.com/chaldea-center/chaldea/tree/9970a57a7d150d5d551f583f6b2c4862a9f7e798) 和 [Chaldea 公开战斗常量](https://github.com/chaldea-center/chaldea-data/blob/156e8e88609c7536faf4cf476ba613257e3e1206/dist/constData.json)，共约 5.2 MB。首次编译还需要数百 MB 临时磁盘空间。若已有通过校验的源码，点**编译并加载**会复用 ZIP。
+2. 两份文件均按固定 SHA-256 校验。Enhanced 在临时目录中解出必要的 Dart 文件，隔离广告和 JS 插件，适配窗口接口，加入自研桥接代码并编译。只有通过启动自检的版本才会启用。关闭窗口可继续使用控制台，重新打开可查看进度或取消。原始 ZIP 保留在 `config/Farm/sources/`，也可点「仅下载源码」单独保存。
+3. 看到「已启用」后，核对个人 BOX，在游戏中打开目标关卡，在桌面「普通周回」点「按此关卡自动配队」。首次试算如缺少从者、礼装、技能或关卡资料，请关闭「仅用本地资料」从 Atlas Academy 按需补齐公开资料。回放在本地执行，不上传 BOX。此入口仅用于普通关卡，[冠位回放](#冠位职阶)仍需独立引擎。
+
+编译结果位于数据目录的 `config/Farm/EnhancedBridge/<版本标识>/`。更换编译工具、依赖或桥接代码时需重新编译。共享运行环境的实例共用主目录下的组件。Mac 独立版的数据目录为 `~/Library/Application Support/MaaFgo Enhanced/`。校验失败时请先检查或移走提示的文件，程序不会覆盖它。
+
+#### 更新源码与关卡
+
+- **关卡资料**由 Atlas 提供。国服玩家在「当前关卡」点云下载图标可立即更新公开目录并重新识别。查新敌人时关闭「仅用本地资料」。缺少敌人或已过期的本地样本会按需重新查询，同一实例同一小节在 15 分钟内避免重复请求。普通活动本一般无需重新编译。新机制、特殊脚本、团体战、未开放关卡和未公布敌方资料的关卡仍可能无法试算。
+- **Chaldea 源码**来自[官方正式版](https://github.com/chaldea-center/chaldea/releases/latest)。桌面和安卓的自动更新开关均默认关闭。开启时立即检查，此后在打开组件设置时每 24 小时最多自动检查一次，也可手动检查。设置和最后检查记录保存在本机。关卡目录刷新不触发源码更新。
+- **桌面回放引擎**支持基础版和 [v2.6.3](https://github.com/chaldea-center/chaldea/tree/d6bb511e59ece9e8140358c4f5615099138f142b)。只有与程序内置的提交号、长度及 SHA-256 一致的源码才能编译，启动自检通过后才会切换。未适配的正式版只保存源码，不会切换引擎。关闭自动更新保留已启用的版本。Android 下载的源码供查阅和导出，手机引擎随 APK 更新。
+
+使用项目源码运行 Enhanced 时，在项目根目录执行一次 `python tools/build_laplace_bridge.py --kit tools/laplace-kit --flutter <Flutter-SDK目录>` 准备本机编译工具。使用桌面安装包可跳过此步。Android 在构建 APK 时从同一份官方源码编译本机库，手机端支持离线回放、导出结果、下载原始 ZIP 和自检，详见 [Android 使用说明](../Android/README.md)。
+
+**兼容旧安装**　还可以展开「预编译兼容引擎」从 [FGO-MAA 固定发布包](https://github.com/FORSTNOVA/fgomaa/releases/tag/v1.0.0-preview.20261206) 安装到 `config/Farm/v1.0.0-preview.20261206/`。Windows 下载约 260 MB，Apple Silicon Mac 合计约 297 MB。两种版本同时存在时普通回放优先使用本机编译的版本。旧版的 `engine/sources/chaldea-source.zip` 含冠位构建所需的适配代码，不能换成原始 ZIP。
+
+### 使用命令行
+
 在项目根目录执行。Windows x64 按[首页](../README.md#快速开始)创建虚拟环境后，请用 `.\venv\Scripts\python.exe` 替换下文的 `python`。Apple Silicon Mac 使用 `.venv/bin/python`。
 
 ### 在 Mac 上接入本机 Laplace
@@ -39,7 +61,7 @@ Mac 实测使用模拟 BOX 和随包的迦勒底战斗服（ID 20）完成冬木
 
 ### 安装 Windows 组件与准备 BOX
 
-1. 安装一次计算组件。已有同版本组件可跳过。安装器从 FGO-MAA 发布包提取 Laplace、许可证、对应源码和公开游戏资料，不安装另一个客户端。下载包约 260 MB，安装前按固定 SHA-256 校验。
+1. 优先在控制台[编译普通引擎](#下载源码或安装普通引擎)。下方第一条命令仅用于另装预编译兼容引擎，已有可用引擎时可跳过。
 2. [导入本机 BOX](farm-box.md)。已绑定的国服工程请先用[工坊导入](data-import.md)核验同一好友 ID，跳过下面两条 Chaldea 命令。未绑定的独立工程可先只读查看账号索引，再把例子中的 1 改为目标账号的序号。已有完整 BOX 可跳过此步。
 3. 检查关卡。示例为冬木「爆炸中心地」第三阶段。编号和小节必须与目标一致。可以从工坊关卡资料或 Chaldea 关卡详情取得。
 
@@ -119,8 +141,10 @@ python -B -X utf8 tools/farm.py 93000002 3 --inspect
 
 ## 在工坊试算
 
+桌面端可直接从「普通周回 → 当前关卡」带入国服关卡、小节和场次。在游戏中停在「任务开始」确认框，或只显示一张目标关卡卡片。活动本按名称、开放时间和画面上可读的 AP、地图信息匹配。换关后点刷新。活动特殊机制、缺失的敌方资料或不可重复的战斗可能无法试算。普通周回仍可从目标副本的助战页开始，详见[普通周回](../console/README.md#普通周回)。
+
 1. 在「编队配置 → 个人 Box → 自动配队」检查本地引擎是否已安装。至少需要 5 名可用的自有从者和 1 件已登记等级的御主礼装。缺练度时先在个人 Box 中核对或修正。
-2. 输入关卡 ID、小节、队伍 COST 和计划场数，按需指定打手。点「核对关卡」查看各波敌人和 HP。默认按需查询 Atlas 公开数据。勾选「仅用本地资料」后，缺少必要资料时无法继续。
+2. 桌面端「编队工坊 → 组队助手 → 自动配队」会尝试识别已绑定的空闲国服设备。无法读取时也可手动输入关卡 ID 和小节。设置队伍 COST 和计划场数，按需指定打手。点「关卡资料」或「核对关卡」查看各波敌人和 HP。桌面端默认仅用本地资料，关闭此项后可按需查询 Atlas 公开数据。
 3. 确认敌方数据。若提示使用同关日服样本，先对照实际关卡核对敌人，再决定是否允许本次使用。点「搜索队伍」，查看试算数、通过数、成员和逐波伤害。
 4. 点「另存已验证作业」只会在本机创建文件。需要严格周回时，请使用下文的命令行或 MCP 预检及启动流程。直接从普通 MXU 入口打开该文件不会自动启用严格模式。
 
@@ -162,6 +186,6 @@ python -B -X utf8 tools/farm.py 93000002 3 --jp-enemy-hash 1_0501_b174478 --coun
 
 普通本的结果是预算内已验证候选中的估计最优值。常驻礼装收益受灵基和灵衣影响，活动特加不在当前评分内。缺少累计点数时，`unknownCapSlots` 列出无法精确扣除溢出的号位。本次选择一套固定队伍，期间不自动换满绊成员。未指定的技能和宝具版本按国服开放进度推定强化，已知未通关的强化不计入，特殊选项和依赖随机发牌的打法暂不支持。同名自有个体、衣服与礼装实际等级无法仅凭头像确认。
 
-计算核心来自 [Chaldea Laplace](https://github.com/chaldea-center/chaldea/blob/9970a57a7d150d5d551f583f6b2c4862a9f7e798/lib/app/battle/models/battle.dart)，通过 [FGO-MAA 发布包](https://github.com/FORSTNOVA/fgomaa/releases/tag/v1.0.0-preview.20261206) 的[无界面适配器](https://github.com/FORSTNOVA/fgomaa/blob/02ce90d199205aa883097d71e492d864d0fd0add/integrations/laplace/manual_simulator.dart)调用，协议 4，手动固定序列。每次回放使用独立进程与临时目录。运行时禁止直接联网，无法处理的缺失资料会拒绝该方案。引擎来源、许可证、适配器与对应源码在 `config/Farm/v1.0.0-preview.20261206/engine/`。这些依赖不进入 Git。
+计算核心来自 [Chaldea Laplace](https://github.com/chaldea-center/chaldea/blob/9970a57a7d150d5d551f583f6b2c4862a9f7e798/lib/app/battle/models/battle.dart)。普通回放由 [Enhanced 自研适配器](../tools/laplace_bridge/replay.dart) 接入，编译和启动逻辑见[构建脚本](../tools/build_laplace_bridge.py)与[本地调用端](../agent/battle_editor/farm/bridge.py)。兼容模式通过 [FGO-MAA 发布包](https://github.com/FORSTNOVA/fgomaa/releases/tag/v1.0.0-preview.20261206) 的[无界面适配器](https://github.com/FORSTNOVA/fgomaa/blob/02ce90d199205aa883097d71e492d864d0fd0add/integrations/laplace/manual_simulator.dart)调用，协议 4，手动固定序列。每次回放使用独立进程与临时目录。运行时禁止直接联网，无法处理的缺失资料会拒绝该方案。预编译兼容引擎的来源、许可证、适配器与对应源码在 `config/Farm/v1.0.0-preview.20261206/engine/`。这些依赖不进入 Git。
 
 稳定判定使用伤害乱数 0.900、实际 NP 与冷却、指定技能目标和逐波清场。显式随机分支、即死依赖与识别出的未实现效果会被拒绝。单条最低伤害轨迹不能证明所有随机分支，特别是敌方 AI、额外机制、实际助战版本和击杀时机改变回收的情形。始终以实际结算为准。

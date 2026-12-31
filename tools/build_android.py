@@ -15,6 +15,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from android_build_common import PYTHON_OCR_FILES, android_build_lock
+import android_laplace
 
 SHELL = ROOT / "Android/MaaFwApp"
 VERSIONS = json.loads((ROOT / "Android/versions.json").read_text(encoding="utf-8"))
@@ -68,11 +69,21 @@ def validate_core(core: dict, abi: str):
                            "请核对版本并去掉 --skip-runtime 重新构建")
 
 
+QUEST_FILES = (
+    "agent/custom/current_quest_action.py", "agent/utils/line_ocr.py",
+    "agent/modules/farm/current_quests_cn.json", "agent/modules/farm/quest_catalog.py",
+    "agent/modules/farm/quest_match.py", "agent/modules/farm/quest_screen.py",
+    "resource/cn/pipeline/识别当前关卡.json", "resource/cn/image/dungeon_enter.png",
+    "resource/base/image/battle/hellish_trial/quest_info.png",
+)
+
+
 def validate_agent_assets(apk: zipfile.ZipFile, abi: str):
     # bundle.zip 是 Python 运行环境，实际运行的代码和技能表由外壳打进 pi.zip。
     manifest = ROOT / "Android/out/resource-sha256.json"
     hashes = json.loads(manifest.read_text(encoding="utf-8-sig"))
-    prefixes = ("agent/", "resource/SupportCE/", "interface.json", "resource/base/model/ocr/", "resource/model/ocr/")
+    prefixes = ("agent/", "resource/SupportCE/", "interface.json", "resource/base/model/ocr/", "resource/model/ocr/",
+                *QUEST_FILES)
     expected = {path: digest for path, digest in hashes.items() if path.startswith(prefixes)}
     models = inference_files(abi)
     for path in expected:
@@ -82,7 +93,7 @@ def validate_agent_assets(apk: zipfile.ZipFile, abi: str):
     for path in ("agent/battle/data/untargeted_servant_skills.json", "agent/battle/data/servant_identity.py",
                  "agent/battle/runtime/runtime.py", "agent/battle/execution/executor.py",
                  "agent/custom/auto_battle_repeat_action.py", "agent/custom/support_action.py",
-                 "agent/support_ce.py", "interface.json", "resource/SupportCE/manifest.json", *models):
+                 "agent/support_ce.py", "interface.json", "resource/SupportCE/manifest.json", *models, *QUEST_FILES):
         if path not in expected:
             raise RuntimeError(f"安卓资源清单缺少 {path}，请检查 tools/prepare_android.py 的生成结果")
     with apk.open("assets/pi.zip") as stream, zipfile.ZipFile(stream) as pi:
@@ -91,8 +102,8 @@ def validate_agent_assets(apk: zipfile.ZipFile, abi: str):
                 raise RuntimeError(f"APK 误收录 {entry.filename}，请仅将助战模板和清单放入 resource/SupportCE")
             if entry.is_dir() or not entry.filename.startswith(prefixes):
                 continue
-            if entry.filename in models and not entry.file_size:
-                raise RuntimeError(f"APK 中的 {entry.filename} 为空，请检查安卓识别模型和字典后重新打包")
+            if (entry.filename in models or entry.filename in QUEST_FILES) and not entry.file_size:
+                raise RuntimeError(f"APK 中的 {entry.filename} 为空，请检查安卓识别资源后重新打包")
             if expected.pop(entry.filename, None) != hashlib.sha256(pi.read(entry)).hexdigest():
                 raise RuntimeError(f"APK 中的 {entry.filename} 与本次生成的资源不一致，请检查 Gradle 资源同步")
     if expected:
@@ -121,10 +132,18 @@ def main():
     parser.add_argument("--check-env", action="store_true")
     parser.add_argument("--abi", choices=("arm64-v8a", "x86_64"), default="arm64-v8a")
     parser.add_argument("--skip-runtime", action="store_true", help="已有完整运行时，仅更新资源和 APK")
+    parser.add_argument("--flutter", type=Path, help="Flutter SDK 根目录，默认从 FLUTTER_ROOT 或 PATH 查找")
+    parser.add_argument("--chaldea-source", type=Path, help="已下载的固定版本官方源码 ZIP")
+    parser.add_argument("--offline-bridge", action="store_true", help="仅用本地源码和 pub 缓存构建回放桥")
     parser.add_argument("--release", action="store_true", help="使用 KEYSTORE_PATH 等变量签名 release 包")
     args = parser.parse_args()
     os.environ["MAAFGO_ANDROID_ABI"] = args.abi
     sdk, ndk, problems = environment()
+    if args.check_env:
+        try:
+            android_laplace.check_sdk(args.flutter, args.abi)
+        except ValueError as error:
+            problems.append(str(error))
     for problem in problems:
         print(problem)
     if problems:
@@ -160,20 +179,23 @@ def build_apk_locked(args, sdk: Path, ndk: Path):
                 "build.debugAbi": args.abi, "build.releaseAbi": args.abi, "build.ndkVersion": VERSIONS["ndk"]}
     lines = [line for line in lines if line.split("=", 1)[0].strip() not in settings]
     props.write_text("\n".join(lines + [f"{key}={value}" for key, value in settings.items()]) + "\n", encoding="utf-8")
+    with android_laplace.staged_shell(SHELL, args.abi, args.flutter, args.chaldea_source, args.offline_bridge) as staged:
+        return assemble_apk(staged, args)
+
+
+def assemble_apk(shell, args):
     mode = "release" if args.release else "debug"
-    # AGP 增量更新 APK 时会保留旧的未引用 ZIP 数据；资源包很大，反复构建会膨胀。
-    # 删除本次构建目录中的生成 APK，让签名任务重新生成紧凑的安装包。
-    apk_dir = SHELL / f"app/build/outputs/apk/{mode}"
-    for old_apk in apk_dir.glob("*.apk"):
-        old_apk.unlink()
-    gradle = SHELL / ("gradlew.bat" if os.name == "nt" else "gradlew")
+    apk_dir = shell / f"app/build/outputs/apk/{mode}"
+    gradle = shell / ("gradlew.bat" if os.name == "nt" else "gradlew")
     if os.name != "nt":
         gradle.chmod(gradle.stat().st_mode | 0o111)
-    run([gradle, "-p", SHELL, "--no-daemon", f":app:assemble{mode.title()}"])
+    run([gradle, "-p", shell, "--no-daemon", f":app:assemble{mode.title()}"])
     apks = list(apk_dir.glob("*.apk"))
     if len(apks) != 1:
         raise RuntimeError(f"预期一个 APK，实际 {apks}")
     validate_apk(apks[0], args.abi)
+    with zipfile.ZipFile(apks[0]) as archive:
+        android_laplace.validate_bridge(archive, args.abi)
     out = ROOT / "Android/out" / f"MaaFGO-android-{args.abi}-{mode}.apk"
     out.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(apks[0], out)

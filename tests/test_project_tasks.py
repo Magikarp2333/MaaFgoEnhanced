@@ -56,6 +56,31 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(self.inspect(task="地狱的试炼")["available"])
         self.assertEqual(self.inspect(task="__MXU_SLEEP__")["items"][0]["default"], 5)
 
+    def test_ordinary_run_preserves_selected_stage_count_and_refill(self):
+        for layer in ("cn", "jp"):
+            self.runner.layer = layer
+            for task, target in [
+                ("日常战斗", {"chapter": "冬木", "冬木": "爆炸中心地"}),
+                ("迦勒底之门", {"chaldea_gate_quest_type": "QP"}),
+                ("芥雏子学姐连续代打", {}),
+            ]:
+                with self.subTest(layer=layer, task=task):
+                    defaults = self.preview(item(task))["validation"]["steps"][0]["options"]
+                    self.assertEqual((defaults["原生自动战斗次数"], defaults["吃苹果"]), (1, "none"))
+                    opts = {**target, "原生自动战斗次数": 10, "吃苹果": "gold",
+                            "消耗完后吃其他苹果": "No", "原生自动战斗是否使用茶壶": "No",
+                            "原生自动战斗风暴罐保护": "No"}
+                    check = self.preview(item(task, **opts))
+                    self.assertFalse(check["canStart"])
+                    self.assertEqual(check["validation"]["requiredConfirmations"], ["apples"])
+                    ready = self.preview(item(task, **opts), risks=["apples"])
+                    self.assertTrue(ready["canStart"], ready["blockers"])
+                    self.assertEqual(len(ready["validation"]["steps"]), 1)
+                    self.assertLessEqual(opts.items(), ready["validation"]["steps"][0]["options"].items())
+        for n in (0, 1000):
+            with self.assertRaises(ValueError):
+                self.preview(item("日常战斗", 原生自动战斗次数=n))
+
     def test_catalog_options_and_input(self):
         q = self.inspect(task="强化从者",option="强化从者-全从者列表",query="玛修")
         self.assertEqual(q["total"], 1)

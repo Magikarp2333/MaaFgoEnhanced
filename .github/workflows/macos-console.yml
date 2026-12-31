@@ -44,22 +44,23 @@ jobs:
           python -m unittest discover -s desktop/mac
           python tools/configure.py
           python tools/stage_console.py --output "$RUNNER_TEMP/mfe/stage"
+          python tools/build_laplace_bridge.py --kit "$RUNNER_TEMP/mfe/stage/tools/laplace-kit"
           curl -fL --retry 3 -o "$RUNNER_TEMP/mfe/python.tar.gz" \
             "https://releases.astral.sh/github/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz"
 
       - name: Build, sign and verify the disk image
         run: python -m desktop.mac.package_console --work "$RUNNER_TEMP/mfe"
 
-      - name: Check desktop update controls and handoff
+      - name: Check desktop updates and the Laplace component manager
         working-directory: console
-        run: '"$FLUTTER_ROOT/bin/flutter" test --no-pub test/desktop_updates_test.dart test/update_panel_test.dart'
+        run: '"$FLUTTER_ROOT/bin/flutter" test --no-pub test/desktop_updates_test.dart test/update_panel_test.dart test/components_test.dart test/current_quest_test.dart test/task_hub_test.dart test/growth_test.dart'
 
       - name: Check the installed console without developer tools on PATH
         run: |
           builder="$(command -v python)"
           export PATH=/usr/bin:/bin:/usr/sbin:/sbin
           app="$RUNNER_TEMP/mfe/installed/MaaFgo Enhanced.app"
-          "$builder" tools/verify_console.py --root "$app"
+          "$builder" tools/verify_console.py --root "$app" --check-bridge
           "$app/Contents/Resources/MaaFgo/python/python3" -B -m unittest \
             tests.test_battle_editor_share_image.ShareImageRecognitionTests.test_real_png_and_recompressed_scaled_jpeg_roundtrip \
             tests.test_bb_dubai_np_recognition.BbDubaiNpRecognitionTests.test_real_attack_and_defense_np_identify_without_lowering_gates

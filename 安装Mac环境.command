@@ -31,10 +31,8 @@ fi
 .venv/bin/python -IB desktop/mac/opencv.py
 .venv/bin/python tools/configure.py
 laplace_source="${MAAFGO_LAPLACE_SOURCE:-../fgomaa}"
-if [[ -n "${MAAFGO_LAPLACE_SOURCE:-}" || -f "$laplace_source/runtime/laplace/manifest.json" ]]; then
+if [[ -n "${MAAFGO_LAPLACE_SOURCE:-}" || ( "${1:-}" == --mxu && -f "$laplace_source/runtime/laplace/manifest.json" ) ]]; then
     .venv/bin/python -B tools/install_farm_laplace.py --mac-source "$laplace_source"
-else
-    echo "未发现本机 Laplace 来源，保留现有配置。首次安装离线模拟见 docs/macos.md。"
 fi
 if [[ "${1:-}" == --mxu ]]; then
     npm --prefix web/battle-editor ci --no-audit --no-fund
@@ -44,5 +42,10 @@ if [[ "${1:-}" == --mxu ]]; then
 else
     export FLUTTER_SUPPRESS_ANALYTICS=true
     .venv/bin/python -B desktop/mac/build_console.py "$@"
+    if [[ ! -e tools/laplace-kit ]]; then
+        if ! .venv/bin/python -B tools/build_laplace_bridge.py --kit tools/laplace-kit "$@"; then
+            echo "未能准备可选的 Laplace 编译工具，普通周回仍可使用。请按 docs/farm.md 检查 Flutter 依赖。" >&2
+        fi
+    fi
     echo "已就绪。双击 MaaFgo Console.app 打开控制台，或双击“打开编队编辑器.command”直达工坊。"
 fi

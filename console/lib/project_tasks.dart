@@ -29,8 +29,8 @@ String _category(Json item) {
   if (item['builtin'] == true) return '定时与系统';
   if (item['group'] is String && item['group'] != '') return item['group'];
   final name = item['name'] as String;
-  if (RegExp('抽|友情|护符').hasMatch(name)) return '召唤';
-  if (RegExp('升级|强化从者|礼物盒|兑换|丸子|种树').hasMatch(name)) return '养成与整理';
+  if (RegExp('抽|友情|护符|每日1石').hasMatch(name)) return '召唤';
+  if (RegExp('升级|强化从者|礼物盒|兑换|丸子|种树').hasMatch(name)) return '日常养成';
   if (RegExp('编队|补齐|礼装库|导入|扫描|配置转').hasMatch(name)) return '编队与资料';
   if (RegExp('活动|终章|戴冠|试炼').hasMatch(name)) return '活动';
   if (RegExp(
@@ -45,7 +45,7 @@ String _category(Json item) {
 IconData _icon(Json item) => switch (_category(item)) {
   '定时与系统' => Icons.schedule_rounded,
   '召唤' => Icons.auto_awesome_outlined,
-  '养成与整理' => Icons.inventory_2_outlined,
+  '日常养成' => Icons.inventory_2_outlined,
   '编队与资料' => Icons.groups_outlined,
   '活动' => Icons.celebration_outlined,
   '战斗' => Icons.sports_esports_outlined,

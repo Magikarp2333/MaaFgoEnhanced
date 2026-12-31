@@ -27,24 +27,33 @@ import urllib.request
 import zlib
 
 from .storage import EditorError
+if __package__.endswith(".battle_editor"):
+    from ..modules.farm import quest_catalog as _atlas
+else:
+    from modules.farm import quest_catalog as _atlas
 try:
     from ..battle.data.chaldea_roster import is_empty_member
 except ImportError:
     from battle.data.chaldea_roster import is_empty_member
 
 
+ATLAS_URL = _atlas.ATLAS_URL
+NETWORK_TIMEOUT = _atlas.NETWORK_TIMEOUT
+EVENT_CACHE_SECONDS = _atlas.EVENT_CACHE_SECONDS
+_EventRedirectHandler = _atlas._EventRedirectHandler
+_https_handler = _atlas._https_handler
+_is_repeatable_battle = _atlas._is_repeatable_battle
+_positive_int = _atlas._positive_int
+
 API_URL = "https://api.chaldea.center/api/v1/teams/"
-ATLAS_URL = "https://api.atlas.chaldea.center"
 WAR_NAMES_URL = "https://raw.githubusercontent.com/chaldea-center/chaldea-data/main/mappings/war_names.json"
 PAGE_SIZE = 12
 MAX_OFFSET = 12_000
 MAX_RESPONSE_BYTES = 3 * 1024 * 1024
 MAX_CONTENT_CHARS = 256 * 1024
 MAX_DECODED_BYTES = 1024 * 1024
-NETWORK_TIMEOUT = 12
 CACHE_SECONDS = 60
 MAX_CACHE_ENTRIES = 128
-EVENT_CACHE_SECONDS = 15 * 60
 MAX_EVENT_WAR_REQUESTS = 32
 GRAND_BOARD_WAR = 8395
 # https://api.atlas.chaldea.center/nice/CN/war/407 (JP uses the same IDs).
@@ -151,7 +160,7 @@ def _request_json(query: list[tuple[str, str | int]]) -> dict:
     })
     # Default certificate validation and system proxy configuration are retained.
     opener = urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+        _https_handler(),
         _ChaldeaRedirectHandler(),
     )
     try:
@@ -187,26 +196,17 @@ def _request_json(query: list[tuple[str, str | int]]) -> dict:
         ) from exc
 
 
-def _positive_int(value: Any) -> int | None:
-    return value if type(value) is int and 0 < value <= 2**53 - 1 else None
-
-
 def _text(value: Any, limit: int) -> str:
     if not isinstance(value, str):
         return ""
     return "".join(char for char in value if char >= " " or char in "\n\t").strip()[:limit]
 
 
-class _EventRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def _event_json(url: str, expected_type: type, subject: str) -> Any:
     request = urllib.request.Request(url, headers={
         "User-Agent": "MaaFGO-BattleEditor/1.0", "Accept": "application/json", "Accept-Encoding": "identity",
     })
-    opener = urllib.request.build_opener(_EventRedirectHandler())
+    opener = urllib.request.build_opener(_EventRedirectHandler(), _https_handler())
     try:
         with opener.open(request, timeout=NETWORK_TIMEOUT) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
@@ -345,18 +345,6 @@ def _level_order(quest: dict) -> tuple[int, int, int]:
         return -1, 0, 0
     level, suffix = match.groups()
     return int(level), 2 if suffix.startswith("★") else 1 if suffix else 0, len(suffix)
-
-
-def _is_repeatable_battle(quest: Any) -> bool:
-    if not isinstance(quest, dict) or not _positive_int(quest.get("id")):
-        return False
-    flags = quest.get("flags", [])
-    # Setup records such as SE.RA.PH's bbe4e use an unplayable 999 AP cost.
-    return (quest.get("type") in ("event", "free")
-            and quest.get("afterClear") in ("repeatFirst", "repeatLast")
-            and isinstance(flags, list)
-            and not any(flag in flags for flag in ("raid", "notRetrievable", "dropFirstTimeOnly", "forceToNoDrop", "noBattle"))
-            and not (quest.get("consumeType") == "ap" and quest.get("consume") == 999))
 
 
 def _free_quest(quest: Any) -> dict | None:

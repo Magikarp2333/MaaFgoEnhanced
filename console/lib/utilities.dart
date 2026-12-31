@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'components.dart';
 import 'library.dart';
 import 'schema_form.dart';
 import 'session.dart';
@@ -480,6 +481,13 @@ class _UtilitiesState extends State<Utilities> {
                 : '管理区服、模拟器、截图和输入方式、并发数',
             widget.connections,
           ),
+          if (book.native)
+            sectionRow(
+              'Chaldea 与 Laplace',
+              Icons.download_for_offline_outlined,
+              '下载并编译 Chaldea 官方源码，用于自动配队和战斗回放',
+              () => showComponents(context, book),
+            ),
           sectionRow(
             '识别融合',
             Icons.center_focus_strong_rounded,

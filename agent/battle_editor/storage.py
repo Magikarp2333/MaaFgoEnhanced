@@ -117,6 +117,9 @@ def _battle_summary(data, stem: str) -> dict:
     summary = {"title": team.get("name") or stem, "turnCount": 0,
                "servants": [s.get("svtId") if isinstance(s, dict) else None
                             for s in (front if isinstance(front, list) else [])]}
+    # These verified jobs always discard refill limits in native_jobs._battle.
+    if "_maaFarm" in data or "_maaWeekly" in data:
+        summary["naturalApOnly"] = True
     actions = data.get("actions")
     if isinstance(actions, list):
         attacks = [a for a in actions if isinstance(a, dict) and a.get("type") == "attack"]

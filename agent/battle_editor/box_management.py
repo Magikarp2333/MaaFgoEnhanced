@@ -11,6 +11,7 @@ from .box_accounts import current, data_root
 from . import data_import
 from .farm.box import load_box, read_snapshot, _apply_overrides, normalize_box
 from .farm.laplace import PublicData, Rejected, PIN
+from .farm import bridge
 from .farm.planner import settings
 from .farm.session import FarmSearch
 from .storage import EditorError, digest, within
@@ -71,10 +72,17 @@ class BoxManagement:
             effective = {"servants": {}, "equips": {}, "mysticCodes": {}, "warnings": [exc.message]}
         run_path = within(profile / "config/Inventory/box_run_cn.json", profile)
         run = json.loads(run_path.read_bytes()) if run_path.exists() else None
-        release = PublicData(self.root, offline=True).release
+        public = PublicData(self.root, offline=True)
+        try:
+            compiled = bridge.available(public.installation)
+            if compiled:
+                bridge.verify(compiled)
+            engine = bool(compiled) or all((public.release/"engine"/name).is_file() for name in PIN)
+        except (ValueError, OSError):
+            engine = False
         result = {"revision": revision, "instance": self.root.name, "account": account,
                   "dataImport": data_import.summary(profile),
-                  "engine": all((release/"engine"/name).is_file() for name in PIN),
+                  "engine": engine,
                   "warnings": effective["warnings"], "run": run, "last": observed.get("lastScan"),
                   "fields": EDITABLE, "coverage": {}}
         for kind, keys in EDITABLE.items():

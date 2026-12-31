@@ -2,8 +2,8 @@
     "task": [
         {
             "name": "日常战斗",
-            "description": "进入日常副本后，可选择 BBC 战斗或原生自动战斗。",
-            "label": "⚔️ 日常战斗",
+            "description": "选择章节和自由本，设置周回次数与 AP 不足时使用的苹果。",
+            "label": "🔁 普通周回 · 自由本",
             "entry": "日常战斗",
             "pipeline_override": {
                 "其他异常": {

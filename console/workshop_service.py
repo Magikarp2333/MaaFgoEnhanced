@@ -51,11 +51,13 @@ class NativeWorkshop(EditorServices):
             raise ValueError("无效区服")
         self.layer = layer
         self._box_panel = BoxManagement(self)
+        self._growth = None
         self.chat = None
         self.public_lookup = None
         self.team_connection = None
         self.events = Queue()
         self.cancel = threading.Event()
+        self.components = None
 
     def _check_plan(self, plan):
         try:
@@ -82,6 +84,8 @@ class NativeWorkshop(EditorServices):
 
     def close_services(self):
         self.cancel.set()
+        if self.components:
+            self.components.close()
         if self.chat:
             self.chat.join(timeout=2)
         super().close_services()
@@ -92,6 +96,14 @@ class NativeWorkshop(EditorServices):
             component = getattr(getattr(self, "components", None), "thread", None)
             threads = (self.chat, search.thread if search else None, component)
             return {"busy": any(thread and thread.is_alive() for thread in threads)}
+        if op == "components":
+            if self.components is None:
+                # Resolve the bundled installer from the program, never an instance.
+                if str(BASE.parent) not in sys.path:
+                    sys.path.insert(0, str(BASE.parent))
+                from console.components import Components
+                self.components = Components(self.root)
+            return self.components.handle(args)
         if op == "supportTags":
             from battle_editor.storage import within
             directory = within(self.root / "config/Tactics/support", self.root)
@@ -129,6 +141,19 @@ class NativeWorkshop(EditorServices):
             return result
         if op == "inventory":
             return self.import_capture_inventory(binary(args, MAX_CAPTURE_BYTES))
+        if op == "growth":
+            if self.layer != "cn":
+                raise ValueError("养成规划目前仅支持国服实例。")
+            if self._growth is None:
+                from battle_editor.growth import Growth
+                self._growth = Growth(self.root)
+            if args.get("action") == "preview":
+                args = {**args, "bytes": binary(args, MAX_CAPTURE_BYTES)}
+            if args.get("action") == "import" and args.get("applyBox") is True:
+                search = self._box_panel.search
+                if (search and search.thread.is_alive()) or occupancy(self.root, None, None):
+                    raise ValueError("任务运行中或状态未知，请稍后更新战斗 BOX。")
+            return self._growth.handle(args)
         if op == "box":
             route = args["route"]
             body = (binary(args, MAX_CAPTURE_BYTES) if route in ("snapshot-preview", "import-preview")
@@ -147,6 +172,25 @@ class NativeWorkshop(EditorServices):
         if op in ("vision", "testVision", "saveVision"):
             return settings(self, "GET" if op == "vision" else "POST",
                             "/api/vision/test" if op == "testVision" else "/api/vision", args)
+        if op in ("refreshQuestIndex", "currentQuestTeams"):
+            if self.layer != "cn":
+                raise ValueError("当前关卡匹配仅支持国服。")
+            from battle_editor.current_quest import quest_by_id, refresh_quest_index
+            if op == "refreshQuestIndex":
+                if args:
+                    raise ValueError("更新关卡目录无需参数。")
+                refresh_quest_index(project_root=self.root, force=True)
+                return {"updated": True}
+            from battle_editor.common_teams import search_common_teams
+            if (set(args) != {"questId", "phase", "sort", "offset"}
+                    or any(type(args[k]) is not int or args[k] <= 0 for k in ("questId", "phase"))):
+                raise ValueError("关卡或小节参数无效。")
+            quest = quest_by_id(args["questId"], args["phase"], project_root=self.root)
+            if not quest:
+                raise ValueError("当前关卡已关闭或不在本地目录中，请更新关卡资料后重新识别。")
+            return search_common_teams(
+                f"current-cn-{quest['questId']}-{quest['phase']}", region="CN", sort=args["sort"],
+                offset=args["offset"], resolved_quest={"questIds": [quest["questId"]], "phase": quest["phase"]})
         if op == "teams":
             return self.common_teams(urlencode(args))
         if op == "grand":

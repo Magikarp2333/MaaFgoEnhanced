@@ -6,6 +6,7 @@ import 'jobs.dart';
 import 'schema_form.dart';
 import 'workshop/panels.dart';
 import 'resources.dart';
+import 'run_counter.dart';
 import 'session.dart';
 import 'tasks.dart';
 import 'widgets.dart';
@@ -37,6 +38,7 @@ class _ConfigureState extends State<Configure> {
     final item = await pickProject(context, w);
     if (item != null && mounted) {
       setState(() {
+        if (w.limitsFor(item) == null) w.clearLimits();
         if (draft.project != null) draft.useCurrent = false;
         draft.project = item['name'];
       });
@@ -86,330 +88,206 @@ class _ConfigureState extends State<Configure> {
   Widget build(BuildContext context) {
     final task = draft.task;
     final project = w.selected;
-    final jp = w.device['layer'] == 'jp';
-    final choices = jp
-        ? [Task.battle, Task.formation]
-        : Task.values.take(6).toList();
-    return Panel(
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(child: Text('任务配置', style: heading)),
-              if (!jp)
-                TextButton.icon(
-                  icon: const Icon(Icons.groups_outlined, size: 18),
-                  label: const Text('仅编队'),
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    backgroundColor: task == Task.formation ? foam : null,
-                  ),
-                  onPressed: () => setState(() => draft.task = Task.formation),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          LayoutBuilder(
-            builder: (context, bounds) {
-              final n = jp || bounds.maxWidth < 416 ? 2 : 3;
-              return Wrap(
-                spacing: 8,
-                runSpacing: 8,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (task.usesProject) ...[
+          if (project != null) ...[
+            Tile(
+              tap: choose,
+              border: true,
+              padding: 12,
+              child: Row(
                 children: [
-                  for (final t in choices)
-                    SizedBox(
-                      width: (bounds.maxWidth - 8 * (n - 1)) / n,
-                      child: Tile(
-                        tap: () => setState(() => draft.task = t),
-                        border: true,
-                        padding: 0,
-                        selected: t == task,
-                        child: SizedBox(
-                          height: 48,
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                taskIcons[t]!.$1,
-                                size: 20,
-                                color: taskIcons[t]!.$2,
-                              ),
-                              const SizedBox(width: 7),
-                              Flexible(
-                                child: Text(
-                                  t.label,
-                                  style: strong.copyWith(
-                                    color: t == task ? sea : ink,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              );
-            },
-          ),
-          const Divider(height: 32),
-          if (task.usesProject) ...[
-            if (project != null) ...[
-              Tile(
-                tap: choose,
-                border: true,
-                padding: 12,
-                child: Row(
-                  children: [
-                    Faces(w.api, project),
-                    space,
-                    Expanded(
-                      child: Text(
-                        titleOf(project),
-                        style: strong,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const Icon(Icons.expand_more_rounded),
-                  ],
-                ),
-              ),
-              if (task == Task.battle) gap,
-            ],
-            if (task == Task.battle) ...[
-              selector(
-                '编队方式',
-                draft.useCurrent
-                    ? 'current'
-                    : draft.automatic
-                    ? 'auto'
-                    : 'manual',
-                const {
-                  'manual': '手动编队',
-                  'auto': '自动编队',
-                  'current': '沿用当前队伍（仅无编队方案）',
-                },
-                (s) {
-                  draft.automatic = s == 'auto';
-                  draft.useCurrent = s == 'current';
-                },
-              ),
-            ],
-          ],
-          if (task.hasCount) ...[
-            if (task.usesProject) const SizedBox(height: 10),
-            _Counter(
-              value: draft.count,
-              onChanged: (n) => setState(() => draft.count = n),
-            ),
-          ],
-          if (task.hasBudget) ...[
-            gap,
-            Row(
-              children: [
-                if (task == Task.rotate) ...[
-                  Expanded(
-                    child: number('关卡 ID', draft.quest, (v) => draft.quest = v),
-                  ),
+                  Faces(w.api, project),
                   space,
+                  Expanded(
+                    child: Text(
+                      titleOf(project),
+                      style: strong,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const Icon(Icons.expand_more_rounded),
                 ],
-                Expanded(
-                  child: number(
-                    '自然 AP 上限',
-                    draft.budget,
-                    (v) => draft.budget = v,
-                  ),
-                ),
-              ],
+              ),
             ),
-            gap,
+            if (task == Task.battle) gap,
+          ],
+          if (task == Task.battle) ...[
             selector(
-              '满绊处理',
-              draft.rotation,
-              rotations,
-              (s) => draft.rotation = s,
+              '编队方式',
+              draft.useCurrent
+                  ? 'current'
+                  : draft.automatic
+                  ? 'auto'
+                  : 'manual',
+              const {
+                'manual': '手动编队',
+                'auto': '自动编队',
+                'current': '沿用当前队伍（仅无编队方案）',
+              },
+              (s) {
+                draft.automatic = s == 'auto';
+                draft.useCurrent = s == 'current';
+              },
             ),
           ],
-          if (task.guarded) ...[
-            gap,
-            selector('关前检查', draft.bond, bonds, (s) => draft.bond = s),
-          ],
-          if (task == Task.scan)
-            selector('扫描范围', draft.scope, scopes, (s) => draft.scope = s),
-          if (w.directory.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            flow([
-              if ((JobDirectory(w).schema(
-                        task.kind,
-                        quick: true,
-                        scanMode: 'import',
-                      )['properties']
-                      as Json)
-                  .isNotEmpty)
-                TextButton.icon(
-                  icon: const Icon(Icons.tune_rounded, size: 17),
-                  onPressed: () async {
-                    await configureJob(context, w, task.kind, quick: true);
-                    if (mounted) setState(() {});
-                  },
-                  label: Text(
-                    w.forms.containsKey(w.formKey(task.kind, quick: true))
-                        ? '更多参数 · 已配置'
-                        : '更多参数',
-                  ),
-                ),
-              if (task == Task.battle)
-                TextButton.icon(
-                  onPressed: widget.onResources,
-                  icon: const Icon(Icons.savings_outlined, size: 17),
-                  label: const Text('本次额度'),
-                ),
-            ]),
-          ],
-          gap,
-          Row(
-            children: [
-              const Icon(Icons.info_outline_rounded, size: 16),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(switch (task) {
-                  Task.battle =>
-                    '${w.limitsFor(project) == null ? '仅用自然 AP' : '已设置本次额度'}，${w.forms[w.formKey('battle', quick: true)]?['stopOnBondMax'] == false ? '满绊停止已关闭' : '检测到满绊时停止'}',
-                  Task.formation => '只调整当前队伍，不出击',
-                  _ => task.hint,
-                }, style: caption),
-              ),
-            ],
-          ),
-          gap,
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: widget.preview == null
-                  ? null
-                  : task.usesProject && project == null
-                  ? choose
-                  : widget.preview,
-              icon: Icon(
-                task.usesProject && project == null
-                    ? Icons.folder_open_rounded
-                    : Icons.fact_check_outlined,
-                size: 20,
-              ),
-              label: Text(
-                task.usesProject && project == null ? '选择方案' : '预检任务',
-              ),
-            ),
+        ],
+        if (task.hasCount) ...[
+          if (task.usesProject) const SizedBox(height: 10),
+          RunCounter(
+            value: draft.count,
+            onChanged: (n) => setState(() => draft.count = n),
           ),
         ],
-      ),
-      padding: MediaQuery.sizeOf(context).width < 470 ? 14 : 22,
+        if (task == Task.battle) ...[
+          gap,
+          BattleRefills(w, onChanged: () => setState(() {})),
+        ],
+        if (task.hasBudget) ...[
+          gap,
+          Row(
+            children: [
+              if (task == Task.rotate) ...[
+                Expanded(
+                  child: number('关卡 ID', draft.quest, (v) => draft.quest = v),
+                ),
+                space,
+              ],
+              Expanded(
+                child: number(
+                  '自然 AP 上限',
+                  draft.budget,
+                  (v) => draft.budget = v,
+                ),
+              ),
+            ],
+          ),
+          gap,
+          selector(
+            '满绊处理',
+            draft.rotation,
+            rotations,
+            (s) => draft.rotation = s,
+          ),
+        ],
+        if (task.guarded) ...[
+          gap,
+          selector('关前检查', draft.bond, bonds, (s) => draft.bond = s),
+        ],
+        if (task == Task.scan)
+          selector('扫描范围', draft.scope, scopes, (s) => draft.scope = s),
+        if (w.directory.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          flow([
+            if ((JobDirectory(w).schema(
+                      task.kind,
+                      quick: true,
+                      scanMode: 'import',
+                    )['properties']
+                    as Json)
+                .isNotEmpty)
+              TextButton.icon(
+                icon: const Icon(Icons.tune_rounded, size: 17),
+                onPressed: () async {
+                  await configureJob(context, w, task.kind, quick: true);
+                  if (mounted) setState(() {});
+                },
+                label: Text(
+                  w.forms.containsKey(w.formKey(task.kind, quick: true))
+                      ? '更多参数 · 已配置'
+                      : '更多参数',
+                ),
+              ),
+            if (task == Task.battle)
+              TextButton.icon(
+                onPressed: widget.onResources,
+                icon: const Icon(Icons.savings_outlined, size: 17),
+                label: const Text('本次额度'),
+              ),
+          ]),
+        ],
+        gap,
+        Row(
+          children: [
+            const Icon(Icons.info_outline_rounded, size: 16),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(switch (task) {
+                Task.battle =>
+                  '${w.limitsFor(project) == null ? '仅用自然 AP' : '已设置本次额度'}，${w.forms[w.formKey('battle', quick: true)]?['stopOnBondMax'] == false ? '满绊停止已关闭' : '检测到满绊时停止'}',
+                Task.formation => '只调整当前队伍，不出击',
+                _ => task.hint,
+              }, style: caption),
+            ),
+          ],
+        ),
+        gap,
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: widget.preview == null
+                ? null
+                : task.usesProject && project == null
+                ? choose
+                : widget.preview,
+            icon: Icon(
+              task.usesProject && project == null
+                  ? Icons.folder_open_rounded
+                  : Icons.fact_check_outlined,
+              size: 20,
+            ),
+            label: Text(task.usesProject && project == null ? '选择方案' : '预检任务'),
+          ),
+        ),
+      ],
     );
   }
 }
 
-class _Counter extends StatefulWidget {
-  const _Counter({required this.value, required this.onChanged});
-  final int value;
-  final ValueChanged<int> onChanged;
-  @override
-  State<_Counter> createState() => _CounterState();
-}
-
-class _CounterState extends State<_Counter> {
-  int get value => widget.value;
-  void onChanged(int n) => widget.onChanged(n);
-  late final controller = TextEditingController(text: '$value');
-  @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  void didUpdateWidget(_Counter oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if ((int.tryParse(controller.text) ?? 0) != value) {
-      controller.text = '$value';
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, c) => Row(
-      children: [
-        Expanded(child: Text('场次上限', style: strong)),
-        if (c.maxWidth > 385)
-          for (final n in [1, 3, 5, 10])
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: Tile(
-                selected: n == value,
-                padding: 0,
-                border: n != value,
-                tap: () => onChanged(n),
-                child: SizedBox(
-                  width: 34,
-                  height: 34,
-                  child: Center(
-                    child: Text(
-                      '$n',
-                      style: strong.copyWith(color: n == value ? sea : muted),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        const SizedBox(width: 6),
-        Container(
-          decoration: BoxDecoration(
-            border: Border.all(color: edge),
-            borderRadius: small,
-          ),
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: '减少场次',
-                visualDensity: VisualDensity.compact,
-                onPressed: value > 1 ? () => onChanged(value - 1) : null,
-                icon: const Icon(Icons.remove_rounded, size: 18),
-              ),
-              SizedBox(
-                width: 46,
-                child: TextFormField(
-                  controller: controller,
-                  keyboardType: TextInputType.number,
-                  textAlign: TextAlign.center,
-                  style: strong,
-                  decoration: const InputDecoration.collapsed(hintText: '场次'),
-                  inputFormatters: [
-                    FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(3),
-                  ],
-                  onTapOutside: (_) => FocusScope.of(context).unfocus(),
-                  onEditingComplete: () => FocusScope.of(context).unfocus(),
-                  onChanged: (text) => onChanged(int.tryParse(text) ?? 0),
-                  onFieldSubmitted: (text) =>
-                      onChanged((int.tryParse(text) ?? 1).clamp(1, 999)),
-                ),
-              ),
-              IconButton(
-                tooltip: '增加场次',
-                visualDensity: VisualDensity.compact,
-                onPressed: value < 999 ? () => onChanged(value + 1) : null,
-                icon: const Icon(Icons.add_rounded, size: 18),
-              ),
-            ],
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
 enum Decision { start, queue, review }
+
+/// Summarize the resolved preview, including backend defaults.
+String? repeatSummary(Json step) {
+  final o = step['options'] as Json?;
+  if (o == null || o['原生自动战斗次数'] == null) return null;
+  final place = switch (step['name']) {
+    '日常战斗' => [o['chapter'], o[o['chapter']]],
+    '迦勒底之门' => [
+      o['chaldea_gate_quest_type'],
+      for (final e in o.entries)
+        if (e.key.startsWith('chaldea_gate_quest_subtype_') ||
+            e.key.endsWith('_level'))
+          e.value,
+    ],
+    '芥雏子学姐连续代打' => ['当前关卡'],
+    _ => <dynamic>[],
+  };
+  if (place.isEmpty) return null;
+  const fruit = {
+    'none': '不用苹果',
+    'gold': '金苹果',
+    'silver': '银苹果',
+    'blue': '蓝苹果',
+    'copper': '铜苹果',
+    'colorful': '圣晶石',
+  };
+  final apple = o['吃苹果'];
+  final refill = apple == 'custom'
+      ? [
+          for (var i = 1; i <= 4; i++)
+            if (o['苹果优先级$i'] != 'none') fruit[o['苹果优先级$i']],
+        ].nonNulls.toSet().join(' → ')
+      : fruit[apple];
+  return [
+    place.nonNulls.join(' / '),
+    "最多 ${o['原生自动战斗次数']} 场",
+    if (refill != null) refill.isEmpty ? '不用苹果' : refill,
+    if (o['消耗完后吃其他苹果'] == 'Yes') '耗尽后改用其他苹果',
+    if (o['铜苹果一次拉满'] == 'Yes') '铜苹果一次补满',
+  ].join('  ·  ');
+}
 
 List<String> confirmationCodes(Json plan) =>
     List<String>.from(plan['validation']?['requiredConfirmations'] ?? []);
@@ -496,6 +374,9 @@ Future<Decision?> confirmPreview(
                 style: heading,
               ),
               if (plan['name'] != null) Text(titleOf(plan)),
+              if (steps.length == 1)
+                if (repeatSummary(steps.single) case final String summary)
+                  Text(summary, style: strong.copyWith(color: sea)),
               if (riskLabels.containsKey('ap')) ...[
                 const SizedBox(height: 8),
                 Text(

@@ -35,6 +35,15 @@ class LibraryStorageTests(unittest.TestCase):
     def rows(self, store=None):
         return {row["name"]: row for row in (store or self.store).list_battles()["battles"]}
 
+    def test_verified_jobs_are_marked_natural_ap_only_in_library(self):
+        self.fixture()
+        for marker in ("_maaFarm", "_maaWeekly"):
+            self.fixture(marker + ".json", raw=json.dumps({**battle(), marker: {}}).encode())
+        rows = self.rows()
+        self.assertFalse(rows["方案.json"].get("naturalApOnly", False))
+        for marker in ("_maaFarm", "_maaWeekly"):
+            self.assertTrue(rows[marker + ".json"]["naturalApOnly"])
+
     def test_extra_turns_are_listed_separately_and_survive_reopening(self):
         data = battle()
         data["actions"][0]["maaExtraTurns"] = [

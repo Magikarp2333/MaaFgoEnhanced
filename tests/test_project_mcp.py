@@ -27,6 +27,44 @@ class ProjectServerTests(unittest.TestCase):
         self.server = Backend(self.root, NativeRunner(self.root))
         self.server._catalog = self.catalog
 
+    def test_capture_quest_is_read_only_and_matches_only_one_fresh_card(self):
+        import cv2
+        import numpy as np
+        tool = next(t for t in self.server.tools(self.server.version) if t["name"] == "capture_quest")
+        self.assertTrue(tool["annotations"]["readOnlyHint"])
+        self.assertFalse(tool["inputSchema"]["properties"])
+        self.server.runner = runner = NativeRunner(self.root, "test", "memory")
+        self.addCleanup(runner.close)
+        controller = Mock(spec=["post_connection", "post_screencap"])
+        controller.post_connection.return_value.wait.return_value.succeeded = True
+        shot = controller.post_screencap.return_value.wait.return_value
+        shot.succeeded = True
+
+        def grab():
+            result = self.server.dispatch({"jsonrpc": "2.0", "method": "tools/call", "id": 1,
+                                           "params": {"name": "capture_quest"}})["result"]
+            self.assertFalse(result["isError"], result)
+            return result["structuredContent"]
+
+        with patch("battle_editor.current_quest_screen.acquire"), patch("maa.toolkit.Toolkit.init_option"), \
+                patch.object(runner, "checked_controller", return_value=controller), \
+                patch("battle_editor.current_quest_screen.program_root", return_value=ROOT), \
+                patch("modules.farm.quest_catalog._fetch", side_effect=AssertionError("unexpected network")):
+            def fixture(name):
+                return cv2.imdecode(np.fromfile(ROOT / "tests/fixtures/interlude" / name, np.uint8), 1)
+            shot.get.return_value = fixture("cn_map_free_only_live.png")
+            result = grab()
+            self.assertEqual((result["name"], result["questId"], result["phase"]), ("黑森林", 93000211, 3))
+            self.assertNotIn("lines", result)
+            shot.get.return_value = fixture("cn_map_interlude.png")
+            other = grab()
+            self.assertEqual(other["status"], "unknown")
+            self.assertNotIn("questId", other)
+            runner.layer = "jp"
+            with self.assertRaisesRegex(ValueError, "国服"):
+                self.server.call("capture_quest", {})
+            self.assertEqual(controller.post_screencap.call_count, 2)
+
     def test_project_create_read_conflict_offline_and_permissions(self):
         args = {"name": "测试", "data": self.doc}
         saved = self.server.call("create_project", args)

@@ -26,14 +26,15 @@ FEATURE_FILES = MappingProxyType({
         "tour.py",
     ),
     "enhancement": (
-        "__init__.py", "expball.py", "servant.py",
+        "__init__.py", "expball.py", "servant.py", "growth_cn.json",
     ),
     "events": (
         "__init__.py", "entry.py", "finale.py", "flow.py", "guards.py", "inventory.py", "lottery.py",
         "plan.py",
     ),
     "farm": (
-        "__init__.py", "replay.py", "search.py", "team.py",
+        "__init__.py", "current_quests_cn.json", "quest_catalog.py", "quest_match.py", "quest_screen.py",
+        "replay.py", "search.py", "team.py",
     ),
     "formation": (
         "__init__.py", "copies.py", "identity.py", "mystic.py", "planner.py",

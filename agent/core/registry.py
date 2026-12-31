@@ -8,6 +8,7 @@ class RegistrationGroup:
     name: str
     modules: tuple[str, ...]
     desktop_only: bool = False
+    android_only: bool = False
 
 
 # 只列出注册入口。其余辅助模块由入口自行导入，不扫描目录或读取外部模块名。
@@ -38,6 +39,7 @@ AGENT_GROUPS = (
     RegistrationGroup("interlude", ("interlude_recognition", "interlude_action")),
     RegistrationGroup("strengthening", ("strengthening_recognition", "strengthening_action")),
     RegistrationGroup("quests", ("free_quest_recognition", "free_quest_action", "ordeal_call_action")),
+    RegistrationGroup("android_tools", ("current_quest_action",), android_only=True),
 )
 
 
@@ -54,7 +56,7 @@ def registration_plan(*, android: bool) -> tuple[str, ...]:
             if not name.isidentifier() or name in seen:
                 raise ValueError(f"无效或重复的 Agent 注册入口：{group.name}/{name}")
             seen.add(name)
-        if not (android and group.desktop_only):
+        if not (group.desktop_only if android else group.android_only):
             plan.extend(group.modules)
     return tuple(plan)
 

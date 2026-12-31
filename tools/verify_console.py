@@ -24,7 +24,51 @@ print(sys.executable, Library.version())
 """
 
 
-def verify(root: Path) -> None:
+QUEST_CHECK = """
+from pathlib import Path
+import sys
+import cv2
+import numpy as np
+sys.path.insert(0, str(Path.cwd()))
+from agent.battle_editor.current_quest_screen import inspect_quest_frame
+from agent.battle_editor.current_quest import resolve_current_quest
+
+profile = Path(sys.argv[1]).resolve()
+frame = cv2.imdecode(np.fromfile(sys.argv[2], np.uint8), cv2.IMREAD_COLOR)
+card = inspect_quest_frame(frame, project_root=profile)
+quest = resolve_current_quest(card["lines"], project_root=profile, offline=True)
+if (quest.get("questId"), quest.get("phase"), quest.get("ap")) != (93000211, 3, 15):
+    raise RuntimeError(f"Installed OCR and quest catalogue failed: {quest}")
+print("Current quest", quest["questId"], quest["phase"], quest["ap"])
+"""
+
+
+BRIDGE_CHECK = """
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path.cwd()))
+from console.components import Components
+from agent.battle_editor.farm import bridge
+
+profile = Path(sys.argv[1]).resolve()
+manager = Components(profile)
+status = manager.handle(dict(action="status"))
+if manager.project != profile or any(status[k]["ready"] for k in ("bridge", "source", "runtime")):
+    raise RuntimeError("Expected an isolated, empty Laplace profile")
+manager.handle(dict(action="start", kind="bridge"))
+manager.thread.join(420)
+status = manager.handle(dict(action="status"))
+if (status["job"]["state"] != "done" or not status["bridge"]["ready"]
+        or not status["source"]["ready"] or status["runtime"]["ready"]):
+    raise RuntimeError(status["job"])
+result = bridge.replay(Path(status["bridge"]["path"]), profile, dict(mode="probe", protocol=4), {})
+if result.get("success") is not True:
+    raise RuntimeError("Unable to load the installed bridge after publication")
+print("Laplace", status["revision"], "protocol", result["protocol"])
+"""
+
+
+def verify(root: Path, *, check_bridge=False) -> None:
     mac_app = root.suffix.lower() == ".app"
     if mac_app:
         root = root / "Contents/Resources/MaaFgo"
@@ -74,15 +118,39 @@ def verify(root: Path) -> None:
             run("-I", helper, cwd=home, stdout=subprocess.PIPE)
             if manifest.read_text(encoding="utf-8") != settings:
                 raise RuntimeError("Restart changed saved instances")
+        # Read a repository fixture from outside the release with the installed
+        # OCR model, templates and local catalogue. Never connect a device.
+        fixture = Path(__file__).resolve().parents[1] / "tests/fixtures/interlude/cn_map_free_only_live.png"
+        run("-c", QUEST_CHECK, data, fixture)
         run(root / "tools/verify_enhanced_mcp.py", manifest, "--entry", root / "console/stdio_host.py", cwd=data)
-        request = {"id": 1, "method": "projectMetadata", "params": {"task": "截图"}}
+        requests = [
+            {"id": 1, "method": "projectMetadata", "params": {"task": "截图"}},
+            {"id": 2, "method": "components", "params": {"action": "status"}},
+            {"id": 3, "method": "growth", "params": {"action": "read"}},
+        ]
         reply = run(root / "console/workshop_service.py", data, "cn", cwd=data,
-                    input=json.dumps(request) + "\n", stdout=subprocess.PIPE)
-        if json.loads(reply.stdout).get("result", {}).get("task") != "截图":
+                    input="".join(json.dumps(item) + "\n" for item in requests), stdout=subprocess.PIPE)
+        catalog, components, growth = (json.loads(line).get("result", {}) for line in reply.stdout.splitlines())
+        if not growth.get("servants") or not growth.get("items") or growth.get("profile") != "box":
+            raise RuntimeError("The offline growth planner is missing its CN data")
+        if catalog.get("task") != "截图":
             raise RuntimeError(f"Failed to read the offline task catalogue: {reply.stdout}")
+        if (components.get("job", {}).get("state") != "idle" or components["bridge"]["issue"]
+                or components["update"]["enabled"] or components["update"]["due"] or components["update"]["ready"]
+                or any(not Path(components[kind]["path"]).is_relative_to(data / "config/Farm")
+                       for kind in ("source", "runtime", "bridge"))):
+            raise RuntimeError("The optional component manager must resolve the writable data directory offline")
+        if check_bridge:
+            # Even Windows must never write test data into the installation.
+            profile = Path(home).resolve() / "Laplace test"
+            subprocess.run([python, "-B", "-X", "utf8", "-c", BRIDGE_CHECK, profile],
+                           cwd=root, env=env, check=True, timeout=480)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
-    verify(parser.parse_args().root.resolve(strict=True))
+    parser.add_argument("--check-bridge", action="store_true",
+                        help="Download pinned public files and build and load Laplace in a disposable profile")
+    args = parser.parse_args()
+    verify(args.root.resolve(strict=True), check_bridge=args.check_bridge)

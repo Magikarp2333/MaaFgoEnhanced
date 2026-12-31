@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../components.dart';
+import '../current_quest.dart';
 import '../session.dart';
 import '../tasks.dart';
 import '../widgets.dart';
@@ -708,6 +710,9 @@ Future<Json?> farmTeam(
   };
   Json? prepared;
   int phase = step?['phase'] ?? 1, quest = step?['questId'] ?? 0;
+  final scan = step == null && canReadQuest(model.workspace);
+  Json? detected = step?['status'] == 'matched' ? step : null;
+  bool manual = !scan && detected == null;
   Json? info;
   (int, int, bool, String?) questKey() =>
       (quest, phase, cfg['offline'], cfg['grandClass']);
@@ -716,6 +721,14 @@ Future<Json?> farmTeam(
     info = null;
     grandBondMode = 'preset';
     cfg.remove('jpEnemyHash');
+  }
+
+  void useDetected(Json? result) {
+    detected = result;
+    quest = result?['questId'] ?? 0;
+    phase = result?['phase'] ?? 1;
+    cfg.remove('grandClass');
+    invalidate();
   }
 
   final ok = await sheet<bool>(
@@ -728,48 +741,91 @@ Future<Json?> farmTeam(
           '从个人 BOX 搜索队伍并用 Laplace 回放。冠位本可先点「关卡资料」选择羁绊礼装效果。试算不会出击。',
           style: caption,
         ),
+        if (model.native)
+          TextButton.icon(
+            onPressed: () => showComponents(ctx, model),
+            icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+            label: const Text('Chaldea 与 Laplace'),
+          ),
         gap,
+        if (scan) ...[
+          if (!manual)
+            CurrentQuest(
+              model.workspace,
+              canRefresh: !cfg['offline'],
+              onMatch: (row) => update(() => useDetected(row)),
+            ),
+          TextButton.icon(
+            icon: Icon(
+              manual ? Icons.center_focus_strong_rounded : Icons.edit_outlined,
+              size: 17,
+            ),
+            label: Text(manual ? '识别当前关卡' : '手动输入关卡'),
+            onPressed: () => update(() {
+              manual = !manual;
+              useDetected(null);
+            }),
+          ),
+        ] else if (detected != null) ...[
+          Text(detected!['name'], style: strong),
+          Text(questSummary(detected!), style: caption),
+          gap,
+        ],
         Wrap(
           spacing: 10,
           runSpacing: 14,
           children: [
-            digits(
-              '关卡 ID',
-              quest == 0 ? null : quest,
-              (n) => update(() {
-                quest = n ?? 0;
-                invalidate();
-              }),
-              width: 172,
-              length: 10,
-            ),
-            digits(
-              '小节',
-              phase,
-              (n) => update(() {
-                phase = n ?? 0;
-                invalidate();
-              }),
-            ),
+            if (manual)
+              digits(
+                '关卡 ID',
+                quest == 0 ? null : quest,
+                (n) => update(() {
+                  quest = n ?? 0;
+                  invalidate();
+                }),
+                width: 172,
+                length: 10,
+              ),
+            if (manual)
+              digits(
+                '小节',
+                phase,
+                (n) => update(() {
+                  phase = n ?? 0;
+                  invalidate();
+                }),
+              ),
             digits(
               'COST 上限',
               cfg['costLimit'],
               (n) => cfg['costLimit'] = n ?? 0,
+              key: const ValueKey('farm-cost'),
             ),
-            digits('场次', cfg['count'], (n) => cfg['count'] = n ?? 0),
-            digits('试算上限', cfg['maxTrials'], (n) => cfg['maxTrials'] = n ?? 0),
+            digits(
+              '场次',
+              cfg['count'],
+              (n) => cfg['count'] = n ?? 0,
+              key: const ValueKey('farm-count'),
+            ),
+            digits(
+              '试算上限',
+              cfg['maxTrials'],
+              (n) => cfg['maxTrials'] = n ?? 0,
+              key: const ValueKey('farm-trials'),
+            ),
           ],
         ),
         gap,
-        chooseField<String>(
-          '冠位职阶',
-          cfg['grandClass'] ?? '',
-          grandClasses,
-          (key) => update(() {
-            optional(cfg, 'grandClass', key.isEmpty ? null : key);
-            invalidate();
-          }),
-        ),
+        if (detected == null && manual)
+          chooseField<String>(
+            '冠位职阶',
+            cfg['grandClass'] ?? '',
+            grandClasses,
+            (key) => update(() {
+              optional(cfg, 'grandClass', key.isEmpty ? null : key);
+              invalidate();
+            }),
+          ),
         if (info?['grandClass'] != null)
           Text(
             '关卡限定职阶 · ${grandClasses[info!['grandClass']] ?? info!['grandClass']}',
@@ -816,8 +872,12 @@ Future<Json?> farmTeam(
           ),
           if (cfg['attacker'] != null)
             action('不限', () => update(() => cfg.remove('attacker'))),
-          if (model.native)
+          if (model.native && (manual || detected != null))
             action('关卡资料', () async {
+              if (quest <= 0 || phase <= 0) {
+                toast(ctx, '请填写关卡 ID 和小节');
+                return;
+              }
               final key = questKey();
               try {
                 final response = await boxCall(model, 'quest', {
@@ -834,7 +894,11 @@ Future<Json?> farmTeam(
                 }
               }
             }),
-          if (cfg['grandClass'] == null && info?['grandClass'] == null)
+          if (cfg['grandClass'] == null &&
+              info?['grandClass'] == null &&
+              (manual ||
+                  detected != null &&
+                      !const {'event', 'grand'}.contains(detected!['kind'])))
             action('周常与轮换', () async {
               prepared = await automation(ctx, cfg, quest, phase);
               if (prepared != null && ctx.mounted) Navigator.pop(ctx, false);
@@ -877,7 +941,11 @@ Future<Json?> farmTeam(
         if (!cfg['offline']) Text('缺少资料时会联网查询 Atlas 公开数据。', style: caption),
         Align(
           alignment: Alignment.centerRight,
-          child: footer(ctx, '搜索队伍', () => Navigator.pop(ctx, true)),
+          child: footer(
+            ctx,
+            '搜索队伍',
+            quest > 0 && phase > 0 ? () => Navigator.pop(ctx, true) : null,
+          ),
         ),
       ],
     ),

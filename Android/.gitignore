@@ -1,4 +1,5 @@
 /.cache/
+/.laplace-*/
 /assets/
 /agent-dist/
 /sdk/

@@ -92,6 +92,8 @@ class LocalSession
         'teams',
         'events',
         'eventQuests',
+        'refreshQuestIndex',
+        'currentQuestTeams',
         'importSource',
         'card',
       };
@@ -416,7 +418,9 @@ class LocalSession
   Future<Json> call(String name, Json args) async {
     // Only perform a connection check before dispatch. Never retry the job
     // itself, or interrupt a worker to handle a queued request.
-    if (name == 'start_job' || name == 'capture_battle') {
+    if (name == 'start_job' ||
+        name == 'capture_battle' ||
+        name == 'capture_quest') {
       final link = _links[args['instance']];
       if (link != null && link.automatic) {
         await link.reconnect();

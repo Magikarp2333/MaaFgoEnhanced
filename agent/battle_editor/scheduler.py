@@ -127,7 +127,8 @@ class Scheduler:
                 return {**worker.call(name, args), "instance": alias}
         if name in ("pause", "resume", "stop") and not args.get("runId"):
             raise ValueError("多实例控制必须指定 runId")
-        if name not in ("start", "start_job", "enqueue_job", "cancel_queued", "preview_job", "preview_recovery", "capture_battle"):
+        if name not in ("start", "start_job", "enqueue_job", "cancel_queued", "preview_job", "preview_recovery",
+                        "capture_battle", "capture_quest"):
             result = worker.call(name, args)
             return {**result, "instance": alias}
         with self.lock:
@@ -155,8 +156,10 @@ class Scheduler:
                 raise ValueError("该实例已有排队计划，请查询 queue_status")
             if self.queue.has_exclusive():
                 raise ValueError("电脑操作已预留，请先核对 queue_status")
-            if name == "capture_battle":
+            if name in ("capture_battle", "capture_quest"):
                 if alias in self.active or len(self.active) >= self.limit:
+                    if name == "capture_quest":
+                        raise ValueError("请等待实例空闲后再识别当前关卡")
                     raise ValueError("请用 battle_state 读取原生任务的采样，或等待空闲名额")
                 return {**worker.call(name, args), "instance": alias}
             plans = self.plans[alias]

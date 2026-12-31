@@ -37,6 +37,15 @@ ANDROID_OPTION_TYPES = {"select", "switch", "checkbox", "input"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 # MXU 内置任务由桌面客户端执行，安卓端没有对应的 CustomAction。
 REMOVED_TASKS = {"启动bbc", "关闭bbc", "BBC 配置转 Chaldea 本地队伍", "打开编队与战斗编辑器", "__MXU_KILLPROC__"}
+QUEST_LOOKUP = "识别当前关卡"
+QUEST_UPDATE = "联网更新活动关卡"
+QUEST_LOOKUP_PIPELINE = {
+    QUEST_LOOKUP: {
+        "attach": {"refresh_quest_index": False},
+        "action": {"type": "Custom", "param": {"custom_action": "inspect_current_quest"}},
+        "pre_delay": 0, "post_delay": 0, "next": [], "on_error": [],
+    },
+}
 BILIBILI_ANDROID_LAUNCHERS = {
     "com.bilibili.fatego",
     "com.bilibili.fatego/.EmptyClass",
@@ -301,14 +310,48 @@ def compatibility_report(source: dict, converted: dict) -> dict:
         "option_types": sorted({option.get("type", "select") for option in options.values()}),
         "file_lists": [{"option": name, "type": option["type"], "files": len(option["cases"]),
                         "default_case": option["default_case"]}
-                       for name, option in options.items() if source["option"][name].get("type") == "scan_select"],
+                       for name, option in options.items() if source["option"].get(name, {}).get("type") == "scan_select"],
         "file_inputs_as_text": [{"option": name, "input": field["name"]}
-                                for name in options for field in source["option"][name].get("inputs", [])
+                                for name in options for field in source["option"].get(name, {}).get("inputs", [])
                                 if field.get("input_type") == "file"],
         "task_docs_in_description": [{"task": task["name"], "doc": task["doc"]}
                                      for task in source["task"] if task.get("doc")
                                      and any(t["name"] == task["name"] for t in converted["task"])],
     }
+
+
+def promote_farm_controls(data: dict):
+    """安卓只有原生战斗，直接在选关后展示次数与补体，保留原有选项名和调度。"""
+    options = data["option"]
+    owners = [*data["task"], *(case for option in options.values() for case in option.get("cases", []))]
+    # 种火、修炼场和 QP 共用相同的编队与战斗设置，副本及难度仍各自联动。
+    gate = "chaldea_gate_quest_type"
+    kinds = options.get(gate, {}).get("cases", [])
+    common = ["team_index", "battle_mode"]
+    if kinds and all(kind.get("option", [])[-2:] == common for kind in kinds):
+        for kind in kinds:
+            del kind["option"][-2:]
+        for owner in owners:
+            if gate in owner.get("option", []):
+                owner["option"].extend(common)
+
+    # 只提取当前模式已有的选项。主线和自由本首通沿用各自的推进上限。
+    for selector, option in options.items():
+        modes = option.get("cases", [])
+        if len(modes) != 1 or modes[0]["name"] != "native":
+            continue
+        native = modes[0].get("option", [])
+        controls = [key for key in ("原生自动战斗次数", "吃苹果") if key in native]
+        if not controls:
+            continue
+        modes[0]["option"] = [key for key in native if key not in controls]
+        for owner in owners:
+            refs = owner.get("option", [])
+            if selector not in refs:
+                continue
+            refs = [key for key in refs if key not in controls]
+            index = refs.index("team_index" if "team_index" in refs else selector)
+            owner["option"] = refs[:index] + controls + refs[index:]
 
 
 def adapt_interface(data: dict, assets: Path) -> dict:
@@ -341,6 +384,30 @@ def adapt_interface(data: dict, assets: Path) -> dict:
     data.pop("mirrorchyan_multiplatform", None)
     data["agent"] = {"child_exec": "python3", "child_args": ["-u", "agent/main.py"]}
     data["task"] = [t for t in data["task"] if t["name"] not in REMOVED_TASKS]
+    # 桌面在编辑器中查关卡。手机只在国服的当前关卡入口旁提供一次性查询。
+    cn = [item["name"] for item in data.get("resource", []) if "resource/cn" in item.get("path", [])]
+    if cn and not any(task["name"] == QUEST_LOOKUP for task in data["task"]):
+        for index, task in enumerate(data["task"]):
+            if task["name"] == "芥雏子学姐连续代打":
+                data["task"].insert(index + 1, {
+                    "name": QUEST_LOOKUP, "label": "🔎 识别当前关卡", "entry": QUEST_LOOKUP,
+                    "description": "在国服仅显示一张关卡卡片或「任务开始」确认框时运行。"
+                                   "自动查本机收录的开放关卡（含活动本），在日志显示关卡名、AP、ID 和小节。"
+                                   "仅读取画面，不点击、不保存截图。已在助战、编队或战斗画面可直接运行普通周回。",
+                    "controller": task["controller"], "group": task["group"], "resource": cn, "option": [QUEST_UPDATE],
+                })
+                data["option"][QUEST_UPDATE] = {
+                    "type": "switch", "label": QUEST_UPDATE, "default_case": "No",
+                    "description": "默认离线。开启后先检查并按需下载 Atlas Academy 的国服公开关卡目录，"
+                                   "然后读取一次当前画面。不会上传游戏截图、识别文字或账号信息。",
+                    "cases": [
+                        {"name": case, "label": label, "pipeline_override": {
+                            QUEST_LOOKUP: {"attach": {"refresh_quest_index": enabled}}
+                        }}
+                        for case, label, enabled in (("No", "关闭", False), ("Yes", "开启", True))
+                    ],
+                }
+                break
     for task in data["task"]:
         if task["name"] == "直接bbc战斗":
             # 保留内部任务名以兼容既有 pipeline / preset，仅用户文案不再提 BBC。
@@ -385,6 +452,8 @@ def adapt_interface(data: dict, assets: Path) -> dict:
         option["default_case"] = "native"
         option["description"] = "安卓版使用原生自动战斗，可导入 Chaldea 队伍。"
 
+    promote_farm_controls(data)
+
     # 只保留可从任务、资源和全局选项到达的选项，去掉 BBC / 模拟器路径配置。
     pending = list(option_refs({key: value for key, value in data.items() if key != "option"}))
     pending.extend(data.get("global_option", []))
@@ -426,6 +495,19 @@ def adapt_interface(data: dict, assets: Path) -> dict:
         if isinstance(description, str):
             item["description"] = description.replace(DESKTOP_SCREENCAP_DIR, ANDROID_SCREENCAP_DIR)
     return data
+
+
+def prepare_quest_lookup(output: Path):
+    """Keep the read-only action terminal, with no shared battle or navigation nodes."""
+    for name in ("agent/custom/current_quest_action.py", "agent/modules/farm/quest_screen.py",
+                 "agent/modules/farm/quest_catalog.py",
+                 "agent/modules/farm/quest_match.py", "agent/modules/farm/current_quests_cn.json",
+                 "agent/utils/line_ocr.py", "agent/utils/onnx_session.py",
+                 "resource/cn/image/dungeon_enter.png", "resource/base/image/battle/hellish_trial/quest_info.png"):
+        path = output / name
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"安卓关卡识别资源缺失或为空：{name}")
+    write_json(output / f"resource/cn/pipeline/{QUEST_LOOKUP}.json", QUEST_LOOKUP_PIPELINE)
 
 
 def prepare_support_ce(root: Path, output: Path, interface: dict):
@@ -530,6 +612,8 @@ def prepare_locked(root: Path, output: Path, *, abi: str) -> dict:
     copy_resources(assets / "resource", output / "resource")
     shutil.copytree(assets / "i18n", output / "i18n", ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
     copy_agent(root / "agent", output / "agent")
+    if any(task.get("entry") == QUEST_LOOKUP for task in interface["task"]):
+        prepare_quest_lookup(output)
     if (output / "agent/custom/support_action.py").is_file():
         prepare_support_ce(root, output, interface)
     for name, source in (("Announcement.md", root / "Android/Announcement.md"), ("LICENSE", root / "LICENSE")):

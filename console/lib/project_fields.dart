@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'project_schema.dart';
 import 'session.dart';
+import 'run_counter.dart';
 import 'tasks.dart';
 import 'widgets.dart';
 import 'workshop/fields.dart' show footer, toggle;
@@ -162,8 +163,29 @@ Future<List<String>?> _choose(
   );
 }
 
+/// The task center uses the same branch resolution and validation as a
+/// sequence step. A standalone preview never writes to the sequence draft.
+Widget quickProjectFields(
+  ProjectForm form,
+  Future<void> Function(Json)? preview,
+) => _ProjectEditor(
+  form,
+  editing: false,
+  inline: true,
+  preview: preview,
+  key: ObjectKey(form),
+);
+
 class _ProjectEditor extends StatefulWidget {
-  const _ProjectEditor(this.form, {required this.editing});
+  const _ProjectEditor(
+    this.form, {
+    required this.editing,
+    this.inline = false,
+    this.preview,
+    super.key,
+  });
+  final bool inline;
+  final Future<void> Function(Json)? preview;
   final ProjectForm form;
   final bool editing;
   @override
@@ -173,7 +195,7 @@ class _ProjectEditor extends StatefulWidget {
 class _ProjectEditorState extends State<_ProjectEditor> {
   ProjectForm get form => widget.form;
   Workspace get workspace => form.catalog.workspace;
-  bool busy = true;
+  bool busy = true, expanded = false;
   String? problem;
   String query = '';
   final search = TextEditingController();
@@ -211,6 +233,15 @@ class _ProjectEditorState extends State<_ProjectEditor> {
       } else {
         form.values[f.key] = value;
       }
+      if (widget.inline && f.key == '吃苹果') {
+        form.values['消耗完后吃其他苹果'] = 'No';
+        form.values['铜苹果一次拉满'] = 'No';
+      }
+      if (widget.inline &&
+          value == 'Yes' &&
+          (f.key == '原生自动战斗使用Chaldea队伍' || f.key == '幕间与强化-使用Chaldea队伍')) {
+        form.values['吃苹果'] = 'none';
+      }
       errors = {};
       busy = true;
     });
@@ -222,12 +253,17 @@ class _ProjectEditorState extends State<_ProjectEditor> {
     if (issues.isNotEmpty) {
       setState(() {
         errors = issues;
+        expanded = true;
         query = '';
         search.clear();
       });
       return;
     }
-    Navigator.pop(context, form.save());
+    if (widget.inline) {
+      widget.preview?.call(form.save());
+    } else {
+      Navigator.pop(context, form.save());
+    }
   }
 
   Widget pick(String label, String value, VoidCallback? onTap) {
@@ -441,10 +477,15 @@ class _ProjectEditorState extends State<_ProjectEditor> {
         (f.builtin ||
             f.cases.length == 2 &&
                 f.cases.every((r) => ['Yes', 'No'].contains(r['name'])));
+    final nested = f.level > 0 && !widget.inline;
     return Container(
       key: ValueKey((revision, f.key)),
-      padding: EdgeInsets.only(left: f.level == 0 ? 0 : 12, top: 7, bottom: 8),
-      decoration: f.level == 0
+      padding: EdgeInsets.only(
+        left: nested ? 12 : 0,
+        top: widget.inline ? 3 : 7,
+        bottom: widget.inline ? 4 : 8,
+      ),
+      decoration: !nested
           ? null
           : BoxDecoration(
               border: Border(left: BorderSide(color: edge, width: 2)),
@@ -479,8 +520,211 @@ class _ProjectEditorState extends State<_ProjectEditor> {
     );
   }
 
+  Widget refill(ProjectField field) {
+    if (form.fields.any((f) => f.key == 'Chaldea导入手动输入')) {
+      return Text('使用编队文件时只用自然 AP。按方案补体请到「普通周回 → 已存方案」设置。', style: caption);
+    }
+    final choices = {
+      for (final row in field.cases.where(field.permitted))
+        row['name']: projectLabel(row),
+    };
+    final current = form.value(field);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 9,
+      children: [
+        Text('AP 不足时使用', style: strong),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final key in [
+              'none',
+              'gold',
+              'silver',
+              'blue',
+              'copper',
+              'custom',
+            ])
+              if (choices.containsKey(key))
+                Tile(
+                  tap: () => set(field, key),
+                  border: true,
+                  selected: current == key,
+                  padding: 9,
+                  child: Text(
+                    key == 'none'
+                        ? '不用苹果'
+                        : key == 'custom'
+                        ? '自定义顺序'
+                        : choices[key]!,
+                    style: strong.copyWith(color: current == key ? sea : ink),
+                  ),
+                ),
+          ],
+        ),
+        Text(
+          current == 'none'
+              ? '体力不足时停止。'
+              : current == 'custom'
+              ? '依次尝试下方选定的苹果，直到达到场次上限或无法补充体力。'
+              : form.values['消耗完后吃其他苹果'] == 'Yes'
+              ? '所选苹果耗尽后会改用其他苹果。'
+              : '只用${choices[current]}，用完即停。此处限制场次，不限制苹果个数。',
+          style: caption,
+        ),
+      ],
+    );
+  }
+
+  Widget quickField(ProjectField f) {
+    if (!f.enabled) return render(f);
+    if (f.key == '吃苹果' && f.cases.any((r) => r['name'] == 'none')) {
+      return refill(f);
+    }
+    if (f.key == '原生自动战斗次数') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          RunCounter(
+            label: '周回次数',
+            value: int.tryParse('${form.value(f)}') ?? 0,
+            onChanged: (n) => setState(() {
+              form.values[f.key] = n;
+              errors.remove(f.key);
+            }),
+          ),
+          if (errors[f.key] != null)
+            Text(errors[f.key]!, style: TextStyle(color: bad)),
+        ],
+      );
+    }
+    return render(f);
+  }
+
+  Widget inlineFields() {
+    final fields = form.fields;
+    final farm = fields.any((f) => f.key == '原生自动战斗次数');
+    final targets = <ProjectField>[],
+        primary = <ProjectField>[],
+        other = <ProjectField>[];
+    final chapter = fields.where((f) => f.key == 'chapter').firstOrNull;
+    for (final f in fields) {
+      final k = f.key;
+      if (const {'battle_mode', '主线-战斗方式', 'Free-战斗方式'}.contains(k) &&
+          form.value(f) == 'native') {
+        continue;
+      }
+      if (farm &&
+          (k == 'chapter' ||
+              k.startsWith('chaldea_gate_') ||
+              chapter != null && k == form.value(chapter))) {
+        targets.add(f);
+      } else if (k == '吃苹果' ||
+          k == '消耗完后吃其他苹果' ||
+          k.startsWith('苹果优先级') ||
+          k == '铜苹果一次拉满' ||
+          k == '原生自动战斗次数' ||
+          k == '关前满绊处理' ||
+          k == '原生自动战斗跳过剧情' && !farm ||
+          k == '主线-推进上限' ||
+          k == 'Free-战斗上限' ||
+          k.endsWith('挑战次数上限')) {
+        primary.add(f);
+      } else {
+        other.add(f);
+      }
+    }
+    final battle = fields.any((f) => f.key == '吃苹果');
+    final notice = switch (form.name) {
+      '日常战斗' => '从游戏主页开始，按章节和关卡自动导航。',
+      '迦勒底之门' => '从游戏主页进入迦勒底之门，请核对当天开放的副本。',
+      '芥雏子学姐连续代打' => '活动本也能刷。请先进入助战、编队或战斗画面。周回以游戏中实际进入的副本为准。',
+      '自动幕间副本' => '从幕间列表或已选小关开始。每个小关计一次，包含纯剧情关。',
+      '强化从者' => '请核对目标从者和等级，强化会消耗经验卡、QP 和突破材料。',
+      _ => projectNote(form.task['description']),
+    };
+    final showMore = battle && other.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 12,
+      children: [
+        if (notice.isNotEmpty) Text(notice, style: caption),
+        if (busy) const LinearProgressIndicator(minHeight: 2),
+        if (problem != null) ...[
+          Text(problem!, style: TextStyle(color: bad)),
+          TextButton(
+            onPressed: busy
+                ? null
+                : () {
+                    setState(() => busy = true);
+                    load();
+                  },
+            child: const Text('重试'),
+          ),
+        ] else if (!busy || fields.isNotEmpty)
+          AbsorbPointer(
+            absorbing: busy,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12,
+              children: [
+                if (targets.isNotEmpty)
+                  LayoutBuilder(
+                    builder: (_, box) {
+                      final n = box.maxWidth < 396 ? 1 : targets.length;
+                      return Wrap(
+                        spacing: 10,
+                        children: [
+                          for (final f in targets)
+                            SizedBox(
+                              width: (box.maxWidth - (n - 1) * 10) / n,
+                              child: quickField(f),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                for (final f in battle ? primary : fields) quickField(f),
+                if (form.values['吃苹果'] == 'custom' &&
+                    form.values['铜苹果一次拉满'] == 'Yes')
+                  Text(
+                    '每次使用游戏允许的最多数量，最后一场也会补满。',
+                    style: TextStyle(color: amber),
+                  ),
+                if (showMore)
+                  Tile(
+                    tap: () => setState(() => expanded = !expanded),
+                    padding: 8,
+                    child: Row(
+                      children: [
+                        Icon(Icons.tune_rounded, color: sea, size: 18),
+                        space,
+                        Expanded(child: Text('编队与战斗设置', style: strong)),
+                        Icon(expanded ? Icons.expand_less : Icons.expand_more),
+                      ],
+                    ),
+                  ),
+                if (showMore && expanded)
+                  for (final f in other) render(f),
+              ],
+            ),
+          ),
+
+        FilledButton.icon(
+          onPressed: busy || problem != null || widget.preview == null
+              ? null
+              : save,
+          icon: const Icon(Icons.fact_check_outlined, size: 20),
+          label: const Text('预检任务'),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.inline) return inlineFields();
     final task = form.task, editor = form.name == projectEditor;
     final note = editor
         ? '启动将进入当前窗口内的编队工坊。停止旧版服务只适用于先前打开的网页编辑器。'

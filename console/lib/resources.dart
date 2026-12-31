@@ -9,6 +9,8 @@ import 'workshop/settings.dart';
 import 'workshop/panels.dart';
 import 'workshop/fields.dart';
 
+part 'battle_refills.dart';
+
 String policySummary(Json policy) {
   final parts = <String>[];
   for (final e in (policy['refills'] as Json? ?? {}).entries) {
@@ -114,10 +116,11 @@ class _ResourcesState extends State<Resources> {
   @override
   Widget build(BuildContext context) {
     final info = inspection;
-    final valid = info?['binding'] == 'current';
+    final fixed = item?['naturalApOnly'] == true;
+    final valid = !fixed && info?['binding'] == 'current';
     final Json policy = valid ? info!['policy'] ?? {} : {};
     final Json drops = limits['drops'] ??= <String, dynamic>{};
-    final canEdit = !busy && item != null && w.api is WorkshopGateway;
+    final canEdit = !fixed && !busy && item != null && w.api is WorkshopGateway;
     return ListView(
       children: [
         Panel(
@@ -152,7 +155,9 @@ class _ResourcesState extends State<Resources> {
             if (error != null) Text(error!, style: TextStyle(color: bad)),
             if (info != null) ...[
               Text(
-                valid
+                fixed
+                    ? '此验证方案只使用自然 AP，不能追加资源。'
+                    : valid
                     ? '已绑定当前版本  ·  ${policySummary(policy)}'
                     : info['binding'] == 'stale'
                     ? '方案已更新，原授权已失效'
@@ -169,7 +174,7 @@ class _ResourcesState extends State<Resources> {
             ],
           ]),
         ),
-        if (info != null) ...[
+        if (info != null && !fixed) ...[
           gap,
           Panel(
             KeyedSubtree(
