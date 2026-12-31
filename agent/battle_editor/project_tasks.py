@@ -3,6 +3,7 @@
 Only imported project entries/options and local, versioned files are accepted.
 The MCP wire format has no field for pipeline nodes, overrides or controller paths.
 """
+from copy import copy
 from functools import lru_cache
 import json
 
@@ -13,12 +14,14 @@ from .storage import battle_name, digest, program_root, within
 if __package__ and __package__.endswith(".battle_editor"):
     from ..core.run_policy import parse_policy, read_settings
     from ..core.tasks import TASKS
+    from ..modules.rewards.refill import LIMIT_GROUP, add_refill_limits, priority_order
     from ..modules.jobs.project import (
         ProjectStep, apply_options, check_options, summarize, require, allowed, option_field, option_items, _substitute
     )
 else:
     from core.run_policy import parse_policy, read_settings
     from core.tasks import TASKS
+    from modules.rewards.refill import LIMIT_GROUP, add_refill_limits, priority_order
     from modules.jobs.project import (
         ProjectStep, apply_options, check_options, summarize, require, allowed, option_field, option_items, _substitute
     )
@@ -78,6 +81,35 @@ def scan_files(root, spec):
             if p.is_file() and p.resolve() == p}
 
 
+_LIMITED_TASKS = ("日常战斗", "迦勒底之门", "芥雏子学姐连续代打")
+
+
+def task_catalog(cat, name):
+    """Use one projection for MCP discovery, the GUI and native compilation."""
+    if name not in _LIMITED_TASKS:
+        return cat
+    view = copy(cat)
+    view.options = cat.options.copy()
+    add_refill_limits(view.options, android=False)
+    return view
+
+
+def _bind_refills(step):
+    # A project step's explicit permission may not replace a saved team's
+    # hash-bound policy. Those refills must be requested via kind=battle.
+    opts = step.options
+    require(step.name in _LIMITED_TASKS and not step.bbc and step.policy is None
+            and opts.get("原生自动战斗使用Chaldea队伍", "No") == "No",
+            "按使用上限补体仅支持普通原生周回，编队文件请通过已存方案设置本机额度")
+    settings = {**opts[LIMIT_GROUP], **{f"slot{i}": opts[f"苹果优先级{i}"] for i in range(1, 5)}}
+    effective = {a: settings["limit_" + a] for a in priority_order(settings) if settings["limit_" + a]}
+    step.policy = {"projectRefills": settings}
+    # A zero cap or a fruit absent from the selected order never permits a refill.
+    step.risks = [r for r in step.risks if r["code"] != "apples"]
+    if effective:
+        step.risks.append({"code": "apples", "label": "按本项优先级和上限逐个补体", "refills": effective})
+
+
 def _team(step, runner, value):
     if not value.strip():
         step.blockers.append("请提供本机 config/Battle 中的队伍文件名")
@@ -118,7 +150,7 @@ def compile_task(runner, cat, resource, name, options):
                 supplied.get("manual_port", runner.device) == runner.device,
                 "BBC 仅使用本实例的设备")
         supplied.update(connect_method="manual", manual_port=runner.device or "")
-    apply_options(step, task, cat, resource, supplied,
+    apply_options(step, task, task_catalog(cat, name), resource, supplied,
                   bind_team=lambda value: _team(step, runner, value),
                   scan=lambda spec: scan_files(runner.root, spec),
                   bind_file=lambda path: step.bind(runner.root, path))
@@ -137,6 +169,8 @@ def compile_task(runner, cat, resource, name, options):
         step.overrides.append({node: {"attach": {"connect": "connect_adb", "manual_port": runner.device or ""}}
                                for node in ("启动bbc", "执行BBC任务")})
     check_options(step, supplied)
+    if step.options.get("吃苹果") == "limited":
+        _bind_refills(step)
     return step
 
 
@@ -178,6 +212,7 @@ def describe(runner, args):
             require(rows, "内置选项不存在")
     else:
         require(task in TASKS and task in cat.tasks, "不存在此项目任务")
+        cat = task_catalog(cat, task)
         definition = cat.tasks[task]
         meta.update(available=runner.window is None and allowed(definition, res),
                     description=definition.get("description", ""))

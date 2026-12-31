@@ -20,6 +20,7 @@ PATHS = (
 )
 REQUIRED = (
     "agent/project_mcp.py", "agent/main.py", "console/stdio_host.py",
+    "agent/battle_editor/mcp_batch.py", "agent/battle_editor/mcp_tasks.py",
     "agent/battle_editor/current_quest.py", "agent/battle_editor/current_quest_screen.py",
     "agent/modules/farm/current_quests_cn.json", "agent/modules/farm/quest_catalog.py", "agent/modules/farm/quest_match.py",
     "agent/modules/farm/quest_screen.py", "agent/utils/line_ocr.py",

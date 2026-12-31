@@ -21,6 +21,19 @@ TOOLS = {
     "enhancement_guide": ("读取增强模块的本机用法、作业示例、条件和模板约定。", {"topic": "string"}, ["topic"]),
     "projects": ("列出本机作业", {}, []),
     "read_project": ("读取普通或冠位作业及版本哈希", {"name": "string"}, ["name"]),
+    "export_android_grand": ("将已核验且绑定当前账号的国服固定队导出到本实例 config/Exports/AndroidGrand，返回本机路径。"
+                             "含本队练度和账号核验信息，不含授权。仅在用户要求导出时调用。",
+                             {"name": "string", "hash": "string"}, ["name", "hash"]),
+    "job_drafts": ("列出当前实例和账号的会话内任务草稿。与工坊方案草稿分开，断开会话后清除。", {}, []),
+    "save_job_draft": ("暂存一份尚未完成的 preview_job 输入。新建用 revision=0，更新传当前修订号并提交整份 request。"
+                       "不保存 confirmRisks 或 stormPodExchange，不预检、不运行。",
+                       {"id": "string", "revision": "integer", "request": "object"}, ["id", "revision", "request"]),
+    "read_job_draft": ("读取会话内任务草稿和修订号。使用 preview_job 时传 kind、draftId 和 draftRevision。",
+                       {"id": "string"}, ["id"]),
+    "discard_job_draft": ("按修订号放弃当前会话的任务草稿，不删除已保存的方案。",
+                          {"id": "string", "revision": "integer"}, ["id", "revision"]),
+    "batch_remainder": ("按 runId 核对最新任务的整批完成回执，返回剩余场数。不能据此直接启动任务。",
+                        {"runId": "string"}, ["runId"]),
     "catalog": ("按名称、图鉴编号或 ID 查询从者、礼装及御主礼装", {"query": "string"}, ["query"]),
     "import_bbc": ("预览 BBC 导入结果，不写文件", {"config": "object"}, ["config"]),
     "export_bbc": ("转换为 BBC 配置。导入过的动态作业另传原始 sourceConfig，回写后重新导入比对，无法等价时拒绝。",
@@ -48,12 +61,15 @@ TOOLS = {
                       {"data": "object", "name": "string", "options": "object"}, ["options"]),
     "create_project": ("校验后新建 JSON 文件，不覆盖现有作业", {"name": "string", "data": "object"}, ["name", "data"]),
     "preview_job": ("预检原生任务，不执行。kind=project 按 options.tasks 列表执行本机项目或内置任务，无需 MXU。"
+                    "同关超大目标用 target 字符串，每批最多 999 场。用 batch_remainder 核对后再传 afterRunId。"
+                    "普通周回可选 吃苹果=limited，设置本次苹果使用上限。任务草稿使用 draftId 和 draftRevision。"
                     "国服终端 weekly 自动周常和 farm_rotate 满绊轮换都需 count 和 maxAP 上限，后者还需 questId。"
                     "用 inspect_mxu_task(instance_id='native') 查名称与选项。先看 validation.steps 和 requiredConfirmations，"
                     "获得对应授权后才用 options.confirmRisks 重新预检。battle 和 formation 必须提供 name、hash，tower 和 ooku 可选作业。"
                     "国服 story、strengthening 只用自然 AP，默认按 Box 换下满绊成员并保存当前游戏队伍，可设 bondHandling=check 只查。"
                     "四种活动必须设 options.limit。先核对 risks、effects、policy 和 blockers，再用 start_job。",
-                    {"kind": "string", "name": "string", "hash": "string", "options": "object", "fusion": "object"}, ["kind"]),
+                    {"kind": "string", "name": "string", "hash": "string", "options": "object", "fusion": "object",
+                     "target": "string", "afterRunId": "string", "draftId": "string", "draftRevision": "integer"}, ["kind"]),
     "start_job": ("执行刚预览的原生任务。需用户明确要求执行。一次性 planId 有效期 5 分钟，超时先查 status。",
                   {"planId": "string", "request_id": "string"}, ["planId"]),
     "start": ("兼容旧客户端。直接执行指定版本作业，会消耗 AP 和已授权资源。新任务优先 preview_job 再 start_job。",
@@ -87,6 +103,7 @@ GUIDES = {"weekly": "weekly-vision", "vision": "weekly-vision",
 WORKSHOP = {"search", "get_servant", "get_equip", "get_quest", "estimate_damage", "search_teams",
             "get_team", "lookup_bond", "record_training", "plan_mxu_tasks", "write_plan", "optimize_bond"}
 WRITES = {"create_project", "update_project", "favorite", "save_draft", "reset_workshop",
+          "save_job_draft", "discard_job_draft", "export_android_grand",
           "farm_search", "farm_prepare", "farm_cancel",
           "start", "start_job", "stop", "pause", "resume", "record_training",
           "plan_mxu_tasks", "write_plan", "optimize_bond"}
@@ -198,10 +215,24 @@ def project_tools(draft, request):
             props["page"]["minimum"] = 1
         if key == "preview_job":
             props["kind"]["enum"] = list(KINDS)
+            props["target"].update(pattern="^[1-9][0-9]*$", description="同关周回的总场数，用十进制字符串表示。与 afterRunId 互斥。")
+            props["afterRunId"].update(description="继续最新完整批次的余数，重新提供相同任务和本批资源额度。")
+            props["draftId"].update(description="读取本会话任务草稿。显式提交的 options 字段逐项替换草稿值。")
+            props["draftRevision"].update(minimum=1)
             props["fusion"].update(properties={k: {"type": "boolean"} for k in ("cards", "np", "equip")},
                                   additionalProperties=False, description="仅本次运行。普通卡与宝具仅限国服。")
             props["options"] = job_options_schema(draft)
             props["options"]["x-job-forms"] = job_forms()
+        if key in ("save_job_draft", "read_job_draft", "discard_job_draft"):
+            props["id"].update(minLength=1, maxLength=96)
+        if key in ("save_job_draft", "discard_job_draft"):
+            props["revision"].update(minimum=0 if key == "save_job_draft" else 1)
+        if key == "save_job_draft":
+            props["request"].update(required=["kind"], additionalProperties=False, properties={
+                "kind": {"type": "string", "enum": list(KINDS)}, "name": {"type": "string"},
+                "hash": {"type": "string"}, "fusion": {"type": "object"}, "options": {"type": "object"},
+                "target": {"type": "string"},
+            })
         if key == "start":
             props["count"].update(minimum=1, maximum=999)
         if key == "job_history":

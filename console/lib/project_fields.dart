@@ -577,6 +577,7 @@ class _ProjectEditorState extends State<_ProjectEditor> {
               'silver',
               'copper',
               'blue',
+              'limited',
               'custom',
             ])
               if (choices.containsKey(key))
@@ -599,6 +600,8 @@ class _ProjectEditorState extends State<_ProjectEditor> {
         Text(
           current == 'none'
               ? '体力不足时停止。'
+              : current == 'limited'
+              ? '在本项内累计，每次只用 1 个。填 0 或未列入优先级的苹果不会使用。'
               : current == 'custom'
               ? '依次尝试下方选定的苹果，直到达到场次上限或无法补充体力。'
               : form.values['消耗完后吃其他苹果'] == 'Yes'
@@ -659,6 +662,7 @@ class _ProjectEditorState extends State<_ProjectEditor> {
               chapter != null && k == form.value(chapter))) {
         targets.add(f);
       } else if (k == '吃苹果' ||
+          k == '本次苹果使用上限' ||
           k == '消耗完后吃其他苹果' ||
           k.startsWith('苹果优先级') ||
           k == '铜苹果一次拉满' ||

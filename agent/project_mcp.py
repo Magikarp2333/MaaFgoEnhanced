@@ -25,6 +25,8 @@ from battle_editor.storage import BattleStorage, EditorError, MAX_JSON_BYTES
 from battle_editor.instances import load_instances
 from battle_editor.mcp_desktop import Desktop
 from battle_editor import run_history, mcp_receipts, mcp_stdio
+from battle_editor.mcp_batch import BatchTracker
+from battle_editor.mcp_tasks import JobDrafts, export_android
 from battle_editor.scheduler import Scheduler, EXTRA, INSTRUCTIONS as MULTI_INSTRUCTIONS
 from modules.workshop.validation import validate_battle
 from core.run_policy import load_policy
@@ -33,14 +35,15 @@ from core.paths import instance_root, program_root
 from modules.jobs.tools import GUIDES, TOOLS, WORKSHOP, WRITES, project_tools, validate_arguments
 
 
-IDENTITY = {"name": "maafgo-enhanced", "version": "2.4.0"}
+IDENTITY = {"name": "maafgo-enhanced", "version": "2.5.0"}
 _SOURCES = (Path(__file__), Path(mxu.__file__), Path(sys.modules[build_job.__module__].__file__),
             Path(sys.modules[Scheduler.__module__].__file__),
             *sorted((ROOT / "agent/mission_solver").glob("*.py")),
             *sorted((ROOT / "agent/battle/vision").glob("*.py")),
             *(ROOT / "agent" / path for path in RUNTIME_FILES if path.endswith(".py")),
             *[ROOT / "agent/battle_editor" / ("project_" + key + ".py")
-              for key in ("tasks", "runner", "bbc", "host")])
+              for key in ("tasks", "runner", "bbc", "host")],
+            *(ROOT / "agent/battle_editor" / name for name in ("mcp_batch.py", "mcp_tasks.py", "farm/mobile.py")))
 
 
 def _signature():
@@ -60,6 +63,7 @@ def registry(groups):
 
 
 INSTRUCTIONS = ("先调 capabilities。用 write_plan → compile_workshop 校验工坊草案。原生作业用 preview_job → start_job → status。"
+                "任务设置用 save_job_draft 暂存。长周回按 target 分批，完整结束后用 batch_remainder 检查余数，下一批重新确认。"
                 "原生项目任务用 inspect_mxu_task(instance_id='native') 查项目和内置任务，再用 preview_job(kind='project',options={tasks:[{name,options}]})。"
                 "启动与排队请传唯一 request_id。重试复用原 ID 和计划，回执不是实时进度，先查 job_history 和 status。"
                 "断线先查 job_history 和实际进度，玩家确认回到同关入口后才用 preview_recovery。桌面任务用 get_context、"
@@ -184,6 +188,8 @@ class Backend(Endpoint):
         self.farm = None
         self._signature = self._inventory_signature()
         self.plans = {}
+        self.job_drafts = JobDrafts(self.root)
+        self.batches = BatchTracker(runner)
 
     def _inventory_signature(self):
         from battle_editor.box_accounts import current
@@ -284,7 +290,12 @@ class Backend(Endpoint):
 
     def _prepare(self, request):
         if "recovery" not in request:
-            return self._plan(request), request.get("options", {})
+            expanded = self.job_drafts.resolve(request)
+            validate_arguments("preview_job", expanded)
+            normalized, batch = self.batches.prepare(expanded)
+            plan = self._plan(normalized)
+            plan.mcp_batch = self.batches.bind(plan, batch)
+            return plan, normalized.get("options", {})
         args = request["recovery"]
         original = run_history.recovery_request(self.runner, args)
         plan = self._plan(original)
@@ -306,13 +317,14 @@ class Backend(Endpoint):
                 raise ValueError("计划不存在、已使用或已超时，请重新预览")
             _, request, previous = saved
             plan, _ = self._prepare(request)
-            if plan != previous or json.dumps(plan.snapshot) != json.dumps(previous.snapshot):
+            if (plan != previous or json.dumps(plan.snapshot) != json.dumps(previous.snapshot)
+                    or getattr(plan, "mcp_batch", None) != getattr(previous, "mcp_batch", None)):
                 raise ValueError("预览后额度或配置已变化，请重新预览")
             if key is None:
-                return self.runner.launch(plan)
+                return self.batches.launched(plan, self.runner.launch(plan))
             mcp_receipts.reserve(self.root, key, stamp)
             plan.request_id = key
-            result = self.runner.launch(plan)
+            result = self.batches.launched(plan, self.runner.launch(plan))
             mcp_receipts.save(self.root, key, runId=result.get("runId"), status=result["status"])
             return {**result, "request_id": key}
         if name == "start":
@@ -322,6 +334,8 @@ class Backend(Endpoint):
         request = {"recovery": args} if name == "preview_recovery" else args
         plan, options = self._prepare(request)
         result = plan.preview(self.runner, options)
+        if getattr(plan, "mcp_batch", None):
+            result["batch"] = self.batches.describe(plan)
         if plan.recovery_from:
             result.update(recoveryFrom=plan.recovery_from, confirmedCompleted=args["confirmedCompleted"],
                           effects="从同关入口重新开始剩余场次，消耗 AP。不会恢复未结算战斗内的操作。")
@@ -391,6 +405,18 @@ class Backend(Endpoint):
         validate_arguments(name, args)
         if name == "capabilities":
             return self._capabilities()
+        if name == "job_drafts":
+            return self.job_drafts.list()
+        if name == "read_job_draft":
+            return self.job_drafts.read(args["id"])
+        if name == "save_job_draft":
+            return self.job_drafts.save(args["id"], args["revision"], args["request"])
+        if name == "discard_job_draft":
+            return self.job_drafts.discard(args["id"], args["revision"])
+        if name == "batch_remainder":
+            return self.batches.remainder(args["runId"])
+        if name == "export_android_grand":
+            return export_android(self.root, self.runner.layer, args["name"], args["hash"])
         if name == "farm_weekly":
             from battle_editor.weekly_progress import account_plan
             try:

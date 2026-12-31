@@ -424,12 +424,21 @@ String? repeatSummary(Json step) {
     'colorful': '圣晶石',
   };
   final apple = o['吃苹果'];
-  final refill = apple == 'custom'
-      ? [
-          for (var i = 1; i <= 4; i++)
-            if (o['苹果优先级$i'] != 'none') fruit[o['苹果优先级$i']],
-        ].nonNulls.toSet().join(' → ')
-      : fruit[apple];
+  String? refill = fruit[apple];
+  if (apple == 'custom' || apple == 'limited') {
+    final ordered = <String>{};
+    for (var i = 1; i <= 4; i++) {
+      final key = o['苹果优先级$i'];
+      if (key == 'none' || !fruit.containsKey(key)) continue;
+      if (apple == 'limited') {
+        final n = o['本次苹果使用上限']?['limit_$key'];
+        if (n is int && n > 0) ordered.add('${fruit[key]}最多 $n 个');
+      } else {
+        ordered.add(fruit[key]!);
+      }
+    }
+    refill = ordered.join(' → ');
+  }
   return [
     place.nonNulls.join(' / '),
     "最多 ${o['原生自动战斗次数']} 场",

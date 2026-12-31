@@ -13,8 +13,8 @@ def embed(app: Path):
     base = app / PACKAGE
     staged = {}
 
-    def edit(path: str, old: str, new: str):
-        target = base / path
+    def edit(path: str | Path, old: str, new: str):
+        target = base / path if isinstance(path, str) else path
         if target not in staged:
             staged[target] = target.read_text(encoding="utf-8")
         if staged[target].count(old) != 1:
@@ -141,7 +141,35 @@ import androidx.compose.foundation.verticalScroll""")
                     OverlayPanel(""")
     edit(controller, "                        showLogRequests = overlayLogRequests,\n                    )",
          "                        showLogRequests = overlayLogRequests,\n                    )\n                    }")
-    copies = ["runner/TaskDrafts.kt", "runner/TaskAdmission.kt", "ui/tasks/TaskDraftBar.kt", "overlay/TaskOverlayReview.kt"]
+    # A read-only query, independent of the shell's game launch and watchdog operations.
+    aidl = app / "src/main/aidl/com/aliothmoon/maafw/RemoteService.aidl"
+    probe = "int probeFgoStatus(String packageName) = 97;"
+    if "= 97;" in aidl.read_text(encoding="utf-8"):
+        raise RuntimeError("MaaFwApp Binder 编号 97 已占用，请更新 FGO 检测接口")
+    start = "int openBackgroundGame(String component, int width, int height, int dpi) = 96;"
+    edit(aidl, start, start + "\n    " + probe)
+    watchdog = "    override fun watchdogTargetPackage(): String = AppWatchdog.targetPackage.orEmpty()"
+    edit("remote/RemoteServiceImpl.kt", watchdog, watchdog + """
+
+    override fun probeFgoStatus(packageName: String): Int =
+        if (destroyed.get()) 0 else com.aliothmoon.maafw.remote.internal.probeFgoStatus(packageName, backgroundDisplayId()).code""")
+    fake = app / "src/test/java/com/aliothmoon/maafw/privileged/FakePrivilegedService.kt"
+    if fake.is_file():
+        marker = '    override fun watchdogTargetPackage(): String = ""'
+        edit(fake, marker, marker + "\n    override fun probeFgoStatus(packageName: String): Int = 0")
+    bar = "ui/tasks/TasksRunnerBar.kt"
+    marker = "                    GroupLabel(stringResource(R.string.quick_actions_title))"
+    edit(bar, marker, marker + """
+                    if (!chooseGame.value || state.runMode != RunMode.BACKGROUND) {
+                        FgoStatusRow(state, state.preferredBackgroundGame(state.backgroundGames))
+                    }""")
+    marker = "                Text(stringResource(if (games.isEmpty()) R.string.game_open_changed else R.string.game_open_hint))"
+    edit(bar, marker, marker + "\n                FgoStatusRow(state, selected.value)")
+
+    copies = [
+        "runner/TaskDrafts.kt", "runner/TaskAdmission.kt", "ui/tasks/TaskDraftBar.kt", "overlay/TaskOverlayReview.kt",
+        "domain/FgoStatus.kt", "remote/internal/FgoStatusProbe.kt", "ui/tasks/FgoStatusRow.kt",
+    ]
     for relative in copies:
         target = base / relative
         if target.exists():

@@ -6,7 +6,7 @@ The job compiler checks the same interface again at preview and execution.
 """
 from types import SimpleNamespace
 
-from battle_editor.project_tasks import source
+from battle_editor.project_tasks import source, task_catalog
 from core.tasks import TASKS
 from modules.jobs.project import allowed, option_field, option_items
 
@@ -15,6 +15,7 @@ def metadata(root, layer, task):
     if not isinstance(task, str) or task not in TASKS:
         raise ValueError("任务不在本机项目目录中")
     catalog, resource = source(SimpleNamespace(root=root, layer=layer))
+    catalog = task_catalog(catalog, task)
     definition = catalog.tasks.get(task)
     if not definition or not allowed(definition, resource):
         raise ValueError("任务不适用于本机区服或安装版本")
