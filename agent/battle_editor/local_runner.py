@@ -309,6 +309,8 @@ class NativeRunner:
                 self.info = {"status": "starting", "runId": uuid.uuid4().hex, "kind": plan.kind,
                              "project": plan.name, "hash": plan.hash, "startedAt": time.time(),
                              "requested": plan.count}
+                if plan.policy.get("stormPodExchange"):
+                    self.info["stormPodExchange"] = plan.policy["stormPodExchange"]
                 if plan.recovery_from:
                     self.info["recoveryFrom"] = plan.recovery_from
                 if plan.kind not in ("project", "weekly", "farm_rotate"):
@@ -375,6 +377,11 @@ class NativeRunner:
                     progress = self.status().get("progress") or {}
                     reason = progress.get("stopReason")
                     if reason == "refill_stopped" or str(reason).startswith("raid_qp_"):
+                        succeeded = False
+                    if plan.policy.get("stormPodExchange") and (
+                            progress.get("stormPending") or reason not in
+                            ("storm_depleted", "storm_limit", "storm_prisms_low", "storm_ap_low",
+                             "bond_max", "drop_goal")):
                         succeeded = False
                 self.info.update(status="stopped" if self.stop.is_set() else "completed" if succeeded else "failed")
         except Exception as exc:

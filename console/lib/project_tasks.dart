@@ -60,7 +60,8 @@ class _ProjectTasksState extends State<ProjectTasks> {
   late ProjectCatalog catalog;
   List<Json> tasks = [];
   bool queueMode = false, busy = false;
-  String category = '', query = '';
+  String category = '';
+  final search = TextEditingController();
   String? error;
   int generation = 0;
   final queueScroll = ScrollController();
@@ -76,7 +77,7 @@ class _ProjectTasksState extends State<ProjectTasks> {
     super.didUpdateWidget(old);
     if (widget.workspace != old.workspace) {
       tasks = [];
-      query = '';
+      search.clear();
       category = '';
       queueMode = false;
       load();
@@ -85,6 +86,7 @@ class _ProjectTasksState extends State<ProjectTasks> {
 
   @override
   void dispose() {
+    search.dispose();
     queueScroll.dispose();
     super.dispose();
   }
@@ -124,9 +126,13 @@ class _ProjectTasksState extends State<ProjectTasks> {
       context,
       catalog,
       task,
-      initial: index == null ? null : draft[index]['options'],
+      step: index == null ? null : draft[index],
     );
-    if (step == null || !mounted || gen != generation) return;
+    if (!mounted || gen != generation) return;
+    if (step == null) {
+      setState(() {});
+      return;
+    }
     if (step['name'] == projectEditor &&
         step['options'][editorOption] != 'stop') {
       if (widget.openWorkshop == null) {
@@ -185,6 +191,9 @@ class _ProjectTasksState extends State<ProjectTasks> {
     );
     if (accepted && mounted && gen == generation) {
       setState(() {
+        for (final step in draft) {
+          widget.workspace.stepInputs.remove(step);
+        }
         draft.clear();
         queueMode = false;
       });
@@ -192,6 +201,7 @@ class _ProjectTasksState extends State<ProjectTasks> {
   }
 
   Widget library() {
+    final query = search.text.trim().toLowerCase();
     final categories = tasks.map(_category).toSet();
     final subset = tasks
         .where(
@@ -241,7 +251,14 @@ class _ProjectTasksState extends State<ProjectTasks> {
           const SizedBox(height: 8),
           FilterField(
             '搜索任务或用途',
-            (text) => setState(() => query = text.trim().toLowerCase()),
+            (_) => setState(() {}),
+            controller: search,
+            onClear: search.text.isEmpty && category.isEmpty
+                ? null
+                : () => setState(() {
+                    search.clear();
+                    category = '';
+                  }),
             key: ValueKey(widget.workspace),
           ),
           const SizedBox(height: 10),
@@ -291,7 +308,9 @@ class _ProjectTasksState extends State<ProjectTasks> {
                             overflow: TextOverflow.ellipsis,
                           ),
                           subtitle: Text(
-                            sub,
+                            widget.workspace.stepInputs.containsKey(t['name'])
+                                ? '已暂存 · $sub'
+                                : sub,
                             style: caption,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -443,7 +462,11 @@ class _ProjectTasksState extends State<ProjectTasks> {
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
-                                      hint,
+                                      widget.workspace.stepInputs.containsKey(
+                                            step,
+                                          )
+                                          ? '修改未应用 · $hint'
+                                          : hint,
                                       style: caption.copyWith(
                                         color: allowed ? muted : bad,
                                       ),
@@ -499,7 +522,9 @@ class _ProjectTasksState extends State<ProjectTasks> {
                                       case 'down':
                                         draft.insert(i + 1, draft.removeAt(i));
                                       case 'remove':
-                                        draft.removeAt(i);
+                                        widget.workspace.stepInputs.remove(
+                                          draft.removeAt(i),
+                                        );
                                     }
                                   });
                                 },

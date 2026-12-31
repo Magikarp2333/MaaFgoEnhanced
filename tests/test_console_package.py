@@ -45,3 +45,11 @@ class ConsolePackageTests(unittest.TestCase):
         subprocess.run(["git", "rm", "--cached", "-q", path], cwd=self.root, check=True)
         with self.assertRaisesRegex(FileNotFoundError, "keys.txt"):
             stage(self.root, self.output)
+
+    def test_untracked_storm_module_stops_packaging(self):
+        # The Flutter console can build even when a dynamically loaded action is missing.
+        path = "agent/custom/storm_exchange.py"
+        subprocess.run(["git", "rm", "--cached", "-q", path], cwd=self.root, check=True)
+        self.assertTrue((self.root / path).is_file())
+        with self.assertRaisesRegex(FileNotFoundError, r"storm_exchange\.py"):
+            stage(self.root, self.output)

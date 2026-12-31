@@ -10,6 +10,8 @@ if __package__ and __package__.endswith(".battle_editor"):
     from ..battle.perception.config import fusion_default
     from ..battle.runtime.run_policy import verify_raid_policy
     from ..core.run_policy import parse_policy, read_settings, restrict_policy
+    from ..modules.rewards.refill import ORDINARY_APPLES
+    from ..modules.farm.storm_pods import CAPACITY, MAX_EXCHANGE, PRICE
     from ..modules.jobs.native import (
         KINDS, JobSpec, policy_info, preview_risks, configure_task, _guarded_quest, _spectrum_alpha,
         _strict_farm, project_templates, _verified_formation, configure_storm_budget
@@ -19,6 +21,8 @@ else:
     from battle.perception.config import fusion_default
     from battle.runtime.run_policy import verify_raid_policy
     from core.run_policy import parse_policy, read_settings, restrict_policy
+    from modules.rewards.refill import ORDINARY_APPLES
+    from modules.farm.storm_pods import CAPACITY, MAX_EXCHANGE, PRICE
     from modules.jobs.native import (
         KINDS, JobSpec, policy_info, preview_risks, configure_task, _guarded_quest, _spectrum_alpha,
         _strict_farm, project_templates, _verified_formation, configure_storm_budget
@@ -47,8 +51,27 @@ class Job(JobSpec):
                 self.blockers.append(check["reason"] + " " + icon)
 
 
+def _storm_exchange(plan, runner, opts, stage):
+    from .box_accounts import current
+    from .farm.routes import cn_day, grand_target
+
+    limit = opts["stormPodExchange"]
+    require(type(limit) is int and 1 <= limit <= MAX_EXCHANGE, "风暴罐兑换上限须为 1～40 的整数")
+    require(stage and stage.get("stormPods") == 1 and runner.layer == "cn" and grand_target(stage) == stage,
+            "自动兑换仅支持国服已验证且每场消耗 1 个风暴罐的冠位作业")
+    require(plan.count == opts.get("maxStormPods") == CAPACITY + limit,
+            "自动清罐的场次与耗罐上限须同时等于 9 加本次兑换上限")
+    plan.policy.update(stormPodExchange=limit, maxManaPrisms=PRICE * limit)
+    _, account = current(runner.root)
+    if not account:
+        plan.blockers.append("自动清罐需要先在本实例核验并绑定国服好友 ID")
+        return
+    plan.snapshot["stormExchange"] = dict(tag=account["tag"], day=cn_day(), stage=stage, limit=limit)
+    plan.override[plan.entry]["attach"]["storm_exchange"] = limit
+
+
 def _battle(plan, project, runner, opts, members):
-    fields(opts, "count automatic limits useCurrentTeam stopOnBondMax supportRefreshInterval spectrumAlpha maxStormPods")
+    fields(opts, "count automatic limits useCurrentTeam stopOnBondMax supportRefreshInterval spectrumAlpha maxStormPods stormPodExchange")
     farm = project["data"].get("_maaFarm")
     stage = farm.get("grandStage") if isinstance(farm, dict) else None
     if stage:
@@ -100,15 +123,19 @@ def _battle(plan, project, runner, opts, members):
                 and plan.count == 1 and not project["data"].get("actions"), "周常原生编队仅支持逐场核验")
         _verified_formation(plan, weekly=True)
     if "_maaFarm" in project["data"] or "_maaWeekly" in project["data"]:
-        # Bind even a new file with no prior policy to its digest. The agent
-        # verifies it on each battle and explicitly disables AP replenishment.
+        # Validate the request before narrowing it. A verified Grand repeat may
+        # use only the apples explicitly selected for this batch. In particular
+        # a rotation child sends no limits and must never inherit local caps.
         restrict_policy(raw, limits, plan.hash)
-        limits = {**limits, "refills": {}, "flameLimits": {}, "seals": 0, "disableRecovery": True}
+        refills = limits.get("refills", {}) if stage else {}
+        require(all(item in ORDINARY_APPLES for item in refills), "冠位周回补体仅可使用金、银、铜、蓝苹果")
+        limits = {**limits, "refills": dict(refills), "flameLimits": {}, "seals": 0, "disableRecovery": True}
     if opts.get("spectrumAlpha"):
         require(isinstance(limits, dict), "需要本批次资源额度")
         limits = {"refills": {}, "flameLimits": {}, "seals": 0, "disableRecovery": True, **limits}
     effective = restrict_policy(raw, limits, plan.hash)
     plan.snapshot = {"name": plan.name, "hash": plan.hash, "policy": raw, "limits": limits}
+    require("stormPodExchange" not in opts or (stage and effective is not None), "自动兑换仅支持已验证的冠位作业")
     if effective is None:
         configure_storm_budget(plan, stage, opts)
         return
@@ -117,6 +144,8 @@ def _battle(plan, project, runner, opts, members):
         verify_raid_policy(policy)
     plan.policy = policy_info(policy)
     configure_storm_budget(plan, stage, opts)
+    if "stormPodExchange" in opts:
+        _storm_exchange(plan, runner, opts, stage)
     if policy.flame_targets and any(policy.flame_limits.values()):
         attach = plan.override[plan.entry]["attach"]
         attach["bond_flame_enabled"] = True

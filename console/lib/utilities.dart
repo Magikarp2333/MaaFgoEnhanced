@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
@@ -356,7 +357,7 @@ class _UtilitiesState extends State<Utilities> {
     final id = 'tool-$name';
     final initial = w.forms[id] ?? initialValues(schema);
     if (name == 'inspect_tactics') {
-      final file = await pickProject(context, w);
+      final file = await pickProject(context, w, purpose: '战术检查');
       if (!mounted || file == null) return;
       initial.addAll({'name': file['name'], 'hash': file['hash']});
     }
@@ -416,12 +417,17 @@ class _UtilitiesState extends State<Utilities> {
             as Json? ??
         {};
     final defaults = w.runtime['native']?['fusionDefaults'] as Json? ?? {};
-    final local = Map<String, dynamic>.of(w.fusion);
+    const draftKey = 'fusion';
+    final scope = w.draftScope;
+    final saved = w.transientForms[draftKey];
+    final local = Map<String, dynamic>.of(saved ?? w.fusion);
+    local.removeWhere((key, _) => !props.containsKey(key));
     final accepted = await sheet<bool>(
       context,
       '识别融合',
       (ctx, update) => stack([
         Text('应用于当前实例之后预检的原生任务，关闭控制台后恢复后端默认值。', style: caption),
+        if (saved != null) Text('已恢复暂存，尚未应用。点「取消」可放弃暂存。', style: caption),
         for (final key in props.keys)
           if (w.device['layer'] == 'cn' || !['cards', 'np'].contains(key))
             chooseField<int>(
@@ -444,9 +450,20 @@ class _UtilitiesState extends State<Utilities> {
               },
               (v) => update(() => optional(local, key, v < 0 ? null : v == 1)),
             ),
-        footer(ctx, '应用', () => Navigator.pop(ctx, true)),
+        footer(
+          ctx,
+          '应用',
+          () => Navigator.pop(ctx, true),
+          onCancel: () => Navigator.pop(ctx, false),
+        ),
       ]),
     );
+    if (!mounted || scope != w.draftScope) return;
+    if (accepted == null && !mapEquals(local, w.fusion)) {
+      w.transientForms[draftKey] = local;
+    } else {
+      w.transientForms.remove(draftKey);
+    }
     if (accepted == true) {
       w.fusion
         ..clear()
@@ -491,7 +508,11 @@ class _UtilitiesState extends State<Utilities> {
           sectionRow(
             '识别融合',
             Icons.center_focus_strong_rounded,
-            w.fusion.isEmpty ? '跟随后端默认设置' : '已调整 ${w.fusion.length} 项',
+            w.transientForms.containsKey('fusion')
+                ? '有未应用的暂存'
+                : w.fusion.isEmpty
+                ? '跟随后端默认设置'
+                : '已调整 ${w.fusion.length} 项',
             () => run(fusion),
           ),
           sectionRow(
@@ -581,7 +602,8 @@ class _UtilitiesState extends State<Utilities> {
           ),
         ),
         gap,
-        if (busy) const LinearProgressIndicator(),
+        if (busy && ModalRoute.of(context)?.isCurrent == true)
+          const LinearProgressIndicator(),
         if (tab != 0) ...[
           if (tab == 2) Text('这里的会话草稿独立于当前工坊，编译并核对后才会导入。', style: caption),
           if (tab == 3) Text('项目任务可直接在任务中心编排。MXU 标签运行需要桌面配对。', style: caption),

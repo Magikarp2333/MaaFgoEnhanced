@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../session.dart';
+import '../tasks.dart';
 import '../widgets.dart';
 import 'fields.dart';
 import 'model.dart';
@@ -121,34 +122,59 @@ Future<void> vision(BuildContext context, WorkshopModel m) async {
   }, width: 590);
 }
 
-Future<void> policy(BuildContext context, WorkshopModel m) async {
+Future<void> policy(
+  BuildContext context,
+  WorkshopModel m, {
+  VoidCallback? onSaved,
+}) async {
   if (m.dirty || m.source == null || m.hash == null) {
     throw const FormatException('请先保存方案，再为已保存的版本配置额度。');
   }
   final identity = {'name': m.source, 'expectedHash': m.hash};
+  final scope = m.workspace.draftScope;
+  Json? project() => m.workspace.projects
+      .where(
+        (row) =>
+            row['name'] == identity['name'] &&
+            row['hash'] == identity['expectedHash'],
+      )
+      .firstOrNull;
+  final mode = battleResources(project());
+  if (mode == BattleResources.naturalOnly ||
+      m.generated && mode != BattleResources.applesOnly) {
+    throw const FormatException('此验证方案仅用自然 AP，不能追加资源。');
+  }
+  final applesOnly = mode == BattleResources.applesOnly;
+  void checkProject() {
+    if (m.workspace.draftScope != scope ||
+        m.source != identity['name'] ||
+        m.hash != identity['expectedHash'] ||
+        battleResources(project()) != mode) {
+      throw const FormatException('当前实例或方案已变化，请重新核对授权。');
+    }
+  }
+
   final inspect = await m.tool('inspect', identity);
   if (!context.mounted) return;
+  checkProject();
   if (inspect['binding'] == 'invalid') {
     return reportDialog(context, '额度文件无效', inspect['blockers']);
   }
-  final cfg = copyJson(inspect['policy'] ?? {})..remove('sha256');
+  final raw = copyJson(inspect['policy'] ?? {})..remove('sha256');
+  final cfg = applesOnly ? applePolicy(raw) : raw;
+  final preserve = applesOnly && inspect['binding'] == 'current';
   for (final k in [
     'refills',
     'refillReserves',
-    'flames',
-    'flameLimits',
-    'drops',
+    if (!applesOnly) ...['flames', 'flameLimits', 'drops'],
   ]) {
     cfg[k] ??= <String, dynamic>{};
   }
   final apples = cfg['refills'] as Json;
   final order = {
     ...apples.keys,
-    'gold',
-    'silver',
-    'blue',
-    'copper',
-    'colorful',
+    ...ordinaryApples,
+    if (!applesOnly) 'colorful',
   }.toList();
   await panel<void>(context, '本机资源额度 · ${m.source}', (ctx, update, run) {
     Widget values(String key, String title, bool servant) {
@@ -189,14 +215,29 @@ Future<void> policy(BuildContext context, WorkshopModel m) async {
     }
 
     Future<void> preview() async {
-      cfg['refills'] = {
-        for (final k in order)
-          if (apples.containsKey(k)) k: apples[k],
+      checkProject();
+      // Restrict edits to apples without reauthorizing stale capabilities
+      // or overwriting hidden entries and their position in a current policy.
+      final keys = order.where(apples.containsKey).toList();
+      final Json prior = preserve ? raw['refills'] ?? {} : {};
+      if ((prior['colorful'] ?? 0) > 0 &&
+          (cfg['refillReserves'] as Json).isNotEmpty) {
+        throw const FormatException('已有圣晶石授权与库存底线互斥，请清空库存底线后再保存。');
+      }
+      for (final (i, key) in prior.keys.indexed) {
+        if (!ordinaryApples.contains(key)) {
+          keys.insert(i.clamp(0, keys.length), key);
+        }
+      }
+      final submitted = {
+        if (preserve) ...raw,
+        ...cfg,
+        'refills': {for (final k in keys) k: apples[k] ?? prior[k]},
       };
       final result = await m.tool('previewPolicy', {
         ...identity,
         'expectedPolicyHash': inspect['policyHash'],
-        'policy': cfg,
+        'policy': submitted,
       });
       if (!ctx.mounted) return;
       final accepted = await sheet<bool>(
@@ -205,15 +246,18 @@ Future<void> policy(BuildContext context, WorkshopModel m) async {
         (c, _) => stack([
           Text('${m.workspace.name}  ·  ${m.source}', style: strong),
           Text('保存会授权使用下列资源。仅绑定此文件当前版本，不会启动任务。', style: TextStyle(color: bad)),
+          if (preserve) Text('其他本机授权保持不变，固定冠位只允许本次明确选择的普通苹果。', style: caption),
           for (final k in order)
             Text(
               '${labels[k]}   最多 ${apples[k] ?? 0}   ${k == 'colorful' ? '' : '保留 ${cfg['refillReserves'][k] ?? 0}'}',
               style: k == 'colorful' ? TextStyle(color: bad) : strong,
             ),
-          Text(
-            '令咒 ${cfg['seals'] ?? 0}   ·   梦火额度 ${cfg['flameLimits']}   ·   目标 ${cfg['flames']}',
-          ),
-          Text('掉落 ${cfg['drops']}   ·   异常恢复 ${cfg['recovery'] ?? '关闭'}'),
+          if (!applesOnly) ...[
+            Text(
+              '令咒 ${cfg['seals'] ?? 0}   ·   梦火额度 ${cfg['flameLimits']}   ·   目标 ${cfg['flames']}',
+            ),
+            Text('掉落 ${cfg['drops']}   ·   异常恢复 ${cfg['recovery'] ?? '关闭'}'),
+          ],
           if (result['ready'] != true) reportView(result['blockers']),
           group('模板检查', [reportView(result['templates'])]),
           footer(
@@ -225,18 +269,39 @@ Future<void> policy(BuildContext context, WorkshopModel m) async {
         width: 650,
       );
       if (accepted != true || !ctx.mounted) return;
-      await m.tool('confirmPolicy', {
+      checkProject();
+      final saved = await m.tool('confirmPolicy', {
         'ticket': result['ticket'],
         'confirm': true,
       });
+      if (saved['binding'] != 'current' ||
+          saved['name'] != identity['name'] ||
+          saved['hash'] != identity['expectedHash']) {
+        throw const FormatException('未确认当前方案授权，请重新核对。');
+      }
+      if (m.workspace.limitsFor(project()) != null) m.workspace.clearLimits();
+      onSaved?.call();
       if (ctx.mounted) Navigator.pop(ctx);
       if (context.mounted) toast(context, '已绑定到当前方案版本');
     }
 
     return stack([
-      Text('按从上到下的顺序补充 AP。额度留空或填 0 表示不允许使用。任务中心仍按自身的预检限制执行。', style: caption),
+      Text(
+        applesOnly
+            ? '固定冠位方案仅授权普通苹果。上限按补体确认次数计算，留空或填 0 表示不使用。保存后还需单独选择本次额度。'
+            : '按从上到下的顺序补充 AP。额度留空或填 0 表示不允许使用。任务中心仍按自身的预检限制执行。',
+        style: caption,
+      ),
+      if (applesOnly)
+        Text(
+          '默认自上而下补体。设置库存底线后，按金、银、蓝、铜顺序补体，每种启用的苹果都需填写底线，可填 0。',
+          style: caption,
+        ),
       if (inspect['binding'] == 'stale')
-        Text('原额度绑定已过期，请逐项核对。', style: TextStyle(color: bad)),
+        Text(
+          applesOnly ? '原额度已过期，请核对苹果额度。保存时不沿用旧版本的其他授权。' : '原额度绑定已过期，请逐项核对。',
+          style: TextStyle(color: bad),
+        ),
       for (final (i, k) in order.indexed)
         flow([
           IconButton(
@@ -264,53 +329,55 @@ Future<void> policy(BuildContext context, WorkshopModel m) async {
           else
             Text('消耗圣晶石', style: TextStyle(color: bad)),
         ]),
-      digits(
-        '令咒上限（0–3）',
-        cfg['seals'],
-        (v) => optional(cfg, 'seals', v),
-        width: 175,
-      ),
-      group('梦火 · 位置上限', [
-        flow([
-          for (int i = 1; i <= 6; i++)
-            digits(
-              '$i 号位',
-              cfg['flameLimits']['$i'],
-              (v) => optional(cfg['flameLimits'], '$i', v),
-            ),
+      if (!applesOnly) ...[
+        digits(
+          '令咒上限（0–3）',
+          cfg['seals'],
+          (v) => optional(cfg, 'seals', v),
+          width: 175,
+        ),
+        group('梦火 · 位置上限', [
+          flow([
+            for (int i = 1; i <= 6; i++)
+              digits(
+                '$i 号位',
+                cfg['flameLimits']['$i'],
+                (v) => optional(cfg['flameLimits'], '$i', v),
+              ),
+          ]),
         ]),
-      ]),
-      values('flames', '梦火 · 目标羁绊', true),
-      values('drops', '掉落目标', false),
-      toggle(
-        '允许异常恢复',
-        cfg['recovery'] != null,
-        (v) => update(
-          () => optional(
-            cfg,
-            'recovery',
-            v
-                ? {'layer': m.workspace.device['layer'], 'launcher': false}
-                : null,
+        values('flames', '梦火 · 目标羁绊', true),
+        values('drops', '掉落目标', false),
+        toggle(
+          '允许异常恢复',
+          cfg['recovery'] != null,
+          (v) => update(
+            () => optional(
+              cfg,
+              'recovery',
+              v
+                  ? {'layer': m.workspace.device['layer'], 'launcher': false}
+                  : null,
+            ),
           ),
         ),
-      ),
-      if (cfg['recovery'] != null) ...[
-        chooseField('恢复区服', cfg['recovery']['layer'], const {
-          'cn': '国服',
-          'jp': '日服',
-        }, (v) => update(() => cfg['recovery']['layer'] = v)),
-        toggle(
-          '允许从启动器恢复',
-          cfg['recovery']['launcher'] == true,
-          (v) => update(() => cfg['recovery']['launcher'] = v),
-        ),
-        digits(
-          '卡死检测（45–600 秒）',
-          cfg['recovery']['frozenSeconds'],
-          (v) => optional(cfg['recovery'], 'frozenSeconds', v),
-          width: 220,
-        ),
+        if (cfg['recovery'] != null) ...[
+          chooseField('恢复区服', cfg['recovery']['layer'], const {
+            'cn': '国服',
+            'jp': '日服',
+          }, (v) => update(() => cfg['recovery']['layer'] = v)),
+          toggle(
+            '允许从启动器恢复',
+            cfg['recovery']['launcher'] == true,
+            (v) => update(() => cfg['recovery']['launcher'] = v),
+          ),
+          digits(
+            '卡死检测（45–600 秒）',
+            cfg['recovery']['frozenSeconds'],
+            (v) => optional(cfg['recovery'], 'frozenSeconds', v),
+            width: 220,
+          ),
+        ],
       ],
       footer(ctx, '检查并预览', () => run(preview)),
     ]);

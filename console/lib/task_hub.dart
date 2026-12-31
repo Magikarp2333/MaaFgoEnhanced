@@ -57,6 +57,7 @@ class _TaskHubState extends State<TaskHub> {
   bool loading = true;
   String? error;
   ProjectForm? form;
+  bool restored = false;
   String? get name => form?.name;
   bool get jp => w.device['layer'] == 'jp';
   bool get ordinary =>
@@ -82,12 +83,22 @@ class _TaskHubState extends State<TaskHub> {
         if (task['available'] != false) available[task['name']] = task;
       }
       if (widget.daily) {
-        final initial = _daily.keys.where(available.containsKey).firstOrNull;
+        final initial =
+            _daily.containsKey(w.dailyEntry) &&
+                available.containsKey(w.dailyEntry)
+            ? w.dailyEntry
+            : _daily.keys.where(available.containsKey).firstOrNull;
         if (initial != null) form = project(initial);
-      } else if (w.draft.task == Task.battle &&
-          w.selected == null &&
-          modes.isNotEmpty) {
-        form = project(modes.first);
+      } else {
+        final entry = w.battleEntry;
+        if (entry is String && available.containsKey(entry)) {
+          form = project(entry);
+        } else if (w.draft.task == Task.battle &&
+            entry != Task.battle &&
+            w.selected == null &&
+            modes.isNotEmpty) {
+          form = project(modes.first);
+        }
       }
     } catch (e) {
       error = message(e);
@@ -96,53 +107,69 @@ class _TaskHubState extends State<TaskHub> {
     }
   }
 
-  // A shortcut starts with a new one-task draft. Only active fields are sent.
-  // BBC has a separate apple selector and stays in the sequence editor.
-  ProjectForm project(String id) => ProjectForm(
-    catalog,
-    available[id]!,
-    initial: {
-      if (!widget.daily) ...{
-        'battle_mode': 'native',
-        '主线-战斗方式': 'native',
-        'Free-战斗方式': 'native',
-        '吃苹果': 'none',
-        '铜苹果一次拉满': 'No',
-        '消耗完后吃其他苹果': 'No',
-        '原生自动战斗是否使用茶壶': 'No',
-        '原生自动战斗风暴罐保护': 'No',
-        '幕间-挑战次数上限': 1,
-        '强化-挑战次数上限': 1,
-        '主线-推进上限': 1,
-        'Free-战斗上限': 1,
+  // Re-resolve the catalog on every visit. Only raw inputs survive the switch,
+  // never the prior recognition result, validation or confirmation.
+  ProjectForm project(String id) {
+    final saved = w.taskInputs[id];
+    restored = saved != null;
+    final task = w.draft.task;
+    return ProjectForm(
+      catalog,
+      available[id]!,
+      batchRuns: !widget.daily && _runs.containsKey(id),
+      initial: {
+        if (!widget.daily) ...{
+          'battle_mode': 'native',
+          '主线-战斗方式': 'native',
+          'Free-战斗方式': 'native',
+          '吃苹果': 'none',
+          '铜苹果一次拉满': 'No',
+          '消耗完后吃其他苹果': 'No',
+          '原生自动战斗是否使用茶壶': 'No',
+          '原生自动战斗风暴罐保护': 'No',
+          '幕间-挑战次数上限': 1,
+          '强化-挑战次数上限': 1,
+          '主线-推进上限': 1,
+          'Free-战斗上限': 1,
+          if (!jp && _guarded[task] == id) ...{
+            _countKey[task]!: w.draft.count,
+            '关前满绊处理': w.draft.bond,
+          },
+        },
+        ...?saved,
       },
-    },
-  );
+    );
+  }
+
+  void remember(ProjectForm active, String key) {
+    w.taskInputs[active.name] = active.values;
+    final draft = w.draft;
+    if (jp || _guarded[draft.task] != active.name) return;
+    final value = active.values[key];
+    if (key == _countKey[draft.task]) {
+      draft.count = int.tryParse('$value') ?? 0;
+    } else if (key == '关前满绊处理' && bonds.containsKey(value)) {
+      draft.bond = value;
+    }
+  }
 
   void select(Object entry) {
     if (entry == (name ?? w.draft.task)) return;
     setState(() {
       w.clearLimits();
+      w.clearExchange();
+      if (widget.daily) {
+        w.dailyEntry = entry as String;
+      } else {
+        w.battleEntry = entry;
+      }
       final draft = w.draft;
       if (entry is Task) {
-        // Changes between quick and detailed controls keep the same count.
-        // Switching to another task must not inherit a large repeat count.
-        final same = form != null && name == _guarded[entry];
-        draft.count = same
-            ? int.tryParse('${form!.values[_countKey[entry]]}') ?? 1
-            : 1;
         draft.task = entry;
         form = null;
       } else {
-        final detail = form == null && _guarded[draft.task] == entry;
-        form = project(entry as String);
-        if (detail) {
-          form!.values[_countKey[draft.task]!] = draft.count;
-          form!.values['关前满绊处理'] = draft.bond;
-        } else {
-          draft.count = 1;
-        }
         if (_runs.containsKey(entry)) draft.task = Task.battle;
+        form = project(entry as String);
       }
     });
   }
@@ -318,19 +345,57 @@ class _TaskHubState extends State<TaskHub> {
             enabled: !widget.disabled,
             onPlan: (match) => widget.planQuest({
               ...match,
-              'runs': int.tryParse('${active!.values['原生自动战斗次数']}') ?? 1,
+              'runs': active!.runTarget?.batch ?? 1,
             }),
           ),
           const SizedBox(height: 10),
         ],
+        if (active == null &&
+            canSwitch &&
+            w.taskInputs[guarded]?['关前满绊处理'] == 'off')
+          Text(
+            '详细设置中的「沿用原有结算设置」仅在详细模式生效。快速模式按下方关前检查执行。',
+            style: caption.copyWith(color: amber),
+          ),
         if (active == null)
           Configure(
             w,
             widget.disabled ? null : widget.preview,
             onResources: widget.resources,
+            onGuardedChange: (field, value) {
+              final saved = w.taskInputs[guarded];
+              if (saved == null) return;
+              final key = field == 'count'
+                  ? _countKey[w.draft.task]!
+                  : '关前满绊处理';
+              saved[key] = value;
+            },
             key: ValueKey(w.draft.task),
           )
-        else
+        else ...[
+          if (restored)
+            Row(
+              children: [
+                Icon(Icons.history_rounded, size: 16, color: sea),
+                space,
+                Expanded(child: Text('已恢复本次会话的暂存，请核对后预检。', style: caption)),
+                TextButton(
+                  onPressed: widget.disabled
+                      ? null
+                      : () {
+                          setState(() {
+                            w.taskInputs.remove(active.name);
+                            if (_guarded[w.draft.task] == active.name) {
+                              w.draft.count = 1;
+                              w.draft.bond = 'check';
+                            }
+                            form = project(active.name);
+                          });
+                        },
+                  child: const Text('清除暂存'),
+                ),
+              ],
+            ),
           quickProjectFields(
             active,
             widget.disabled
@@ -338,7 +403,19 @@ class _TaskHubState extends State<TaskHub> {
                 : (step) => widget.previewProject(
                     projectRequest([step], [active.task]),
                   ),
+            (key) => remember(active, key),
           ),
+        ],
+        if (active == null || !restored) ...[
+          const SizedBox(height: 8),
+          Text(
+            active == null && w.canExchange
+                ? '切换页面时暂存本实例的任务参数，风暴罐兑换授权除外。退出后清除。'
+                : '切换页面时自动暂存本实例的任务参数，退出后清除。',
+            style: caption,
+            textAlign: TextAlign.center,
+          ),
+        ],
       ],
     );
   }

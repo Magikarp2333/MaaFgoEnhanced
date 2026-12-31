@@ -164,7 +164,7 @@ class _WorkshopState extends State<Workshop> {
   }
 
   Future<void> open([Json? selection]) async {
-    final item = selection ?? await pickProject(context, w);
+    final item = selection ?? await pickProject(context, w, purpose: '工坊编辑');
     if (item == null || !mounted || !await replace()) return;
     await m.open(item['name']);
     if (mounted) section(0);

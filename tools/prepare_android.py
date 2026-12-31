@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # 只导入纯数据规则，避免构建时初始化 Chaldea 的网络与日志模块。
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "agent/chaldea"), str(ROOT / "tools")]
 import build_support_extension as support_ce
+import android_fixed_party
+import android_refills
 from android_build_common import PYTHON_OCR_FILES, android_build_lock
 from battle.data.servant_identity import UNTARGETED_SKILLS_FILE, collect_untargeted_servant_skills
 from servant_aliases import build_servant_lookup
@@ -193,7 +195,7 @@ def copy_agent(source: Path, target: Path):
         if Path(folder) == source:
             patterns += ["battle_editor", "maafgo_mcp.py", "maafgo_knowledge"]
         if Path(folder) == source / "custom":
-            patterns += ["bbc*.py", "chaldea_import_action.py", "battle_editor_action.py", "farm_route_action.py"]
+            patterns += ["bbc*.py", "chaldea_import_action.py", "battle_editor_action.py"]
         if Path(folder) == source / "chaldea":
             patterns += ["bbc_servant_ids.json"]
         return shutil.ignore_patterns(*patterns)(folder, names)
@@ -453,6 +455,8 @@ def adapt_interface(data: dict, assets: Path) -> dict:
         option["description"] = "安卓版使用原生自动战斗，可导入 Chaldea 队伍。"
 
     promote_farm_controls(data)
+    android_refills.add_refill_limits(data)
+    android_fixed_party.add_task(data, cn)
 
     # 只保留可从任务、资源和全局选项到达的选项，去掉 BBC / 模拟器路径配置。
     pending = list(option_refs({key: value for key, value in data.items() if key != "option"}))
@@ -612,6 +616,10 @@ def prepare_locked(root: Path, output: Path, *, abi: str) -> dict:
     copy_resources(assets / "resource", output / "resource")
     shutil.copytree(assets / "i18n", output / "i18n", ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
     copy_agent(root / "agent", output / "agent")
+    if any(task.get("entry") == android_fixed_party.ENTRY for task in interface["task"]):
+        from android_grand import prepare_grand_runtime
+        prepare_grand_runtime(root, output)
+        write_json(output / f"resource/cn/pipeline/{android_fixed_party.ENTRY}.json", android_fixed_party.PIPELINE)
     if any(task.get("entry") == QUEST_LOOKUP for task in interface["task"]):
         prepare_quest_lookup(output)
     if (output / "agent/custom/support_action.py").is_file():

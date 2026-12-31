@@ -1,28 +1,43 @@
-"""用固定版本 MaaFwApp 的真实解析器和任务编译器检查安卓资源。"""
+"""Use the same task editor, real PI parser and run-plan builder as the Android package."""
 from pathlib import Path
 import os
 import shutil
 import subprocess
+import tempfile
+
+if __package__:
+    from . import android_laplace, android_tasks_ui
+else:
+    import android_laplace
+    import android_tasks_ui
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "Android/MaaFwApp"
 
 
 def main():
-    source = ROOT / "tests/android/MaaFgoCompatibilityTest.kt"
-    target = SHELL / "app/src/test/java/com/aliothmoon/maafw/project/MaaFgoCompatibilityTest.kt"
-    if target.exists():
-        raise RuntimeError(f"不覆盖子模块中已有的测试文件: {target}")
     if not (ROOT / "Android/assets/interface.json").is_file():
         raise RuntimeError("先运行 tools/prepare_android.py")
     env = dict(os.environ, MAAFGO_COMPAT_ASSETS=str(ROOT / "Android/assets"))
-    gradle = SHELL / ("gradlew.bat" if os.name == "nt" else "gradlew")
-    shutil.copy2(source, target)
-    try:
-        return subprocess.run([str(gradle), "-p", str(SHELL), "--no-daemon", ":app:testDebugUnitTest",
-                               "--tests", "com.aliothmoon.maafw.project.MaaFgoCompatibilityTest"], env=env).returncode
-    finally:
-        target.unlink()
+    with tempfile.TemporaryDirectory(prefix=".task-check-", dir=SHELL.parent) as folder:
+        staged = Path(folder)
+        android_laplace.copy_shell(SHELL, staged)
+        android_tasks_ui.embed(staged / "app")
+        gradle = staged / ("gradlew.bat" if os.name == "nt" else "gradlew")
+        if os.name != "nt":
+            gradle.chmod(gradle.stat().st_mode | 0o111)
+        cmd = [str(gradle), "-p", str(staged), "--no-daemon", ":app:testDebugUnitTest"]
+        for package, test in (("project", "MaaFgoCompatibilityTest"), ("runner", "MaaFgoTaskAdmissionTest")):
+            target = staged / "app/src/test/java/com/aliothmoon/maafw" / package / f"{test}.kt"
+            if target.exists():
+                raise RuntimeError(f"外壳测试文件已存在: {target.name}")
+            target.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(ROOT / "tests/android" / target.name, target)
+            cmd += ["--tests", f"com.aliothmoon.maafw.{package}.{test}"]
+        # Run the shell's lifecycle tests on the injected launcher as well.
+        for test in ("runner.RunLauncherTest", "session.SessionViewModelTest", "ui.ButtonPrimitiveBoundaryTest"):
+            cmd += ["--tests", f"com.aliothmoon.maafw.{test}"]
+        return subprocess.run(cmd, env=env).returncode
 
 
 if __name__ == "__main__":

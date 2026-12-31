@@ -57,9 +57,9 @@ jobs:
       - name: Build, sign and verify the disk image
         run: python -m desktop.mac.package_console --work "$RUNNER_TEMP/mfe"
 
-      - name: Check desktop updates and the Laplace component manager
+      - name: Run the complete desktop console test suite
         working-directory: console
-        run: '"$FLUTTER_ROOT/bin/flutter" test --no-pub test/desktop_updates_test.dart test/update_panel_test.dart test/components_test.dart test/current_quest_test.dart test/task_hub_test.dart test/growth_test.dart'
+        run: '"$FLUTTER_ROOT/bin/flutter" test --no-pub'
 
       - name: Check the installed console without developer tools on PATH
         run: |

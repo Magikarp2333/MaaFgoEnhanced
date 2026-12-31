@@ -359,13 +359,13 @@ class FarmFlowTests(unittest.TestCase):
             with self.assertRaisesRegex(Rejected, "出战限制"):
                 PublicData(self.root, offline=True).describe(94146801, 1)
 
-    def test_registered_grand_must_survive_both_replays_and_cost_optimization(self):
+    def mock_grand_lancer(self, *, active=False):
         box = self.lancer_box()
         owner = next(s for s in box["servants"] if s["svtId"] == 300400)
         def ce(eid):
             return dict(id=eid, lv=80, limitBreak=True)
         owner.update(lv=100, grand=dict(grandGraphId=10003, equip1=ce(9400480), equip2=ce(9300630),
-                                       equip3=ce(9401970), grandBondEquipSkillChange=False))
+                                       equip3=ce(9401970), grandBondEquipSkillChange=active))
         box["equips"].extend(ce(eid) for eid in (9400480, 9300630, 9401970))
         box["supports"] = [dict(owner, lv=100)]
         self.path.write_text(json.dumps(box))
@@ -374,6 +374,12 @@ class FarmFlowTests(unittest.TestCase):
         wave = dict(wave=1, enemies=[dict(deck="enemy", hp=500, svt={"className": "lancer"})])
         quest = dict(id=94146801, phase=1, type="event", afterClear="repeatLast", name="枪冠", bond=3164,
                      extraDetail=dict(isUseGrandBoard=1), stages=[wave])
+        if active:
+            from battle_editor.farm.routes import _grand_identity
+            stage = _grand_identity(94146801, 1)
+            quest.update(name=stage["name"], warId=stage["warId"], recommendLv=stage["difficulty"],
+                         openedAt=1, closedAt=4102444800, consume=40, consumeType="apAndItem",
+                         consumeItem=[dict(item=dict(id=49, type="stormpod"), amount=1)])
         graph = dict(id=10003, condSvtLv=100, condSkillLv=10,
                      details=[dict(baseClassId=3, grandClassId=10003)])
         public = self.enterContext(patch.object(planner, "PublicData")).return_value
@@ -394,6 +400,137 @@ class FarmFlowTests(unittest.TestCase):
             return fake
         factory.side_effect = engine
         fake.verify.return_value = [dict(damage=[dict(hp=500, damage=1234)])]
+        return fake, ce
+
+    def test_grand_fixed_party_rechecks_longer_batch_without_rewriting_plan(self):
+        self.mock_grand_lancer(active=True)
+        self.args["options"]["count"] = 3
+        key, state = self.search()
+        self.assertEqual(state["status"], "ready", state)
+        request = self.api.call("farm_prepare", key)["request"]
+        before = self.api.storage.read_battle(request["name"])
+        self.assertEqual(before["data"]["_maaFarm"]["count"], 3)
+        path = self.root / "config/Tactics/projects" / request["name"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(sha256=request["hash"], refills={"blue": 8})))
+        request["options"].update(count=12, maxStormPods=3, limits={"refills": {"blue": 6}})
+        blocked = self.api.call("preview_job", request)
+        self.assertFalse(blocked["canStart"])
+        self.assertIn("风暴罐", str(blocked["blockers"]))
+        request["options"]["maxStormPods"] = 12
+        preview = self.api.call("preview_job", request)
+        self.assertTrue(preview["canStart"], preview)
+        self.assertEqual(preview["validation"]["grandBondForecast"]["runs"], 12)
+        self.assertEqual(preview["policy"]["apRequired"], 480)
+        self.assertEqual(preview["policy"]["stormPodsRequired"], 12)
+        self.assertEqual(preview["policy"]["refills"], {"blue": 6})
+        self.assertEqual(self.api.storage.read_battle(request["name"])["data"], before["data"])
+        for invalid in (True, 0, 1000):
+            with self.assertRaises(EditorError):
+                planner.check_saved(self.root, "cn", before["data"], invalid)
+        tampered = deepcopy(before["data"])
+        tampered["_maaFarm"]["count"] = 12
+        with self.assertRaisesRegex(EditorError, "作业内容已变化"):
+            planner.check_saved(self.root, "cn", tampered, 12)
+        self.path.write_text(json.dumps(sample_box()))
+        with self.assertRaisesRegex(EditorError, "BOX"):
+            self.api.call("start_job", {"planId": preview["planId"]})
+        self.launch.assert_not_called()
+
+    def test_exchange_requires_bound_account_and_exact_explicit_single_use_budget(self):
+        self.mock_grand_lancer(active=True)
+        key, state = self.search()
+        self.assertEqual(state["status"], "ready", state)
+        request = self.api.call("farm_prepare", key)["request"]
+        options = request["options"]
+        options.update(count=49, maxStormPods=49)
+        ordinary = self.api._plan(request)
+        self.assertNotIn("stormExchange", ordinary.snapshot)
+        self.assertNotIn("storm_exchange", ordinary.override[ordinary.entry]["attach"])
+        for amount in (0, True, 1.5, "40", 41, 30):
+            options["stormPodExchange"] = amount
+            with self.assertRaises(ValueError):
+                self.api.call("preview_job", request)
+        options["stormPodExchange"] = 40
+        blocked = self.api.call("preview_job", request)
+        self.assertFalse(blocked["canStart"])
+        self.assertIn("绑定", str(blocked["blockers"]))
+        _, info = bind(self.root, "123456789012", adopt=True)
+        key, state = self.search()
+        self.assertEqual(state["status"], "ready", state)
+        request = self.api.call("farm_prepare", key)["request"]
+        request["options"].update(count=49, maxStormPods=49, stormPodExchange=40)
+        preview = self.api.call("preview_job", request)
+        self.assertTrue(preview["canStart"], preview)
+        self.assertEqual(preview["policy"]["maxManaPrisms"], 400)
+        self.assertEqual(preview["policy"]["stormPodExchange"], 40)
+        self.assertIn("mana_prisms", [item["code"] for item in preview["risks"]])
+        self.api.call("start_job", {"planId": preview["planId"]})
+        job = self.launch.call_args.args[0]
+        self.assertEqual(job.override[job.entry]["attach"]["storm_exchange"], 40)
+        self.assertEqual(job.snapshot["stormExchange"]["tag"], info["tag"])
+        self.assertEqual(job.snapshot["stormExchange"]["stage"]["stormPods"], 1)
+        self.assertNotIn("stormPodExchange", job.battle_options)
+        self.assertTrue(job.battle_options["stopOnBondMax"])
+        self.assertEqual(job.policy["refills"], {})
+        from battle_editor.local_runner import write_policy
+        from battle.runtime.run_policy import load_policy
+        write_policy(self.root, job.snapshot)
+        with patch.dict(os.environ, MAAFGO_PROGRESS_DIR=str(self.root)):
+            saved = load_policy(dict(chaldea_import_source=job.name, farm_strict=True), self.root.resolve())
+            self.assertEqual(saved.storm_exchange, job.snapshot["stormExchange"])
+            with patch.object(sys, "path", [str(ROOT / "agent/custom"), *sys.path]):
+                self.check_exchange_worker(job, saved)
+        second = self.api.call("preview_job", request)
+        bind(self.root, "210987654321")
+        with self.assertRaises((EditorError, ValueError)):
+            self.api.call("start_job", {"planId": second["planId"]})
+        self.launch.assert_called_once()
+
+    def check_exchange_worker(self, job, policy):
+        from unittest.mock import Mock
+        import storm_exchange as worker
+        from modules.farm.storm_pods import Offer
+
+        ctx = Mock()
+        ctx.tasker.stopping = False
+        ctx.get_task_job.return_value.job_id = 314
+        args = job.override[job.entry]["action"]["param"]["custom_action_param"]
+        (self.root / "run.id").write_text("mock")
+        with (patch.object(worker, "instance_root", return_value=self.root.resolve()),
+              patch.object(worker, "resolve_resource_package", return_value="cn"),
+              patch.dict(worker.run_policy.ACTIVE, {314: policy}),
+              patch.object(worker, "FarmCheckpoint") as scanner):
+            scanner.return_value.sx = scanner.return_value.sy = 1.0
+            for limit, count in ((None, 49), (39, 49), (40, 50)):
+                with self.assertRaisesRegex(ValueError, "授权"):
+                    worker.start_exchange(ctx, args, policy, limit, count)
+            screen = worker.start_exchange(ctx, args, policy, 40, 49).screen
+            with self.assertRaises(FileExistsError):
+                worker.start_exchange(ctx, args, policy, 40, 49)
+            screen.shop = Mock()
+            with patch.object(worker, "cn_day", return_value="2099-01-01"), self.assertRaises(ValueError):
+                screen.open_shop()
+            screen.shop.open.assert_not_called()
+            progress = self.root / "progress.json"
+            progress.write_text(json.dumps(dict(battle=1, battleResult="defeat")))
+            with self.assertRaises(ValueError):
+                screen.victory(1)
+            progress.write_text(json.dumps(dict(battle=1, battleResult="victory")))
+            screen.victory(1)
+            with self.assertRaises(ValueError):
+                screen.confirm(Offer(40, 400), 9)
+            screen.shop.confirm.assert_not_called()
+            progress.write_text(json.dumps(dict(stormPending=9, stormPodsBought=0)))
+            screen.confirm(Offer(40, 400), 9)
+            screen.shop.confirm.assert_called_once()
+            (self.root / "policy.json").write_text("{}")
+            with self.assertRaises(ValueError):
+                screen.confirm(Offer(40, 400), 9)
+            screen.shop.confirm.assert_called_once()
+
+    def test_registered_grand_must_survive_both_replays_and_cost_optimization(self):
+        fake, ce = self.mock_grand_lancer()
         key, state = self.search()
         self.assertEqual(state["status"], "ready", state)
         self.assertEqual(fake.verify.call_count, 2)
@@ -482,6 +619,11 @@ class FarmFlowTests(unittest.TestCase):
         self.assertEqual(preview["policy"]["stormPodsRequired"], 2)
         self.assertEqual(preview["policy"]["apRequired"], 80)
         self.assertEqual({r["code"] for r in preview["risks"]}, {"ap", "formation", "storm"})
+        request["options"].update(count=6, maxStormPods=6)
+        preview = self.api.call("preview_job", request)
+        self.assertTrue(preview["canStart"], preview)
+        self.assertEqual(preview["validation"]["grandBondForecast"]["runs"], 6)
+        self.assertEqual(preview["policy"]["apRequired"], 240)
         preset = grand_rider_box()
         preset["servants"][1]["grand"]["grandBondEquipSkillChange"] = False
         self.path.write_text(json.dumps(preset), "utf8")

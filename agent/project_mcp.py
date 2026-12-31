@@ -261,13 +261,15 @@ class Backend(Endpoint):
         if ("name" in args) != ("hash" in args):
             raise ValueError("作业名和版本 hash 必须一起提供")
         project = None
+        grand_forecast = None
         if "name" in args:
             project = self.storage.read_battle(args["name"])
             if project["hash"] != args["hash"]:
                 raise ValueError("版本已经更改，请重新读取作业")
             if "_maaFarm" in project["data"]:
                 from battle_editor.farm.planner import check_saved
-                check_saved(self.root, self.runner.layer, project["data"], args.get("options", {}).get("count", 1))
+                grand_forecast = check_saved(self.root, self.runner.layer, project["data"],
+                                             args.get("options", {}).get("count", 1))
             report = validate_battle(project["data"], self.catalog)
             if not report["valid"]:
                 raise EditorError("validation_failed", "作业校验未通过", details=report)
@@ -276,6 +278,8 @@ class Backend(Endpoint):
         job = build_job(self.runner, args, project)
         if project:
             job.validation = report
+            if grand_forecast is not None:
+                job.validation["grandBondForecast"] = grand_forecast
         return job
 
     def _prepare(self, request):

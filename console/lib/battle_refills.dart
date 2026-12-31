@@ -12,11 +12,16 @@ class BattleRefills extends StatelessWidget {
     '': '不使用',
     'gold': '金苹果',
     'silver': '银苹果',
-    'blue': '蓝苹果',
     'copper': '铜苹果',
+    'blue': '蓝苹果',
   };
 
   Future<void> choose(BuildContext context, Json item, String key) async {
+    final mode = battleResources(item);
+    if (mode == BattleResources.naturalOnly || !choices.containsKey(key)) {
+      return;
+    }
+    final scope = w.draftScope;
     final limits = w.limitsFor(item) ?? safeLimits();
     if (key.isEmpty) {
       if ((limits['refills'] as Map).isEmpty) return;
@@ -29,6 +34,7 @@ class BattleRefills extends StatelessWidget {
       } else {
         w.setLimits(item, disabled);
       }
+      if (mode == BattleResources.applesOnly) clearResourceDraft(w, item);
       onChanged();
       return;
     }
@@ -40,6 +46,8 @@ class BattleRefills extends StatelessWidget {
     int count = limits['refills'][key] ?? 1;
     bool current() =>
         context.mounted &&
+        w.draftScope == scope &&
+        battleResources(w.selected) == mode &&
         w.draft.task == Task.battle &&
         w.selected?['name'] == identity['name'] &&
         w.selected?['hash'] == identity['expectedHash'];
@@ -63,7 +71,9 @@ class BattleRefills extends StatelessWidget {
               style: TextStyle(color: amber),
             );
           }
-          final Json policy = info['policy'] ?? {};
+          final Json policy = info['binding'] == 'current'
+              ? info['policy'] ?? {}
+              : {};
           final int max = policy['refills']?[key] ?? 0;
           final Json reserves = policy['refillReserves'] ?? {};
           final raise = count > max;
@@ -122,7 +132,9 @@ class BattleRefills extends StatelessWidget {
             return stack([
               Text('${w.name}  ·  ${titleOf(item)}', style: strong),
               Text(
-                '为当前方案版本保存$apple额度，从 $max 次改为 ${pending.count} 次，其他授权不变。',
+                mode == BattleResources.applesOnly
+                    ? '固定冠位只用普通苹果。$apple上限从 $max 次改为 ${pending.count} 次，其他授权不变。'
+                    : '为当前方案版本保存$apple额度，从 $max 次改为 ${pending.count} 次，其他授权不变。',
                 style: TextStyle(color: amber),
               ),
               Text(
@@ -169,6 +181,7 @@ class BattleRefills extends StatelessWidget {
     }, width: 440);
     if (result != null && current()) {
       w.setLimits(item, result);
+      if (mode == BattleResources.applesOnly) clearResourceDraft(w, item);
       onChanged();
     }
   }
@@ -176,7 +189,7 @@ class BattleRefills extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final item = w.selected;
-    final fixed = item?['naturalApOnly'] == true;
+    final fixed = battleResources(item) == BattleResources.naturalOnly;
     final Json refills = w.limitsFor(item)?['refills'] ?? {};
     final active = refills.entries.where((e) => e.value > 0).toList();
     final note = fixed

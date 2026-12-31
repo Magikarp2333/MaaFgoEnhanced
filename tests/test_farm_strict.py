@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import replace
 from importlib.util import find_spec
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -14,9 +15,11 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "agent"), str(ROOT / "agent/custom")]
 
-from battle_editor.local_runner import NativeRunner
+from battle.runtime import run_policy
+from battle_editor.local_runner import NativeRunner, write_policy
 from battle_editor.native_jobs import build_job
 from battle_editor.storage import BattleStorage
+from modules.rewards.refill import budget_order
 
 
 class FarmJobTests(unittest.TestCase):
@@ -52,12 +55,114 @@ class FarmJobTests(unittest.TestCase):
         self.assertEqual(job.snapshot["limits"], {"refills": {}, "flameLimits": {}, "seals": 0, "disableRecovery": True})
         self.assertEqual(job.policy["refills"], {})
         # Local permissions for other jobs or defaults cannot loosen this job.
-        path = self.root / "config/Tactics/projects/Test.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"sha256": self.project["hash"], "refills": {"gold": 5}, "seals": 1}))
+        self.authorize(self.project, refills={"gold": 5}, seals=1)
         limited = build_job(runner, self.args, self.project)
         self.assertEqual(limited.policy["refills"], {})
         self.assertEqual(limited.policy["seals"], 0)
+        self.args["options"]["limits"] = {"refills": {"gold": 1}}
+        self.assertEqual(build_job(runner, self.args, self.project).policy["refills"], {})
+
+    def grand_project(self, pods=1):
+        data = deepcopy(self.project["data"])
+        team = data["team"]
+        for member in team["onFieldSvts"] + team["backupSvts"]:
+            member.setdefault("supportType", "none")
+        equips = {f"equip{i}": dict(id=100 + i, lv=80, limitBreak=True) for i in range(1, 4)}
+        team["onFieldSvts"][0].update(grandSvt=True, classBoardData={"grandBondEquipSkillChange": True}, **equips)
+        stage = dict(questId=94146831, phase=1, grandClass="lancer")
+        proof = dict(verified=True, grandGraphId=10003, slot=1, svtId=1, switchRequired=False, bondMode="np50", **equips)
+        data["_maaFarm"].update(**stage, grandStage=dict(stage, ap=40, stormPods=pods), grand=proof)
+        return BattleStorage(self.root).save_battle(f"Grand{pods}.json", data, create=True)
+
+    def test_library_exposes_only_verified_grand_costs_and_apple_picker(self):
+        store = BattleStorage(self.root)
+        for pods in (0, 1):
+            project = self.grand_project(pods)
+            row = next(r for r in store.list_battles()["battles"] if r["name"] == project["name"])
+            self.assertTrue(row["naturalApOnly"] and row["appleRefills"])
+            self.assertEqual(row["grandStage"], {"ap": 40, "stormPods": pods})
+            row["grandStage"]["ap"] = 1
+        for i, change in enumerate(({"ap": 40.0}, {"stormPods": True}, {"stormPods": 2})):
+            data = deepcopy(project["data"])
+            data["_maaFarm"]["grandStage"].update(change)
+            store.save_battle(f"Invalid{i}.json", data, create=True)
+        store.save_battle("Weekly.json", {**project["data"], "_maaWeekly": {}}, create=True)
+        project["data"]["_maaFarm"]["grand"]["verified"] = False
+        store.save_battle("Preview.json", project["data"], create=True)
+        for row in store.list_battles()["battles"]:
+            if row["name"].startswith("Grand"):
+                self.assertEqual(row["grandStage"]["ap"], 40)
+            else:
+                self.assertTrue(row["naturalApOnly"])
+                self.assertNotIn("grandStage", row)
+                self.assertFalse(row.get("appleRefills"))
+
+    def authorize(self, project, **policy):
+        path = self.root / "config/Tactics/projects" / project["name"]
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(dict(sha256=project["hash"], **policy)))
+
+    def test_grand_apples_require_local_and_explicit_batch_limits(self):
+        project = self.grand_project()
+        runner = NativeRunner(self.root)
+        options = self.args["options"]
+        options.update(maxStormPods=2, limits={"refills": {"blue": 1}})
+        with self.assertRaisesRegex(ValueError, "超出本机额度"):
+            build_job(runner, self.args, project)
+        self.authorize(project, refills=dict(gold=3, silver=3, copper=3, blue=3, colorful=1))
+        for limits in ({}, {"refills": {}}, {"drops": {}}):
+            options["limits"] = limits
+            self.assertEqual(build_job(runner, self.args, project).policy["refills"], {})
+        options.pop("limits")
+        job = build_job(runner, self.args, project)
+        self.assertEqual(job.policy["refills"], {})
+        args = job.override[job.entry]["action"]["param"]["custom_action_param"]
+        with patch.dict(os.environ, MAAFGO_PROGRESS_DIR=""), self.assertRaisesRegex(ValueError, "本次任务额度"):
+            run_policy.load_policy(args, self.root.resolve())
+        for request in ({"colorful": 1}, {"gold": 1, "colorful": 1}, {"blue": 4}, {"silver": True}):
+            options["limits"] = {"refills": request}
+            with self.subTest(request=request), self.assertRaises(ValueError):
+                build_job(runner, self.args, project)
+        options.update(maxStormPods=1, limits={"refills": {"blue": 2}})
+        job = build_job(runner, self.args, project)
+        self.assertEqual(job.policy["refills"], {"blue": 2})
+        self.assertIn("风暴罐", str(job.blockers))
+
+    def test_grand_apple_budget_and_stock_floor_survive_reentry(self):
+        project = self.grand_project()
+        runner = NativeRunner(self.root)
+        options = self.args["options"]
+        options.update(maxStormPods=2, stopOnBondMax=False)
+        apples = ("gold", "silver", "copper", "blue")
+        self.authorize(project, refills=dict.fromkeys(apples, 3), refillReserves=dict.fromkeys(apples, 10),
+                       seals=1, flames={"1": 11}, flameLimits={"1": 1}, recovery={"layer": "cn"})
+        self.enterContext(patch.dict(os.environ, MAAFGO_PROGRESS_DIR=str(self.root)))
+        for apple in apples:
+            with self.subTest(apple=apple):
+                chosen = {apple: 1}
+                options["limits"] = dict(refills=chosen, seals=1, flameLimits={"1": 1}, disableRecovery=False)
+                job = build_job(runner, self.args, project)
+                preview = job.preview(runner, options)
+                self.assertEqual({r["code"] for r in preview["risks"]}, {"ap", "formation", "storm", "apples"})
+                self.assertEqual(preview["policy"]["refills"], chosen)
+                self.assertTrue(preview["options"]["stopOnBondMax"])
+                self.assertEqual(preview["policy"]["stormPodsRequired"], 2)
+                self.assertEqual(job.override["连续出击-进本轮询"]["next"][0], "[JumpBack]全局-战前吃体力")
+                args = job.override[job.entry]["action"]["param"]["custom_action_param"]
+                write_policy(self.root, job.snapshot)
+                policy = run_policy.load_policy(args, self.root.resolve())
+                self.assertEqual(policy.apples, chosen)
+                self.assertEqual(policy.refill_reserves[apple], 10)
+                self.assertFalse(policy.seals or policy.flame_limits or policy.recovery)
+                nodes = run_policy.overrides(policy)
+                self.assertEqual(nodes["全局-战前吃体力"]["next"], ["全局-苹果接续-执行"])
+                settings = nodes["全局-苹果接续-执行"]["attach"]
+                self.assertEqual(settings, {"preferred": "custom", "reserve_required": True})
+                self.assertEqual(budget_order(settings, policy), [apple])
+                with patch("battle.runtime.progress.publish"):
+                    policy.reserve(apple, 1)
+                policy.battle += 1
+                self.assertEqual(budget_order(settings, policy), [])
 
     def test_reject_region_manual_and_unverified_schedules(self):
         with self.assertRaisesRegex(ValueError, "国服"):

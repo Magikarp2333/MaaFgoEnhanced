@@ -28,7 +28,7 @@ python -m unittest discover -s tests -p test_android_packaging.py -v
 python tools/check_android_interface.py
 ```
 
-最后一项将仓库内的 Kotlin 检查暂存到固定版本 MaaFwApp 的单测目录，调用其真实 PI 解析器与执行计划编译器，核对六组礼装的默认值、图标、最终文件名参数，以及 Chaldea 字符串替换和说明显示。检查结束删除暂存文件，不修改外壳源码。
+最后一项在固定版本 MaaFwApp 的临时副本中装入与 APK 相同的任务界面和 Kotlin 测试。检查调用真实 PI 解析器与执行计划编译器，覆盖礼装、Chaldea 输入、苹果额度、分批周回、任务暂存和冠位兑换确认。检查结束删除临时副本，不修改外壳源码。
 
 ## 合入主干时的 MXU 核验（2026-10-18）
 

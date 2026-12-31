@@ -48,6 +48,11 @@ class NativeFixture extends Documents implements WorkshopGateway {
   bool executableGrand = false;
   @override
   Future<Json> call(String name, Json args) async {
+    if (name == 'projects' && executableGrand) {
+      final result = await super.call(name, args);
+      result['battles'].first['grandStage'] = {'ap': 40, 'stormPods': 1};
+      return result;
+    }
     if (name == 'read_project' && executableGrand) {
       final project = await super.call(name, args);
       project['hash'] = 'version';
@@ -126,6 +131,7 @@ class NativeFixture extends Documents implements WorkshopGateway {
   Future<Json> workshop(Json device, String method, Json args) async {
     calls.add(method);
     return switch (method) {
+      'exportAndroidGrand' => {'payload': base64Encode(utf8.encode('{}'))},
       'box' when args['route'] == 'quest' => {
         'grandClass': 'saber',
         'previewOnly': !executableGrand,
@@ -352,6 +358,24 @@ void main() {
       m.document,
     );
   });
+  testWidgets('Export of a fixed Android party is an explicit library action', (
+    t,
+  ) async {
+    api.executableGrand = true;
+    await start(t, api);
+    await click(t, '方案库');
+    await t.tap(find.byTooltip('管理方案'));
+    await t.pumpAndSettle();
+    await click(t, '导出安卓冠位方案');
+    expect(find.textContaining('账号核验标识'), findsOneWidget);
+    expect(api.calls, isNot(contains('exportAndroidGrand')));
+    await click(t, '选择保存位置');
+    expect(api.calls.where((op) => op == 'exportAndroidGrand'), hasLength(1));
+    expect(find.text('保存文件'), findsOneWidget);
+    await click(t, '取消');
+    expect(api.log.map((e) => e.$1), isNot(contains('start_job')));
+  });
+
   for (final width in [360.0, 1230.0]) {
     testWidgets('native tools open in the same window at $width', (t) async {
       await start(t, api, width);
@@ -385,6 +409,39 @@ void main() {
       expect(api.log.map((e) => e.$1), isNot(contains('start_job')));
     });
   }
+
+  testWidgets(
+    'Dismissed farm constraints survive without restoring online permission or recognition',
+    (t) async {
+      await start(t, api);
+      await click(t, '编队工坊');
+      Future<void> showFarm() async {
+        await click(t, '组队助手');
+        await click(t, '自动配队');
+      }
+
+      String value(int i) =>
+          t.widget<TextField>(find.byType(TextField).at(i)).controller!.text;
+      await showFarm();
+      await t.enterText(find.byType(TextField).first, '94145437');
+      await t.enterText(find.byType(TextField).at(3), '4');
+      await click(t, '仅用本地资料');
+      await click(t, '关卡资料');
+      expect(find.text('关卡限定职阶 · 剑阶'), findsOneWidget);
+      await t.tap(find.byType(CloseButton).last);
+      await t.pumpAndSettle();
+      await showFarm();
+      expect(value(0), '94145437');
+      expect(value(3), '4');
+      expect(find.text('关卡限定职阶 · 剑阶'), findsNothing);
+      expect(find.textContaining('联网查询 Atlas'), findsNothing);
+      await click(t, '取消');
+      await showFarm();
+      expect(value(0), isEmpty);
+      expect(value(3), '1');
+      expect(api.log.any((e) => e.$1 == 'farm_search'), isFalse);
+    },
+  );
 
   testWidgets('Grand quest auto-detection and manual class restrict farming', (
     t,

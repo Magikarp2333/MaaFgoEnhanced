@@ -342,6 +342,14 @@ class FormationSessions:
             self._invalidate(session, reason)
             bond_stops.clear_formation(task_id)
 
+    def leave_quest(self, task_id: int, token: str) -> None:
+        """After visiting Terminal neither the party nor the tea switch is known."""
+        with self._lock:
+            session = self._get(task_id, token)
+            self._invalidate(session, "")
+            session.teapot_state = None
+            bond_stops.clear_formation(task_id)
+
     def skip_capture(self, task_id: int, token: str) -> None:
         """丢弃本次采集并允许战斗在无初始快照时继续。"""
         with self._lock:

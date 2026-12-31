@@ -1,0 +1,276 @@
+package com.aliothmoon.maafw.runner
+
+import com.aliothmoon.maafw.config.InMemoryUserConfigurationStore
+import com.aliothmoon.maafw.domain.*
+import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.i18n.uiTextFromProject
+import com.aliothmoon.maafw.project.DirectoryProjectSource
+import com.aliothmoon.maafw.project.FakeProjectRepository
+import com.aliothmoon.maafw.project.ProjectLoader
+import com.aliothmoon.maafw.project.ProjectLoadResult
+import com.aliothmoon.maafw.project.ProjectState
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class MaaFgoTaskAdmissionTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val id = RunConfigurationId("test")
+    private val cn = ResourceDefinition("B服(小米/应用宝服)", emptyList())
+    private val config = ConfiguredTask(GRAND, optionValues = mapOf("冠位固定队模式" to OptionValue.SingleCase("exchange")))
+    private val repeat = "原生自动战斗_多次入口"
+    private fun source(vararg tasks: ConfiguredTask) = UserConfiguration(
+        activeConfigurationId = id, activeResourceName = cn.name,
+        configurations = listOf(RunConfiguration(id, "配置", tasks.toList())),
+    )
+
+    private fun grand(limit: Int = 30, file: String = "甲.json") = RunPlan(
+        "test", "v1", ControllerDefinition(), cn, id, listOf(
+            RuntimeTask(GRAND, GRAND, listOf(buildJsonObject {
+                putJsonObject(GRAND) {
+                    putJsonObject("attach") {
+                        put("grand_mode", "exchange")
+                        put("grand_plan", file)
+                        put("storm_limit", limit)
+                    }
+                }
+                putJsonObject("全局-苹果接续-执行") {
+                    putJsonObject("attach") {
+                        put("android_limited", true)
+                        put("slot1", "gold")
+                        put("slot2", "gold")
+                        put("slot3", "blue")
+                        put("slot4", "none")
+                        put("limit_gold", 3)
+                        put("limit_blue", 2)
+                        put("limit_silver", 4)
+                        put("limit_copper", 4)
+                    }
+                }
+            })),
+        ),
+    )
+
+    @Test fun scheduleReadsSavedSettingsWhileManualConfirmationIsPending() = runBlocking {
+        val assets = File(requireNotNull(System.getenv("MAAFGO_COMPAT_ASSETS")))
+        val definition = (ProjectLoader(DirectoryProjectSource(assets)).load() as ProjectLoadResult.Ready).definition
+        fun saved(count: String) = source(ConfiguredTask(
+            "日常战斗", instanceId = "daily", optionValues = mapOf(
+                GOAL to OptionValue.Inputs(mapOf(COUNT to count)),
+                "吃苹果" to OptionValue.SingleCase("none"),
+            ),
+        )).copy(initialized = true)
+        val original = saved("7")
+        val store = InMemoryUserConfigurationStore(original)
+        val calls = mutableListOf<RunPlan>()
+        val runner = object : RunnerPort {
+            override val state = MutableStateFlow(RunnerState())
+            override val events = emptyFlow<RunnerEventEnvelope>()
+            override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult {
+                calls += plan
+                return RunnerCommandResult.Rejected(uiTextFromProject("dry run"))
+            }
+            override suspend fun stop() = RunnerCommandResult.Accepted
+        }
+        val launcher = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(definition, emptyList())),
+            configurationStore = store, runnerPort = runner, prechecks = emptyList(), hooks = emptyList(),
+            runMode = { RunMode.BACKGROUND }, scope = this, journal = DiscardingRunJournal,
+            renderText = { it.toString() },
+        )
+        val key = original.taskKey(id, "daily")
+        launcher.taskDrafts.edit(original, key, GOAL, OptionValue.Inputs(mapOf(COUNT to "2222000000000000000000000")))
+        launcher.taskDrafts.edit(original, key, "吃苹果", OptionValue.SingleCase("gold"))
+        val trigger = RunTrigger.Schedule("alarm")
+        val prompt = launcher.launch(RunTrigger.Manual) as RunLaunchResult.NeedsConfirmation
+        fun RunPlan.setting(node: String, field: String): JsonElement? =
+            tasks.single().pipelineOverrides.mapNotNull {
+                (it[node] as? JsonObject)?.get("attach")?.jsonObject?.get(field)
+            }.lastOrNull()
+
+        launcher.launch(trigger)
+        val scheduled = calls.single()
+        assertEquals(JsonPrimitive(7), scheduled.setting(repeat, COUNT))
+        assertNull(scheduled.setting("全局-苹果接续-执行", "preferred"))
+        assertNull(scheduled.piEnv["PI_MAAFGO_BATCH_ID"])
+
+        launcher.launch(RunTrigger.Manual, setOf(prompt.token))
+        assertEquals(2, calls.size)
+        assertEquals(JsonPrimitive(999), calls.last().setting(repeat, COUNT))
+        assertEquals(JsonPrimitive("gold"), calls.last().setting("全局-苹果接续-执行", "preferred"))
+        assertNotNull(calls.last().piEnv["PI_MAAFGO_BATCH_ID"])
+        assertEquals(original, store.current)
+
+        store.update { saved("3100") }
+        assertTrue(launcher.launch(trigger) is RunLaunchResult.Rejected)
+        assertEquals(2, calls.size)
+    }
+
+    @Test fun draftNeverLeaksBetweenTasksResourcesOrConfigurations() {
+        val one = ConfiguredTask("自由本")
+        val two = ConfiguredTask("自由本")
+        val persisted = source(one, two)
+        val draft = TaskDrafts()
+        val key = persisted.taskKey(id, one.instanceId)
+        val unfinished = OptionValue.Inputs(mapOf(COUNT to ""))
+        draft.edit(persisted, key, GOAL, unfinished)
+        val snapshot = draft.changes.value
+        val view = snapshot.preview(persisted)
+        assertEquals(setOf(one.instanceId), view.drafts)
+        assertEquals(unfinished, view.config.configuration(id)!!.tasks.first().optionValues[GOAL])
+        assertEquals(two, view.config.configuration(id)!!.tasks.last())
+        assertTrue(snapshot.preview(persisted.copy(activeResourceName = "日服")).drafts.isEmpty())
+        assertTrue(snapshot.preview(persisted.copy(activeConfigurationId = RunConfigurationId("second"))).drafts.isEmpty())
+        assertTrue(one.optionValues.isEmpty())
+        draft.clear(key)
+        assertEquals(persisted, draft.changes.value.preview(persisted).config)
+    }
+
+    @Test fun confirmationBindsBytesOptionsAndSingleTaskAndCanOnlyBeUsedOnce() = runBlocking {
+        val root = temp.root
+        val file = File(root, "config/Battle/甲.json")
+        file.parentFile!!.mkdirs()
+        file.writeText("""{"team":{},"_maaFarm":{"test":1}}""")
+        val guard = TaskAdmission { root }
+        val stored = source(config)
+        val plan = grand()
+        suspend fun review(): Set<ConfirmToken> {
+            val prompt = guard.prepare(plan, stored, null, RunTrigger.Manual, emptySet())
+            assertTrue(prompt.plan.piEnv.isEmpty())
+            return setOf((prompt.stop as RunLaunchResult.NeedsConfirmation).token)
+        }
+        suspend fun denied(input: RunPlan, trigger: RunTrigger, tokens: Set<ConfirmToken> = emptySet()) {
+            val result = guard.prepare(input, stored, null, trigger, tokens)
+            assertTrue(result.stop is RunLaunchResult.Rejected)
+            assertNull(result.plan.piEnv["PI_MAAFGO_STORM_GRANT"])
+        }
+        denied(plan, RunTrigger.Overlay, review())
+        denied(plan, RunTrigger.Schedule("automatic"))
+        denied(plan.copy(tasks = plan.tasks + plan.tasks), RunTrigger.Manual)
+        denied(grand(41), RunTrigger.Manual)
+        denied(grand(file = "../a.json"), RunTrigger.Manual)
+        denied(plan.copy(resource = ResourceDefinition("日服", emptyList())), RunTrigger.Manual)
+        denied(grand(12), RunTrigger.Manual, review())
+        val changed = review()
+        file.writeText("""{"team":{},"_maaFarm":{"test":2}}""")
+        denied(plan, RunTrigger.Manual, changed)
+        val approval = review()
+        val run = guard.prepare(plan, stored, null, RunTrigger.Manual, approval)
+        assertNull(run.stop)
+        val grant = Json.parseToJsonElement(run.plan.piEnv.getValue("PI_MAAFGO_STORM_GRANT")).jsonObject
+        assertEquals(JsonPrimitive(30), grant["limit"])
+        assertEquals(Json.parseToJsonElement("""{"gold":3,"blue":2}"""), grant["apples"])
+        val digest = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+        assertEquals(JsonPrimitive(digest), grant["sha256"])
+        val override = run.plan.tasks.single().pipelineOverrides.last()
+        assertTrue(override[GRAND]!!.jsonObject["attach"]!!.jsonObject["grand_payload"]!!.jsonPrimitive.content.startsWith("data=G"))
+        denied(plan, RunTrigger.Manual, approval)
+    }
+
+    @Test fun generatedGrandOptionsNeedAnOverlayReceiptAndContainNoAuthorityBeforeConfirmation() = runBlocking {
+        val assets = File(requireNotNull(System.getenv("MAAFGO_COMPAT_ASSETS")))
+        val definition = (ProjectLoader(DirectoryProjectSource(assets)).load() as ProjectLoadResult.Ready).definition
+        val file = File(temp.root, "config/Battle/测试.json")
+        file.parentFile!!.mkdirs()
+        file.writeText("""{"team":{},"_maaFarm":{}}""")
+        val options = mapOf(
+            "冠位固定队模式" to OptionValue.SingleCase("exchange"),
+            "冠位固定队方案" to OptionValue.Inputs(mapOf("chaldea_import_source" to file.name)),
+            "清罐兑换上限" to OptionValue.Inputs(mapOf("storm_limit" to "23")),
+            "冠位固定队补体" to OptionValue.SingleCase("limited"),
+            "本次苹果使用上限" to OptionValue.Inputs(mapOf("limit_gold" to "3", "limit_blue" to "5")),
+            GOAL to OptionValue.Inputs(mapOf(COUNT to "1002")),
+        )
+        val stored = source(config.copy(optionValues = options))
+        val plan = (RunPlanBuilder.build(definition, stored) as RunPlanResult.Success).plan
+        val guard = TaskAdmission { temp.root }
+        val prompt = guard.prepare(plan, stored, null, RunTrigger.Overlay, emptySet())
+        assertNull(prompt.plan.piEnv["PI_MAAFGO_STORM_GRANT"])
+        val confirmation = prompt.stop as RunLaunchResult.NeedsConfirmation
+        val text = (confirmation.prompt as UiText.Verbatim).value
+        for (expected in listOf("23 个风暴罐", "230 个绿方块", "32 场", "金苹果 3 次", "蓝苹果 5 次", file.name)) {
+            assertTrue("确认框缺少 $expected", expected in text)
+        }
+        val run = guard.prepare(plan, stored, null, RunTrigger.Overlay, setOf(confirmation.token))
+        assertNull(run.stop)
+        assertNull(run.batch)
+        val grant = Json.parseToJsonElement(run.plan.piEnv.getValue("PI_MAAFGO_STORM_GRANT")).jsonObject
+        assertEquals(JsonPrimitive(file.name), grant["plan"])
+        assertEquals(JsonPrimitive(23), grant["limit"])
+        assertEquals(Json.parseToJsonElement("""{"gold":3,"blue":5}"""), grant["apples"])
+        val ordinary = source(config.copy(optionValues = options + mapOf(
+            "冠位固定队模式" to OptionValue.SingleCase("repeat"),
+            GOAL to OptionValue.Inputs(mapOf(COUNT to "4")),
+        )))
+        val repeatPlan = (RunPlanBuilder.build(definition, ordinary) as RunPlanResult.Success).plan
+        val regular = guard.prepare(repeatPlan, ordinary, null, RunTrigger.Overlay, emptySet())
+        assertNull(regular.stop)
+        assertNull(regular.plan.piEnv["PI_MAAFGO_STORM_GRANT"])
+        assertTrue(regular.plan.tasks.single().pipelineOverrides.last()[GRAND]!!.jsonObject["attach"]!!.jsonObject.containsKey("grand_payload"))
+    }
+
+    @Test fun largeGoalEntersBuilderAsOneBatchAndRequiresACompleteReceipt() = runBlocking {
+        val task = ConfiguredTask("自由本", optionValues = mapOf(
+            GOAL to OptionValue.Inputs(mapOf(COUNT to "1000000000000000000000000000007")),
+        ))
+        val definition = ProjectDefinition(
+            name = "test", version = "v1", resources = listOf(cn), groups = emptyList(), templates = emptyList(),
+            tasks = listOf(TaskDefinition(task.taskName, task.taskName, description = null,
+                groups = emptyList(), optionNames = listOf(GOAL), pipelineOverride = JsonObject(emptyMap()),
+                controllers = emptyList(), resources = emptyList(), defaultCheck = false)),
+            options = mapOf(GOAL to OptionDefinition.Input(
+                GOAL, GOAL, null,
+                listOf(InputFieldDefinition(COUNT, PipelineType.IntType, "1", Regex("[1-9][0-9]{0,2}"), null, null)),
+                buildJsonObject { putJsonObject(repeat) { putJsonObject("attach") { put(COUNT, "{battle_count}") } } },
+            )),
+        )
+        val persisted = source(task)
+        val built = (RunPlanBuilder.build(definition, persisted) as RunPlanResult.Success).plan
+        val run = built.tasks.single()
+        assertEquals(JsonPrimitive(999), run.pipelineOverrides.single()[repeat]!!.jsonObject["attach"]!!.jsonObject[COUNT])
+        val guard = TaskAdmission { temp.root }
+        val spending = buildJsonObject {
+            putJsonObject("全局-苹果接续-执行") { putJsonObject("attach") { put("preferred", "colorful") } }
+        }
+        val withStone = built.copy(tasks = listOf(run.copy(pipelineOverrides = run.pipelineOverrides + spending)))
+        val warning = guard.prepare(withStone, persisted, null, RunTrigger.Manual, emptySet())
+        val warningText = (warning.stop as RunLaunchResult.NeedsConfirmation).prompt as UiText.Verbatim
+        assertTrue("圣晶石" in warningText.value && "无独立次数上限" in warningText.value)
+        val prompt = guard.prepare(built, persisted, null, RunTrigger.Manual, emptySet())
+        val confirmation = prompt.stop as RunLaunchResult.NeedsConfirmation
+        val text = (confirmation.prompt as UiText.Verbatim).value
+        assertTrue("总目标 1000000000000000000000000000007 场" in text)
+        assertTrue("本批最多 999 场" in text)
+        assertTrue("只用自然 AP" in text)
+        assertTrue("剩余 999999999999999999999999999008 场" in text)
+        val ok = confirmation.token
+        val accepted = guard.prepare(built, persisted, null, RunTrigger.Manual, setOf(ok))
+        val batch = requireNotNull(accepted.batch)
+        assertEquals(batch.receipt, accepted.plan.piEnv["PI_MAAFGO_BATCH_ID"])
+        val success = ExecutionResult.Completed(listOf(TaskResult(task.taskName, true)))
+        val receipt = File(temp.root, "log/maafgo-batch-${batch.receipt}.ok")
+        receipt.parentFile!!.mkdirs()
+        assertFalse(guard.completed(batch, success))
+        receipt.writeText("998")
+        assertFalse(guard.completed(batch, success))
+        receipt.writeText("999")
+        assertFalse(guard.completed(batch, ExecutionResult.Cancelled(emptyList())))
+        receipt.writeText("999")
+        assertTrue(guard.completed(batch, success))
+        assertFalse(guard.completed(batch, success))
+        val drafts = TaskDrafts()
+        drafts.completed(batch)
+        drafts.fillRemaining(persisted, batch.key)
+        val next = drafts.changes.value.preview(persisted)
+        assertTrue(next.remaining.isEmpty())
+        val remainder = next.config.configuration(id)!!.tasks.single().largeGoal()
+        assertEquals("999999999999999999999999999008", remainder)
+    }
+}

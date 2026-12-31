@@ -59,8 +59,12 @@ def preview_risks(kind, policy, options):
         else:
             add("ap", "出击可能消耗 AP")
     if policy.get("stormPodsRequired"):
-        add("storm", f"本批冠位出击需 {policy['stormPodsRequired']} 个风暴罐",
+        add("storm", f"本批冠位出击最多消耗 {policy['stormPodsRequired']} 个风暴罐",
             amount=policy["stormPodsRequired"], limit=policy["maxStormPods"])
+    if policy.get("stormPodExchange"):
+        add("mana_prisms", f"库存用完后分批兑换最多 {policy['stormPodExchange']} 个风暴罐，"
+            f"每个 10 绿方块，合计最多 {policy['maxManaPrisms']} 绿方块。请从国服终端首页启动。",
+            amount=policy["maxManaPrisms"], limit=policy["stormPodExchange"])
     if kind in ("formation", "battle", "tower", "weekly", "farm_rotate") or (
             kind in ("story", "strengthening") and options.get("bondHandling") != "check"):
         add("formation", "可能改变当前编队或站位")
@@ -136,7 +140,9 @@ class JobSpec:
                 "name": self.name, "hash": self.hash, "count": self.count, "options": options,
                 "fusion": self.fusion, "policy": self.policy, "validation": self.validation,
                 "requiredTemplates": sorted(self.icons),
-                "canStart": not blocked, "blockers": blocked, "effects": KINDS[self.kind]}
+                "canStart": not blocked, "blockers": blocked,
+                "effects": ("从国服终端核对账号，先刷库存，再用绿方块分批兑换。商店售罄并用完库存或达到本次上限后停止。"
+                            if self.policy.get("stormPodExchange") else KINDS[self.kind])}
 
 
 def project_templates(kind, data, policy, layer, *, spell_error="令咒动作需要国服和本机正额度，仅同关周回可用"):

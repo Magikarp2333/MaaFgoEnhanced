@@ -82,6 +82,7 @@ Widget footer(
   String label,
   VoidCallback? apply, {
   Widget? extra,
+  VoidCallback? onCancel,
 }) => Padding(
   padding: const EdgeInsets.only(top: 16),
   child: Wrap(
@@ -91,7 +92,7 @@ Widget footer(
     children: [
       ?extra,
       TextButton(
-        onPressed: () => Navigator.pop(context),
+        onPressed: onCancel ?? () => Navigator.pop(context),
         child: const Text('取消'),
       ),
       FilledButton(onPressed: apply, child: Text(label)),

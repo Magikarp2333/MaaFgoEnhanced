@@ -4,6 +4,7 @@
 !run_maa_battle_editor_integration.py
 !formation_test_support.py
 !story_fixtures.py
+!android_grand_fixture.py
 !requirements.txt
 !unit/
 !component/

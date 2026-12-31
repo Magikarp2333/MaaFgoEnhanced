@@ -19,10 +19,17 @@ class PartyBoard extends StatelessWidget {
   Future<void> choose(BuildContext context, int slot) async {
     final item = await catalogPicker(context, model, EntryKind.servant);
     if (item == null || !context.mounted) return;
+    final changed = changesServant(members(doc)[slot], item, cat);
     apply((d) {
       setMember(d, slot, replaceServant(members(d)[slot], item, cat));
       model.slot = slot;
     });
+    if (changed && members(doc)[slot]?['svtId'] == item['id']) {
+      toast(
+        context,
+        '已更换第 ${slot + 1} 位，原头像条件和冠位设置已清除。请核对等级、技能、宝具与冠位礼装。可撤销换人。',
+      );
+    }
   }
 
   Future<void> equip(

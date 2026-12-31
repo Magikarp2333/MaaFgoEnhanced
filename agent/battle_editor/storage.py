@@ -97,6 +97,23 @@ def _listing_file(path: Path, directory: Path, cache: dict) -> tuple[Path, os.st
     return (path if key in cache else _within_resolved(path, directory)), info, key
 
 
+def _grand_cost(data: dict) -> dict | None:
+    """Only static, cacheable facts. Preview and start still recheck the BOX and open quest."""
+    meta = data.get("_maaFarm")
+    if "_maaWeekly" in data or not isinstance(meta, dict) or "grandStage" not in meta:
+        return None
+    try:
+        # Portable editors can list plans even when the formation runtime is absent.
+        if __package__ and __package__.endswith(".battle_editor"):
+            from ..modules.farm.team import check_grand
+        else:
+            from modules.farm.team import check_grand
+        check_grand(data)
+    except (ImportError, KeyError, TypeError, ValueError):
+        return None
+    return {key: meta["grandStage"][key] for key in ("ap", "stormPods")}
+
+
 def _battle_summary(data, stem: str) -> dict:
     if not isinstance(data, dict):
         raise EditorError("invalid_structure", "缺少 Chaldea team 对象")
@@ -117,9 +134,12 @@ def _battle_summary(data, stem: str) -> dict:
     summary = {"title": team.get("name") or stem, "turnCount": 0,
                "servants": [s.get("svtId") if isinstance(s, dict) else None
                             for s in (front if isinstance(front, list) else [])]}
-    # These verified jobs always discard refill limits in native_jobs._battle.
+    # Keep general resource editing locked. Only the separate apple picker
+    # can request a refill allowance for a verified Grand repeat.
     if "_maaFarm" in data or "_maaWeekly" in data:
         summary["naturalApOnly"] = True
+        if stage := _grand_cost(data):
+            summary.update(appleRefills=True, grandStage=stage)
     actions = data.get("actions")
     if isinstance(actions, list):
         attacks = [a for a in actions if isinstance(a, dict) and a.get("type") == "attack"]
@@ -294,6 +314,8 @@ class BattleStorage:
                             and all(sid is None or type(sid) is int for sid in summary["servants"])):
                         summaries[key] = summary
                         row["servants"] = summary["servants"].copy()
+                        if "grandStage" in summary:
+                            row["grandStage"] = summary["grandStage"].copy()
                 except (EditorError, OSError) as exc:
                     row["error"] = str(exc)
                 rows.append(row)

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'run_target.dart';
 import 'session.dart';
 import 'tasks.dart';
 
@@ -204,8 +205,9 @@ class ProjectField {
 /// total but fewer than 20 are active. The branch graph comes from cases,
 /// not the truncated summary of parent links in the option index.
 class ProjectForm {
-  ProjectForm(this.catalog, this.task, {Json? initial})
+  ProjectForm(this.catalog, this.task, {Json? initial, this.batchRuns = false})
     : values = copyJson(initial ?? {});
+  final bool batchRuns;
   final ProjectCatalog catalog;
   final Json task;
   final Json values;
@@ -239,8 +241,15 @@ class ProjectForm {
     return fallback;
   }
 
-  dynamic value(ProjectField field) =>
-      values.containsKey(field.key) ? values[field.key] : field.initial;
+  RunTarget? get runTarget => batchRuns && values.containsKey('原生自动战斗次数')
+      ? RunTarget('${values['原生自动战斗次数']}')
+      : null;
+
+  dynamic value(ProjectField field) {
+    if (!values.containsKey(field.key)) return field.initial;
+    if (batchRuns && field.key == '原生自动战斗次数') return runTarget!.batch;
+    return values[field.key];
+  }
 
   Future<void> resolve() async {
     final next = <ProjectField>[];

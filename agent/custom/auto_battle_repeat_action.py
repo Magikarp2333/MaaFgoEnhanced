@@ -51,6 +51,7 @@ from battle.runtime.bond_stop_state import BOND_GOAL_REASONS, bond_stops
 from bond_stop_action import save_bond_stop, stop_unresolved_upgrade
 from battle.data.chaldea_roster import rotation_enabled
 
+from core.device import is_android
 from core.paths import instance_root
 from modules.battle import repeat
 from modules.battle.repeat import (
@@ -94,7 +95,7 @@ class AutoBattleRepeatAction(CustomAction):
             if context.tasker.stopping or not context.override_pipeline(session_override(token, context)):
                 raise ValueError("cannot install repeat formation session")
             installation = instance_root()
-            if (not os.environ.get("MAAFGO_PROGRESS_DIR") and
+            if (not is_android() and not os.environ.get("MAAFGO_PROGRESS_DIR") and
                     getattr(argv, "node_name", None) == _NODE_REPEAT):
                 # A standalone MXU queue has no parent NativeRunner to own the
                 # leases. Match its installation only against the local manifest.
@@ -161,6 +162,11 @@ class AutoBattleRepeatAction(CustomAction):
                        if k not in ("battle_count", "reset_hit_nodes", "battle_entry_node")}
         battle_override = _build_battle_override(inner_param, same_quest=same_quest)
         policy = run_policy.load_policy(inner_param) if same_quest else None
+        exchange_requested = "storm_exchange" in attach or bool(getattr(policy, "storm_exchange", None))
+        mobile_stage = None
+        if is_android() and (exchange_requested or inner_param.get("farm_strict") is True):
+            from core.android_session import verify_repeat
+            mobile_stage = verify_repeat(root, policy, battle_count, attach.get("storm_exchange"))
         raid_guard = same_quest and attach.get("raid_qp_guard") is True
         if raid_guard:
             run_policy.verify_raid_policy(policy)
@@ -171,6 +177,9 @@ class AutoBattleRepeatAction(CustomAction):
             for name in policy.drop_goals:
                 template("drops", name)
             run_policy.ACTIVE[root] = policy
+            if mobile_stage is not None:
+                from modules.rewards.android_refills import limited_policy
+                limited_policy(context)
 
         mfaalog.info(
             f"[auto_battle_repeat] start battle_count={battle_count} "
@@ -238,10 +247,20 @@ class AutoBattleRepeatAction(CustomAction):
 
         resumed = False
         retry_entry = False
+        storm = None
+        batch_start, batch_end = 0, battle_count
+        if exchange_requested:
+            if (not same_quest or check_party or raid_guard or check_inventory or not policy
+                    or inner_param.get("farm_strict") is not True or bond_stops.rotation(root) is not None):
+                raise ValueError("自动清罐需要已核验的固定冠位周回")
+            from storm_exchange import start_exchange
+            storm = start_exchange(context, inner_param, policy, attach.get("storm_exchange"), battle_count)
+            batch_end = 0
+        elif mobile_stage is not None:
+            from android_grand_action import enter_fixed
+            enter_fixed(context, policy, mobile_stage, battle_count)
         while success_count < battle_count:
             i = success_count
-            publish(battle=i+1, requested=battle_count, completed=i, state=None, wave=None,
-                    npPercent={}, readiness={}, statuses={}, settledTurns=0, planIndex=None)
             if policy:
                 policy.verify()
                 policy.battle = i + 1
@@ -249,12 +268,21 @@ class AutoBattleRepeatAction(CustomAction):
             if context.tasker.stopping:
                 last_error = "任务已停止"
                 break
+            if storm and i == batch_end:
+                if i:
+                    sessions.leave_quest(root, token)
+                amount = storm.next_batch(i)
+                if not amount:
+                    return CustomAction.RunResult(success=True)
+                batch_start, batch_end = i, i + amount
+            publish(battle=i+1, requested=battle_count, completed=i, state=None, wave=None,
+                    npPercent={}, readiness={}, statuses={}, settledTurns=0, planIndex=None)
             if not retry_entry:
                 sessions.battle_started(root, token, current)
                 bond_stops.battle_started(root, current, keep_formation=True,
-                                          another_battle_planned=current < battle_count)
-            is_first = (i == 0)
-            is_last = (i == battle_count - 1)
+                                          another_battle_planned=current < batch_end)
+            is_first = (i == batch_start)
+            is_last = (i == batch_end - 1)
             mfaalog.info(f"[auto_battle_repeat] === Battle {current}/{battle_count} ===")
 
             # 选择对应的 pipeline 入口节点
@@ -306,7 +334,7 @@ class AutoBattleRepeatAction(CustomAction):
                 )
             try:
                 rotation = bond_stops.rotation(root)
-                support_entry = _NODE_CONTINUOUS_ENTRY
+                support_entry = "进本流程" if storm and is_first else _NODE_CONTINUOUS_ENTRY
                 review_ids = sessions.copy_review(root, token, consume=True) if review_enabled else ()
                 if review_enabled and not is_last:
                     node = "原生自动战斗入口"
@@ -382,6 +410,8 @@ class AutoBattleRepeatAction(CustomAction):
             if refill_stop:
                 if context.get_hit_count("连续出击_继续") > continued:
                     success_count += 1
+                    if storm:
+                        publish(stormPodsRemaining=batch_end - success_count)
                 publish(completed=success_count, stopReason="refill_stopped", refillStopNode=refill_stop)
                 last_error = refill_stop
                 mfaalog.warning(f"[auto_battle_repeat] {refill_stop}，停止周回")
@@ -443,6 +473,9 @@ class AutoBattleRepeatAction(CustomAction):
             retry_entry = full and not settled
             resumed = full and (retry_entry or not is_last)
             if not retry_entry:
+                if storm:
+                    storm.screen.victory(current)
+                    publish(stormPodsRemaining=batch_end - current)
                 success_count += 1
                 publish(completed=success_count, meanSeconds=(time.monotonic()-started)/success_count)
                 mfaalog.info(
@@ -451,7 +484,7 @@ class AutoBattleRepeatAction(CustomAction):
                 )
                 # 从玩家选好的关卡接手时，结算回列表也可能返回 succeeded。
                 # 必须是这一场点了连续出击，不能拿上场的命中或地图的「上次执行」猜关。
-                if current_quest_only and not is_last and context.get_hit_count("连续出击_继续") <= continued:
+                if (current_quest_only or storm) and not is_last and context.get_hit_count("连续出击_继续") <= continued:
                     publish(stopReason="current_quest_ended")
                     mfaalog.progress(f"已完成 {success_count}/{battle_count} 场。未确认同关连续出击，已停止。"
                                       "请在游戏中重新进入目标副本后再启动。")
@@ -469,6 +502,8 @@ class AutoBattleRepeatAction(CustomAction):
             confirmed = stopped.reason in BOND_GOAL_REASONS | {"bond_upgrade_unconfirmed", "bond_cap_review"}
             if confirmed and stopped.battle == success_count + 1:
                 success_count += 1
+                if storm:
+                    publish(stormPodsRemaining=batch_end - success_count)
             evidence = {}
             if stopped.reason == "bond_max" and getattr(stopped, "formation_slots", ()):
                 evidence = dict(bondSlots=list(stopped.formation_slots), bondColumns=list(stopped.result_columns))
@@ -479,6 +514,9 @@ class AutoBattleRepeatAction(CustomAction):
                 "focus": {"Node.Recognition.Starting": display_text}}})
             return CustomAction.RunResult(success=stopped.reason in BOND_GOAL_REASONS)
         ok = not last_error and success_count == battle_count
+        if ok and storm:
+            # Even when the initial stock was exactly nine, verify the last zero.
+            storm.next_batch(success_count)
         mfaalog.info(
             f"[auto_battle_repeat] end ok={ok} "
             f"success_count={success_count}/{battle_count}"
@@ -516,6 +554,10 @@ class AutoBattleRepeatAction(CustomAction):
                 }
             })
 
+        if (ok and is_android() and same_quest and not storm and not context.tasker.stopping
+                and success_count == 999):
+            from core.android_session import acknowledge_batch
+            acknowledge_batch(instance_root())
         return CustomAction.RunResult(success=ok)
 
 

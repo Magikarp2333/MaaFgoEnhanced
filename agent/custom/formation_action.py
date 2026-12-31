@@ -560,6 +560,8 @@ class AutoFormationFromChaldea(CustomAction):
                     raise ValueError("冠位作业必须使用国服严格编队")
                 preset = check_grand(share_data)
                 expected[preset["slot"] - 1]["farm_grand"] = preset
+                if is_android():
+                    self._load_android_limits(source, share_data)
             elif self.farm_strict and (any(item.get("grand_svt") for item in expected)
                                        or (share_data.get("_maaFarm") or {}).get("grand")):
                 raise ValueError("未开启冠位核验，不能执行冠位作业")
@@ -736,7 +738,7 @@ class AutoFormationFromChaldea(CustomAction):
         for name in (
             "_tpl_scale_cache", "_equip_view_cache", "_selected_copies", "local_templates", "support_templates",
             "_suspect_ids", "_grand_templates", "_grand_effects", "_overview_members", "_overview_pair",
-            "_farm_meta", "_pending_mlb_check", "_grand_badges",
+            "_farm_meta", "_android_limits", "_pending_mlb_check", "_grand_badges",
             "identity_templates", "equip_team_templates", "equip_list_templates", "equip_database",
             "support_marker", "grand_empty_marker", "edit_marker", "config_marker", "select_page_markers",
             "formation_confirm_marker", "equip_confirm_marker", "grand_equip_popup_marker",
@@ -1234,8 +1236,29 @@ class AutoFormationFromChaldea(CustomAction):
             return None
         return current
 
+    def _load_android_limits(self, source, data):
+        from battle.runtime.run_policy import ACTIVE
+        from battle_editor.farm.android_grand import get_android_limits
+
+        policy = ACTIVE.get(self.context.get_task_job().job_id)
+        tables = get_android_limits(_PROJECT_DIR, source, data, policy)
+        if tables is None:
+            return
+        # build_expected 可能已将多形态从者 ID 归一到同一编队身份。
+        team = data["team"]
+        members = team["onFieldSvts"] + team["backupSvts"]
+        self._android_limits = {}
+        for target in self.expected:
+            if target["kind"] != "LOCAL":
+                continue
+            limits = tables[members[target["slot"]]["svtId"]]
+            if self._android_limits.setdefault(target["svt_id"], limits) != limits:
+                raise ValueError("同一编队从者的再临等级表冲突")
+
     def _ascension_limits(self, sid):
         """只用本机资料。普通作业可能只有随包图鉴的自然满级数据。"""
+        if self.farm_strict and self.farm_grand and hasattr(self, "_android_limits"):
+            return self._android_limits.get(sid)
         from battle_editor.farm.laplace import PublicData
         from battle_editor.storage import EditorError
         try:

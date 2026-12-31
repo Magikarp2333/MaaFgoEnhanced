@@ -11,6 +11,7 @@ from .storage import digest, project_identity
 KEEP = 128
 _FIELDS = ("stepIndex", "stepName", "stepsCompleted", "stepPaused",
            "boxOCRWritten", "boxGaps",
+           "stormPodsBought", "manaPrismsSpent", "stormPodsRemaining", "stormShopRemaining", "stormPending",
            "questId", "apReserved", "stormPodsReserved", "weekId", "remaining", "snapshotIds", "ocrIds", "rotatedOut",
            "bondSlots", "bondColumns",
            "battle", "completed", "settledTurns", "planIndex", "wave", "sampledAt",
@@ -69,6 +70,8 @@ def begin(runner, plan, info):
     public = {k: info[k] for k in ("runId", "kind", "project", "hash", "requested", "startedAt")}
     public.update(layer=runner.layer, fusion=plan.fusion, recoveryFrom=plan.recovery_from,
                   options=plan.battle_options, dropGoals=plan.policy.get("drops", {}))
+    if plan.policy.get("stormPodExchange"):
+        public["stormPodExchange"] = plan.policy["stormPodExchange"]
     with _db(runner.root, create=True) as db:
         db.execute("BEGIN IMMEDIATE")
         if plan.recovery_from:
@@ -207,8 +210,10 @@ def history(runner, args):
             for row in db.execute("SELECT * FROM runs ORDER BY rowid DESC LIMIT ?", (limit,)):
                 data = _decode(row)
                 progress = data.pop("progress")
+                fields = ("stepIndex", "stepName", "stepsCompleted", "stormPodsBought", "manaPrismsSpent",
+                          "stormPodsRemaining", "stormShopRemaining", "stormPending")
                 runs.append({**data, **{k: progress.get(k) for k in ("completed", "stopReason", "sampledAt")},
-                             **{k: progress[k] for k in ("stepIndex", "stepName", "stepsCompleted") if k in progress}})
+                             **{k: progress[k] for k in fields if k in progress}})
             for row in db.execute("""SELECT t.info, r.status, r.ended FROM tickets t
                                     LEFT JOIN runs r ON t.run=r.id ORDER BY t.rowid DESC LIMIT ?""", (limit,)):
                 item = json.loads(row["info"])
@@ -227,6 +232,8 @@ def recovery_request(runner, args):
     with acquire(runner.root, runner.device, runner.window):
         old = read(runner, args["runId"], latest=True)
     progress = old["progress"]
+    if old.get("stormPodExchange"):
+        raise ValueError("自动清罐不能续跑，请核对商店和库存后重新授权本次兑换上限")
     if (old["kind"] != "battle" or old["status"] not in ("stopped", "failed", "unconfirmed")
             or progress.get("stopReason") == "drop_goal"
             or str(progress.get("stopReason", "")).startswith("raid_qp_")):

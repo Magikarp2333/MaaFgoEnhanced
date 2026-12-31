@@ -269,6 +269,25 @@ class _ClassMark extends StatelessWidget {
   }
 }
 
+// Keep only the view, never inventory rows or controllers. A workspace may
+// switch accounts and has independent views for servants and craft essences.
+class _InventoryView {
+  _InventoryView(EntryKind kind)
+    : filter = CollectionFilter(kind, CollectionMode.inventory);
+
+  CollectionFilter filter;
+  double offset = 0;
+  static final _views = Expando<Map<(Object, EntryKind), _InventoryView>>();
+
+  static _InventoryView of(WorkshopModel model, EntryKind kind) {
+    final w = model.workspace;
+    return (_views[w] ??= {}).putIfAbsent((
+      w.draftScope,
+      kind,
+    ), () => _InventoryView(kind));
+  }
+}
+
 /// Shared library for the personal BOX, workshop picker and correction dialog.
 class CollectionBrowser extends StatefulWidget {
   const CollectionBrowser({
@@ -291,9 +310,10 @@ class CollectionBrowser extends StatefulWidget {
 }
 
 class _CollectionBrowserState extends State<CollectionBrowser> {
+  _InventoryView? inventoryView;
   late CollectionFilter selection;
   final search = TextEditingController();
-  final scroll = ScrollController();
+  late final ScrollController scroll;
   late List<Json> entries;
   late List<String> index;
   final collapsed = <String>{};
@@ -312,16 +332,25 @@ class _CollectionBrowserState extends State<CollectionBrowser> {
   void initState() {
     super.initState();
     initialize();
+    scroll = ScrollController(
+      initialScrollOffset: inventoryView?.offset ?? 0,
+      keepScrollOffset: inventoryView == null,
+    );
+    scroll.addListener(() => inventoryView?.offset = scroll.offset);
   }
 
   void initialize() {
-    selection = CollectionFilter(widget.kind, widget.mode);
+    inventoryView = widget.mode == CollectionMode.inventory
+        ? _InventoryView.of(widget.model, widget.kind)
+        : null;
+    selection =
+        inventoryView?.filter ?? CollectionFilter(widget.kind, widget.mode);
     if (picker) {
       selection.advanced = copyJson(
         widget.model.preferences[preferenceKey] ?? {},
       );
     }
-    search.clear();
+    search.text = selection.query;
     reindex();
   }
 
@@ -365,6 +394,7 @@ class _CollectionBrowserState extends State<CollectionBrowser> {
 
   void reset() => modify(() {
     selection = CollectionFilter(widget.kind, widget.mode);
+    inventoryView?.filter = selection;
     search.clear();
     if (picker) widget.model.preferences.remove(preferenceKey);
   });

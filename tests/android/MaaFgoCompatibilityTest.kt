@@ -29,10 +29,15 @@ class MaaFgoCompatibilityTest {
         return ready.definition
     }
 
-    private fun compile(definition: ProjectDefinition, task: String, values: Map<String, OptionValue>): RunPlanResult.Success {
+    private fun compile(
+        definition: ProjectDefinition,
+        task: String,
+        values: Map<String, OptionValue>,
+        resource: String = "日服",
+    ): RunPlanResult.Success {
         val id = RunConfigurationId("compatibility")
         val config = UserConfiguration(
-            initialized = true, activeResourceName = "日服", activeConfigurationId = id,
+            initialized = true, activeResourceName = resource, activeConfigurationId = id,
             configurations = listOf(RunConfiguration(id, "兼容检查", listOf(ConfiguredTask(task, enabled = true, optionValues = values)))),
         )
         val result = RunPlanBuilder.build(definition, config)
@@ -53,28 +58,62 @@ class MaaFgoCompatibilityTest {
         assertEquals("$node.$key 的有序写入不正确", listOf(JsonPrimitive(expected)), writes)
     }
 
-    @Test fun farmControlsCompileTenRunsAndGoldOnlyWhileDisabledIgnoresStaleFallback() {
+    @Test fun farmControlsCompileTenRunsAndEachAppleWhileDisabledIgnoresStaleFallback() {
         val definition = definition()
         val controls = listOf("原生自动战斗次数", "吃苹果")
         val repeat = "原生自动战斗_多次入口"
         fun refillRoutes(task: RuntimeTask) =
             task.pipelineOverrides.mapNotNull { it["全局-战前吃体力"]?.jsonObject?.get("next") }
 
-        for (name in listOf("日常战斗", "迦勒底之门", "芥雏子学姐连续代打", "直接bbc战斗")) {
+        for (name in listOf("日常战斗", "迦勒底之门", "冠位戴冠战", "芥雏子学姐连续代打", "直接bbc战斗")) {
             val task = requireNotNull(definition.task(name))
+            val resource = if (name == "冠位戴冠战") "B服(小米/应用宝服)" else "日服"
             assertTrue("$name 缺少顶层次数和补体设置", controls in task.optionNames.windowed(2))
             val off = compile(
-                definition, name, mapOf("消耗完后吃其他苹果" to OptionValue.SingleCase("Yes")),
+                definition, name, mapOf("消耗完后吃其他苹果" to OptionValue.SingleCase("Yes")), resource,
             ).plan.tasks.single()
             assertTrue(refillRoutes(off).isEmpty())
             assertEquals(listOf(JsonPrimitive(1)), attachPatches(off, repeat).mapNotNull { it["battle_count"] })
+            for ((apple, label) in mapOf("gold" to "金", "silver" to "银", "copper" to "铜", "blue" to "蓝")) {
+                val values = mapOf(
+                    "原生自动战斗次数" to OptionValue.Inputs(mapOf("battle_count" to "10")),
+                    "吃苹果" to OptionValue.SingleCase(apple),
+                )
+                val run = compile(definition, name, values, resource).plan.tasks.single()
+                assertEquals(listOf(JsonPrimitive(10)), attachPatches(run, repeat).mapNotNull { it["battle_count"] })
+                assertEquals(listOf(JsonArray(listOf(JsonPrimitive("全局-吃体力选择$label")))), refillRoutes(run))
+            }
+        }
+    }
+
+    @Test fun limitedApplesCompileFourCapsOnlyWhenSelected() {
+        val definition = definition()
+        val node = "全局-苹果接续-执行"
+        val caps = mapOf("limit_copper" to "0", "limit_blue" to "12", "limit_gold" to "1", "limit_silver" to "9999")
+        for ((name, option) in mapOf("冠位戴冠战" to "吃苹果", "国服冠位固定队" to "冠位固定队补体")) {
             val values = mapOf(
-                "原生自动战斗次数" to OptionValue.Inputs(mapOf("battle_count" to "10")),
-                "吃苹果" to OptionValue.SingleCase("gold"),
+                "冠位固定队方案" to OptionValue.Inputs(mapOf("chaldea_import_source" to "测试队伍.json")),
+                "本次苹果使用上限" to OptionValue.Inputs(caps),
+                "苹果优先级1" to OptionValue.SingleCase("blue"),
+                "铜苹果一次拉满" to OptionValue.SingleCase("Yes"),
+                "消耗完后吃其他苹果" to OptionValue.SingleCase("Yes"),
             )
-            val gold = compile(definition, name, values).plan.tasks.single()
-            assertEquals(listOf(JsonPrimitive(10)), attachPatches(gold, repeat).mapNotNull { it["battle_count"] })
-            assertEquals(listOf(JsonArray(listOf(JsonPrimitive("全局-吃体力选择金")))), refillRoutes(gold))
+            fun build(refill: String) = compile(
+                definition, name, values + (option to OptionValue.SingleCase(refill)), "B服(小米/应用宝服)",
+            ).plan.tasks.single()
+            assertTrue(attachPatches(build("none"), node).isEmpty())
+            val run = build("limited")
+            val patches = attachPatches(run, node)
+            for ((key, amount) in caps) {
+                assertEquals(listOf(JsonPrimitive(amount.toInt())), patches.mapNotNull { it[key] })
+            }
+            assertEquals(listOf(JsonPrimitive("blue")), patches.mapNotNull { it["slot1"] })
+            assertBooleanWrite(run, node, "android_limited", true)
+            assertBooleanWrite(run, node, "maximize", false)
+            assertEquals(
+                listOf(JsonArray(listOf(JsonPrimitive(node)))),
+                run.pipelineOverrides.mapNotNull { it["全局-战前吃体力"]?.jsonObject?.get("next") },
+            )
         }
     }
 

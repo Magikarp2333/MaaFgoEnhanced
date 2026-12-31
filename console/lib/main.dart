@@ -7,6 +7,7 @@ import 'jobs.dart';
 import 'monitor.dart';
 import 'project_tasks.dart';
 import 'resources.dart';
+import 'run_target.dart';
 import 'utilities.dart';
 
 import 'dart:ui' show AppExitResponse, AppExitType;
@@ -161,6 +162,12 @@ class _ConsoleState extends State<Console> {
     ),
   );
   final devices = <Workspace>[];
+  final _lastStatus = <Workspace, DateTime>{};
+  LiveRun get liveRun => LiveRun(
+    w,
+    refreshedAt: _lastStatus[w],
+    offline: error != null,
+  );
   Gateway? api;
   Timer? timer;
   int index = 0;
@@ -171,7 +178,9 @@ class _ConsoleState extends State<Console> {
   bool showEquips = false;
   Workspace get w => devices[index];
   PageId page = PageId.tasks;
-  TaskTab taskTab = TaskTab.battle;
+  final _tabs = <Workspace, TaskTab>{};
+  TaskTab get taskTab => _tabs[w] ?? TaskTab.battle;
+  set taskTab(TaskTab tab) => _tabs[w] = tab;
   bool loading = true, action = false, polling = false, editor = false;
   String? error;
   bool get effectiveBusy =>
@@ -359,7 +368,11 @@ class _ConsoleState extends State<Console> {
   }
 
   Future<void> poll() async {
-    if (polling || action || api == null || devices.isEmpty) return;
+    if (api == null || devices.isEmpty) return;
+    if (polling || action) {
+      if (mounted && running(w.device) && liveRun.stale) setState(() {});
+      return;
+    }
     polling = true;
     try {
       final list = w.multi
@@ -373,6 +386,7 @@ class _ConsoleState extends State<Console> {
         final latest = d.multi
             ? list.firstWhere((e) => e['instance'] == d.alias)
             : list.single;
+        final scope = d.draftScope;
         d.device = d.multi
             ? latest
             : {
@@ -383,10 +397,25 @@ class _ConsoleState extends State<Console> {
                 'farmRunning': false,
                 ...latest,
               };
+        if (scope != d.draftScope) d.resetInputs();
         if (running(d.device)) {
-          d.progress = d.multi ? await d.call('status') : latest;
+          if (d.device['runId'] != d.progress['runId'] ||
+              scope != d.draftScope) {
+            d.progress = {};
+            _lastStatus.remove(d);
+          }
+          final status = d.multi ? await d.call('status') : latest;
+          if (status['runId'] != d.device['runId'] ||
+              status['instance'] != null && status['instance'] != d.alias) {
+            d.progress = {};
+            _lastStatus.remove(d);
+          } else {
+            d.progress = status;
+            _lastStatus[d] = DateTime.now();
+          }
         } else {
           d.progress = {};
+          _lastStatus.remove(d);
           if (before && d.device['externalBusy'] != true) {
             await d.load();
             revision++;
@@ -407,6 +436,7 @@ class _ConsoleState extends State<Console> {
     if (loading || action || editor) return;
     if (scroll.hasClients) scroll.jumpTo(0);
     setState(() {
+      if (i != index || refresh) w.clearExchange();
       index = i;
       loading = true;
       if (refresh) {
@@ -524,6 +554,35 @@ class _ConsoleState extends State<Console> {
     }
     try {
       final result = await target.submit(plan, decision == Decision.queue);
+      final kind = request['kind'] as String;
+      if (request['recovery'] == null) {
+        if (kind == 'project' &&
+            (taskTab == TaskTab.battle || taskTab == TaskTab.daily)) {
+          for (final step in rows(request['options']?['tasks'])) {
+            final name = step['name'] as String;
+            final inputs = target.taskInputs.remove(name);
+            if (step['options']?['原生自动战斗次数'] == RunTarget.batchSize) {
+              target.rememberBatch(
+                name,
+                RunTarget('${inputs?['原生自动战斗次数']}'),
+                result,
+              );
+            }
+          }
+        } else if (request['options']?['stormPodExchange'] == null) {
+          if (kind == 'battle' &&
+              taskTab == TaskTab.battle &&
+              target.battleKey == (request['name'], request['hash'])) {
+            target.rememberBatch(target.battleKey, target.draft.target, result);
+          }
+          clearJobDrafts(
+            target,
+            kind,
+            project: request['name'] == null ? null : request,
+          );
+        }
+        if (kind == 'battle') clearResourceDraft(target, request);
+      }
       if (mounted) {
         toast(context, '${target.name}  ·  ${labelOf(result['status'])}');
         setState(() {
@@ -540,12 +599,21 @@ class _ConsoleState extends State<Console> {
   Future<void> recover(Json request, Json plan) =>
       perform((target) => decide(target, request, plan));
 
-  Future<void> control(String op) => perform((target) async {
+  Future<void> control(
+    Workspace owner,
+    String op,
+    Object? id,
+  ) => perform((target) async {
     final cancel = op == 'cancel_queued';
-    final id = cancel
+    final currentId = cancel
         ? (target.device['ticket']?['ticketId'])
         : target.device['runId'];
-    if (id == null) throw const FormatException('任务已变化，请刷新');
+    if (owner != target ||
+        id == null ||
+        currentId != id ||
+        !cancel && (liveRun.unavailable || liveRun.ending)) {
+      throw const FormatException('任务已变化，请刷新');
+    }
     if (cancel || op == 'stop') {
       if (!await confirm(
         cancel ? '取消排队' : '停止任务',
@@ -579,8 +647,8 @@ class _ConsoleState extends State<Console> {
         api = null;
         devices.clear();
         books.clear();
+        _tabs.clear();
         page = PageId.tasks;
-        taskTab = TaskTab.battle;
         await connect(preferredAlias: previousAlias);
       }
     } catch (e) {
@@ -639,6 +707,7 @@ class _ConsoleState extends State<Console> {
   void usePlan() {
     final draft = w.draft;
     w.clearLimits();
+    w.battleEntry = Task.battle;
     draft.task = Task.battle;
     draft.project = book.source;
     draft.useCurrent = members(book.document).every((m) => m == null);
@@ -648,14 +717,17 @@ class _ConsoleState extends State<Console> {
       final count = farm['count'];
       if (count is int && count >= 1 && count <= 999) draft.count = count;
     }
-    navigate(PageId.tasks);
+    navigate(PageId.tasks, tab: TaskTab.battle);
   }
 
-  void navigate(PageId target) {
+  void navigate(PageId target, {TaskTab? tab}) {
     if (editor || action) return;
     if (scroll.hasClients) scroll.jumpTo(0);
     setState(() {
-      if (target == PageId.tasks) taskTab = TaskTab.battle;
+      if (target != PageId.tasks || tab != null && tab != TaskTab.battle) {
+        w.clearExchange();
+      }
+      if (tab != null) taskTab = tab;
       page = target;
     });
   }
@@ -954,7 +1026,11 @@ class _ConsoleState extends State<Console> {
                 ),
                 space,
                 Pill(
-                  error == null ? stateOf(w.device) : '状态未知',
+                  running(w.device)
+                      ? liveRun.label
+                      : error == null
+                      ? stateOf(w.device)
+                      : '状态未知',
                   dot: true,
                   color: error == null && stateOf(w.device) == '空闲'
                       ? good
@@ -1022,12 +1098,19 @@ class _ConsoleState extends State<Console> {
   );
 
   Widget live() {
-    final data = w.progress;
+    final owner = w, run = liveRun;
+    final data = run.data;
     final queue = pending(w.device);
-    final paused = data['pauseRequested'] == true;
-    final canPause = !const {'formation', 'inventory'}.contains(data['kind']);
+    final id = queue ? (w.device['ticket']?['ticketId']) : w.device['runId'];
+    final locked =
+        action ||
+        loading ||
+        id == null ||
+        (queue ? error != null : run.unavailable || run.ending);
     final completed = data['progress']?['completed'];
     final total = data['requested'];
+    final storm = StormProgress.applies(data);
+    final state = run.label;
     return Panel(
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1035,6 +1118,8 @@ class _ConsoleState extends State<Console> {
           Text(
             queue
                 ? '等待调度  ·  ${kindName(w.device['ticket']['kind'])}'
+                : data.isEmpty
+                ? '当前任务'
                 : titleOf(data),
             style: heading,
           ),
@@ -1047,27 +1132,37 @@ class _ConsoleState extends State<Console> {
               color: sea,
             ),
             const SizedBox(height: 8),
-            Text(
-              '${paused ? '已请求暂停' : stateOf(w.device)}    ${completed ?? '—'} / ${total ?? '—'}    ${data['progress']?['stepName'] ?? ''}',
-              style: caption,
-            ),
+            if (storm) ...[
+              Text(state, style: caption),
+              StormProgress(data),
+            ] else
+              Text(
+                '$state    ${completed ?? '—'} / ${total ?? '—'}    ${data['progress']?['stepName'] ?? ''}',
+                style: caption,
+              ),
+            if (run.stale)
+              Text(run.refreshNote, style: caption.copyWith(color: amber)),
           ],
           gap,
           Wrap(
             spacing: 12,
             runSpacing: 8,
             children: [
-              if (!queue && canPause)
+              if (!queue && run.canPause)
                 OutlinedButton(
-                  onPressed: action
+                  onPressed: locked || run.resuming
                       ? null
-                      : () => control(paused ? 'resume' : 'pause'),
-                  child: Text(paused ? '继续' : '暂停'),
+                      : () => control(
+                          owner,
+                          run.requested ? 'resume' : 'pause',
+                          id,
+                        ),
+                  child: Text(run.button),
                 ),
               FilledButton(
-                onPressed: action
+                onPressed: locked
                     ? null
-                    : () => control(queue ? 'cancel_queued' : 'stop'),
+                    : () => control(owner, queue ? 'cancel_queued' : 'stop', id),
                 style: FilledButton.styleFrom(backgroundColor: bad),
                 child: Text(queue ? '取消排队' : '停止任务'),
               ),
@@ -1095,7 +1190,13 @@ class _ConsoleState extends State<Console> {
           const Blank('还没有运行记录', icon: Icons.history_rounded),
         for (final (i, item) in w.history.take(5).indexed) ...[
           if (i > 0) const Divider(height: 14),
-          RunTile(item),
+          Builder(
+            key: ValueKey((w, w.draftScope, item['runId'], i)),
+            builder: (ctx) => RunTile(
+              item,
+              onOpen: () => showRun(ctx, w, item, recover),
+            ),
+          ),
         ],
       ],
     ),
@@ -1167,7 +1268,10 @@ class _ConsoleState extends State<Console> {
                           : () {
                               if (tab == current) return;
                               if (scroll.hasClients) scroll.jumpTo(0);
-                              if (current == TaskTab.battle) w.clearLimits();
+                              if (current == TaskTab.battle) {
+                                w.clearLimits();
+                                w.clearExchange();
+                              }
                               setState(() => taskTab = tab);
                             },
                       padding: 10,
@@ -1233,9 +1337,9 @@ class _ConsoleState extends State<Console> {
 
   void openPrepared(Json request) {
     final kind = request['kind'] as String;
+    clearJobDrafts(w, kind, project: request['name'] == null ? null : request);
     w.forms['job-$kind'] = copyJson(request['options']);
-    navigate(PageId.tasks);
-    setState(() => taskTab = TaskTab.advanced);
+    navigate(PageId.tasks, tab: TaskTab.advanced);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || page != PageId.tasks || taskTab != TaskTab.advanced) {
         return;
@@ -1246,6 +1350,15 @@ class _ConsoleState extends State<Console> {
         await previewRequest(req);
       }
     });
+  }
+
+  void chooseLibraryPlan(Json item, Task target) {
+    if (w.limitsFor(item) == null) w.clearLimits();
+    w.draft
+      ..task = target
+      ..chooseProject(item['name']);
+    w.battleEntry = target;
+    navigate(PageId.tasks, tab: TaskTab.battle);
   }
 
   Widget body() => switch (page) {
@@ -1259,33 +1372,34 @@ class _ConsoleState extends State<Console> {
         if (mounted) setState(() => editor = b);
       },
     ),
-    PageId.plans => Library(w, (item) {
-      final d = w.draft;
-      if (w.limitsFor(item) == null) w.clearLimits();
-      d.project = item['name'];
-      d.useCurrent = false;
-      if (!d.task.usesProject) d.task = Task.battle;
-      navigate(PageId.tasks);
-    }, edit: (item) => workshop(item)),
+    PageId.plans => Library(
+      w,
+      (item) => chooseLibraryPlan(item, Task.battle),
+      formation: (item) => chooseLibraryPlan(item, Task.formation),
+      edit: (item) => workshop(item),
+    ),
     PageId.box => BoxBrowser(
       w,
       () {
         w.clearLimits();
         w.draft.task = Task.scan;
-        navigate(PageId.tasks);
+        w.battleEntry = Task.scan;
+        navigate(PageId.tasks, tab: TaskTab.battle);
       },
       initialEquip: showEquips,
       book: book,
       key: ValueKey(revision),
     ),
-    PageId.monitor => MonitorPage(w, confirm: recover),
+    PageId.monitor => MonitorPage(w, confirm: recover, run: liveRun),
     PageId.history => HistoryPage(w, confirm: recover),
-    PageId.resources => Resources(w, () => navigate(PageId.tasks)),
+    PageId.resources => Resources(
+      w,
+      () => navigate(PageId.tasks, tab: TaskTab.battle),
+    ),
     PageId.settings => Utilities(
       navigate: (label) {
         if (label == '调度队列') {
-          navigate(PageId.tasks);
-          setState(() => taskTab = TaskTab.queue);
+          navigate(PageId.tasks, tab: TaskTab.queue);
         } else {
           navigate(
             PageId.values.where((p) => p.title == label).firstOrNull ??
@@ -1446,7 +1560,7 @@ class _ConsoleState extends State<Console> {
                                     child: CircularProgressIndicator(),
                                   )
                                 : KeyedSubtree(
-                                    key: ValueKey(w.alias),
+                                    key: ValueKey((w, w.draftScope)),
                                     child: AbsorbPointer(
                                       absorbing: action,
                                       child: body(),

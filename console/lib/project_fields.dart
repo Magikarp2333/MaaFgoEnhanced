@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'project_schema.dart';
 import 'session.dart';
 import 'run_counter.dart';
+import 'run_target.dart';
 import 'tasks.dart';
 import 'widgets.dart';
 import 'workshop/fields.dart' show footer, toggle;
@@ -11,14 +14,34 @@ Future<Json?> editProjectStep(
   BuildContext context,
   ProjectCatalog catalog,
   Json task, {
-  Json? initial,
-}) => showDialog<Json>(
-  context: context,
-  builder: (_) => _ProjectEditor(
-    ProjectForm(catalog, task, initial: initial),
-    editing: initial != null,
-  ),
-);
+  Json? step,
+}) async {
+  final w = catalog.workspace;
+  final scope = w.draftScope;
+  final Object key = step ?? task['name'];
+  final Json initial = step?['options'] ?? {};
+  final pending = w.stepInputs[key];
+  final form = ProjectForm(catalog, task, initial: pending ?? initial);
+  var cancelled = false;
+  final result = await showDialog<Json>(
+    context: context,
+    builder: (_) => _ProjectEditor(
+      form,
+      editing: step != null,
+      restored: pending != null,
+      onCancel: () => cancelled = true,
+    ),
+  );
+  if (scope != w.draftScope) return null;
+  if (cancelled ||
+      result != null ||
+      jsonEncode(form.values) == jsonEncode(initial)) {
+    w.stepInputs.remove(key);
+  } else {
+    w.stepInputs[key] = form.values;
+  }
+  return result;
+}
 
 /// Long lists (servants, craft essences, file scans) are searched locally
 /// after loading all advertised pages, so matching never stops at item 50.
@@ -168,11 +191,13 @@ Future<List<String>?> _choose(
 Widget quickProjectFields(
   ProjectForm form,
   Future<void> Function(Json)? preview,
+  ValueChanged<String> onEdit,
 ) => _ProjectEditor(
   form,
   editing: false,
   inline: true,
   preview: preview,
+  onEdit: onEdit,
   key: ObjectKey(form),
 );
 
@@ -182,12 +207,18 @@ class _ProjectEditor extends StatefulWidget {
     required this.editing,
     this.inline = false,
     this.preview,
+    this.onEdit,
+    this.restored = false,
+    this.onCancel,
     super.key,
   });
   final bool inline;
   final Future<void> Function(Json)? preview;
   final ProjectForm form;
   final bool editing;
+  final bool restored;
+  final VoidCallback? onCancel;
+  final ValueChanged<String>? onEdit;
   @override
   State<_ProjectEditor> createState() => _ProjectEditorState();
 }
@@ -242,6 +273,7 @@ class _ProjectEditorState extends State<_ProjectEditor> {
           (f.key == '原生自动战斗使用Chaldea队伍' || f.key == '幕间与强化-使用Chaldea队伍')) {
         form.values['吃苹果'] = 'none';
       }
+      widget.onEdit?.call(f.key);
       errors = {};
       busy = true;
     });
@@ -296,6 +328,7 @@ class _ProjectEditorState extends State<_ProjectEditor> {
       form.values[key] = group
           ? <String, dynamic>{...?(form.value(field) as Json?), name: v}
           : v;
+      widget.onEdit?.call(key);
       if (errors.containsKey(key)) setState(() => errors.remove(key));
     }
 
@@ -542,8 +575,8 @@ class _ProjectEditorState extends State<_ProjectEditor> {
               'none',
               'gold',
               'silver',
-              'blue',
               'copper',
+              'blue',
               'custom',
             ])
               if (choices.containsKey(key))
@@ -588,9 +621,14 @@ class _ProjectEditorState extends State<_ProjectEditor> {
         children: [
           RunCounter(
             label: '周回次数',
-            value: int.tryParse('${form.value(f)}') ?? 0,
+            remainder: workspace.completedRemainder(form.name),
+            target:
+                form.runTarget ??
+                RunTarget('${form.value(f)}', allowBatches: form.batchRuns),
             onChanged: (n) => setState(() {
+              workspace.forgetBatch(form.name);
               form.values[f.key] = n;
+              widget.onEdit?.call(f.key);
               errors.remove(f.key);
             }),
           ),
@@ -712,11 +750,15 @@ class _ProjectEditorState extends State<_ProjectEditor> {
           ),
 
         FilledButton.icon(
-          onPressed: busy || problem != null || widget.preview == null
+          onPressed:
+              busy ||
+                  problem != null ||
+                  widget.preview == null ||
+                  form.runTarget?.valid == false
               ? null
               : save,
           icon: const Icon(Icons.fact_check_outlined, size: 20),
-          label: const Text('预检任务'),
+          label: Text(form.runTarget?.previewLabel ?? '预检任务'),
         ),
       ],
     );
@@ -764,6 +806,8 @@ class _ProjectEditorState extends State<_ProjectEditor> {
                   const CloseButton(),
                 ],
               ),
+              if (widget.restored)
+                Text('已恢复暂存，保存前不影响组合。点「取消」放弃修改。', style: caption),
               if (form.fields.length >= 8 || query != '')
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -863,7 +907,10 @@ class _ProjectEditorState extends State<_ProjectEditor> {
                       child: const Text('恢复默认'),
                     ),
                   TextButton(
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: () {
+                      widget.onCancel?.call();
+                      Navigator.pop(context);
+                    },
                     child: const Text('取消'),
                   ),
                   FilledButton(

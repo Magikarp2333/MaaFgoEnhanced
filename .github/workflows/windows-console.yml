@@ -52,7 +52,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $release = python ../desktop/release_version.py windows $env:FLUTTER_HOST_ARCH | ConvertFrom-Json
           flutter pub get --enforce-lockfile
-          flutter test --no-pub test/desktop_updates_test.dart test/update_panel_test.dart test/components_test.dart test/current_quest_test.dart test/task_hub_test.dart test/growth_test.dart
+          flutter test --no-pub
           flutter build windows --release --no-pub "--build-name=$($release.version)" "--build-number=$($release.build)"
           $exe = Get-Item "build/windows/$env:FLUTTER_HOST_ARCH/runner/Release/maafgo_enhanced.exe"
           if ($exe.VersionInfo.ProductVersion -ne "$($release.version)+$($release.build)") {
@@ -71,7 +71,7 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          python -m unittest desktop.test_release_version desktop.test_update_feed desktop.test_desktop_update
+          python -m unittest desktop.test_release_version desktop.test_update_feed desktop.test_desktop_update tests.test_console_package
           python -m unittest discover -s desktop/windows
           python desktop/windows/build.py --arch $env:FLUTTER_HOST_ARCH --work "$env:RUNNER_TEMP\mfe"
           python desktop/windows/check_update.py --work "$env:RUNNER_TEMP\mfe"

@@ -88,10 +88,17 @@ def _owner(home, key):
     return info
 
 
+def _pointer(root):
+    # A fixed Grand run verifies the logged-in friend ID into a private
+    # pointer. Do not reroute MaaFwApp's normal inventory or other jobs.
+    from .android_session import account_pointer
+    return account_pointer(root) or _safe(root, POINTER)
+
+
 def current(root):
     """Read the active pointer exactly once. Never fall back on a broken binding."""
     root = Path(root).resolve()
-    pointer = _safe(root, POINTER)
+    pointer = _pointer(root)
     if not pointer.exists():
         if pointer.with_name("initialized-cn").exists():
             raise ProjectError("box_binding_missing", "账号指针缺失，请重新核验好友 ID。")
@@ -115,8 +122,8 @@ def bind(root, value, *, adopt=False):
     root = Path(root).resolve()
     key = identity(value)
     tail = normalize_code(value)[-4:]
-    pointer = _safe(root, POINTER)
-    initialized = _safe(root, "config/BoxAccounts/initialized-cn")
+    pointer = _pointer(root)
+    initialized = _safe(root, pointer.with_name("initialized-cn"))
     registry = _registry(root)
     home = _safe(registry, key)
     registry.mkdir(parents=True, exist_ok=True)
