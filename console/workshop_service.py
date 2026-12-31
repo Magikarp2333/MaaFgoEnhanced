@@ -87,6 +87,11 @@ class NativeWorkshop(EditorServices):
         super().close_services()
 
     def handle(self, op, args):
+        if op == "updateBusy":
+            search = self._box_panel.search
+            component = getattr(getattr(self, "components", None), "thread", None)
+            threads = (self.chat, search.thread if search else None, component)
+            return {"busy": any(thread and thread.is_alive() for thread in threads)}
         if op == "supportTags":
             from battle_editor.storage import within
             directory = within(self.root / "config/Tactics/support", self.root)

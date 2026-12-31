@@ -1,0 +1,33 @@
+# Mac 和 Windows 桌面版更新
+
+## 首次安装或从旧版升级
+
+如果「系统设置」里还没有「软件更新」，请先手动安装一次带更新功能的桌面版。等任务和队列全部结束，保存编辑内容，退出程序并备份下表中的数据。无需卸载旧版。
+
+从 [GitHub Releases](https://github.com/Magikarp2333/MaaFgoEnhanced/releases) 下载对应的安装包和同名 `.sha256` 文件，核对 SHA-256 后安装。测试构建可从 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 下载对应平台的 ZIP，解压后按相同步骤安装。
+
+| 平台 | 安装方法 | 配置和数据位置 |
+| --- | --- | --- |
+| Apple Silicon Mac，macOS 15 及以上 | 打开 DMG，将 `MaaFgo Enhanced.app` 拖到「应用程序」，已有旧版时选「替换」。推出 DMG，再从「应用程序」启动。 | `~/Library/Application Support/MaaFgo Enhanced/`。可从应用菜单「在访达中打开用户数据文件夹」定位。 |
+| Windows 10 及以上 x64 或 Windows 11 ARM64 | 运行对应架构的 `Setup.exe`，升级时选择原安装目录。 | 安装目录下的 `config`、`Instances`、`history`、`debug` 等目录。默认安装在 `%LOCALAPPDATA%\Programs\MaaFgoEnhanced\`。 |
+
+Mac 更新只替换 App，Windows 更新只替换程序文件，保留配置、编队、BOX、历史和多实例数据。Mac 旧版若是整个文件夹，请先阅读[旧版文件夹迁移说明](macos.md#从旧版文件夹迁移)。
+
+## 在控制台更新
+
+1. 打开「系统设置 → 软件更新」。默认在启动时及运行期间每 12 小时检查一次。关闭自动检查后仍可手动检查。
+2. 默认「稳定版」只接收正式发布。选择「预览版」也会收到预发布版本。只提示与本机平台和架构匹配的更高版本，切回稳定版不会降级。
+3. 发现新版后，点击确认更新才会自动下载并校验。校验失败会停止更新。校验通过后，程序会等到空闲时安装并重启。
+4. 正在执行的任务、待执行队列、外部任务或尚未保存的编辑会让更新继续等待。请保存编辑内容并等任务自然结束。也可以取消等待，稍后再更新。
+
+## 给发布者
+
+[Enhanced installers](../.github/workflows/packages.yml) 只构建安装包，不会自动创建 GitHub Release。版本号前两段来自 `console/pubspec.yaml`，末段和构建号使用该工作流的 `GITHUB_RUN_NUMBER`。每次新运行自动递增，同一次运行的各平台和重试共用版本号。
+
+发布时将标签指向构建所用的提交，解压 Actions 产物，按原名上传安装包和对应的校验文件。例如版本 `0.1.42`、提交前八位为 `1234abcd` 时，安装包名如下。
+
+- `MaaFgoEnhanced-0.1.42-1234abcd-macOS-arm64.dmg`
+- `MaaFgoEnhanced-0.1.42-1234abcd-Windows-x64-Setup.exe`
+- `MaaFgoEnhanced-0.1.42-1234abcd-Windows-arm64-Setup.exe`
+
+每个安装包都要附上完整文件名后追加 `.sha256` 的文件，例如 `MaaFgoEnhanced-0.1.42-1234abcd-macOS-arm64.dmg.sha256`。两份附件都须有 GitHub 提供的 SHA-256 摘要。发布预览版时勾选 **Pre-release**。更新器只读取本仓库已公开的 Release，跳过草稿、旧命名和缺少校验信息的安装包。

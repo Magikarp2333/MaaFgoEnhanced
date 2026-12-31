@@ -508,7 +508,10 @@ class Backend(Endpoint):
                 return receipt
             return run_history.history(self.runner, args)
         if name == "status":
-            return self.runner.status()
+            result = self.runner.status()
+            if self.farm and self.farm.thread.is_alive():
+                result["farmRunning"] = True
+            return result
         if name == "battle_state":
             from battle.runtime.progress import battle_state
             status = self.runner.status(include_frames=True)

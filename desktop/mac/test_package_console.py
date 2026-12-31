@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from desktop.mac import package_console as package
+from desktop.release_version import Release
 
 
 class MacPackageTests(unittest.TestCase):
@@ -36,6 +37,29 @@ class MacPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             package.bundle_python(self.root, archive)
         self.assertFalse(self.runtime.exists())
+
+    def test_release_plist_and_embedded_metadata_are_ready_before_signing(self):
+        release = Release("0.1.42", 42, "a" * 40, "macos", "arm64")
+        builder = package.build_console
+
+        def inspect(*args):
+            if args[0] == "codesign" and "--sign" in args and args[-1].suffix == ".app":
+                app = args[-1]
+                info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+                self.assertEqual(info["CFBundleShortVersionString"], release.version)
+                self.assertEqual(info["CFBundleVersion"], str(release.build))
+                release.verify(app / package.PAYLOAD)
+            if args[0] == "ditto" and args[-1].name == "MaaFgo":
+                args[-1].mkdir()
+
+        with (patch.object(builder, "CONSOLE", self.work),
+              patch.object(builder, "release_version", return_value=release),
+              patch.object(builder, "run", side_effect=inspect) as run,
+              patch.object(builder, "install_bundle"), patch("builtins.print")):
+            result = builder.package(destination=self.work, payload=self.root)
+        self.assertEqual(result, release)
+        self.assertTrue(any(call.args[-1].suffix == ".app" for call in run.call_args_list
+                            if call.args[0] == "codesign" and "--sign" in call.args))
 
     def test_xcode_16_lipo_requires_filename_before_architecture_list(self):
         self.add_runtime()
@@ -77,7 +101,7 @@ class MacPackageTests(unittest.TestCase):
         with patch.object(package, "run") as run, patch.object(
                 package, "copy_from_image", side_effect=OSError("copy failed")):
             with self.assertRaisesRegex(OSError, "copy failed"):
-                package.install_image(self.work / package.ARTIFACT, self.work)
+                package.install_image(self.work / "test.dmg", self.work)
         self.assertIn("-readonly", run.call_args_list[-2].args)
         self.assertEqual(run.call_args.args, ("hdiutil", "detach", self.work / "mount"))
 

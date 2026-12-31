@@ -41,6 +41,18 @@ def verify(root: Path) -> None:
     with tempfile.TemporaryDirectory() as home:
         env.update(HOME=home, USERPROFILE=home, PYTHONNOUSERSITE="1")
         run("-c", RUNTIME_CHECK)
+        updater = root / "console/desktop_update.py"
+        helper = python
+        if os.name == "nt":
+            info = run("-I", updater, "runtime", cwd=home, stdout=subprocess.PIPE)
+            helper = Path(json.loads(info.stdout)["python"])
+            if helper.is_relative_to(root):
+                raise RuntimeError("Updater runtime must be outside the installation")
+        check = subprocess.run([helper, "-I", "-B", "-X", "utf8", updater, "verify"],
+                               cwd=home, env=env, capture_output=True, check=True, timeout=45)
+        meta = json.loads((root / "desktop-version.json").read_bytes())
+        if json.loads(check.stdout) != {"event": "verified", "meta": meta}:
+            raise RuntimeError("Installed updater could not read the desktop release version")
         data = root
         manifest = Path(home) / "instances.json"
         profiles = [{"root": str(data), "alias": "smoke"}]

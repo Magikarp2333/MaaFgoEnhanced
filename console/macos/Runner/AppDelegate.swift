@@ -50,6 +50,10 @@ final class AppDelegate: FlutterAppDelegate, NSMenuItemValidation {
       .appendingPathComponent("Library/Application Support/MaaFgo Enhanced", isDirectory: true)
   }
 
+  @objc private func checkForUpdates(_ sender: NSMenuItem) {
+    (mainFlutterWindow as? MainFlutterWindow)?.editing?.invokeMethod("checkForUpdates", arguments: nil)
+  }
+
   @objc private func showUserData(_ sender: NSMenuItem) {
     NSWorkspace.shared.open(dataDirectory)
   }
@@ -82,6 +86,7 @@ final class AppDelegate: FlutterAppDelegate, NSMenuItemValidation {
     bar.addItem(appItem)
     app.addItem(withTitle: "关于 \(name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
     if Bundle.main.url(forResource: "MaaFgo", withExtension: nil) != nil {
+      app.addItem(withTitle: "检查更新…", action: #selector(checkForUpdates(_:)), keyEquivalent: "").target = self
       app.addItem(withTitle: "在访达中打开用户数据文件夹", action: #selector(showUserData(_:)), keyEquivalent: "").target = self
     }
     app.addItem(.separator())

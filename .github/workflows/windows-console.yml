@@ -50,8 +50,14 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          $release = python ../desktop/release_version.py windows $env:FLUTTER_HOST_ARCH | ConvertFrom-Json
           flutter pub get --enforce-lockfile
-          flutter build windows --release --no-pub
+          flutter test --no-pub test/desktop_updates_test.dart test/update_panel_test.dart
+          flutter build windows --release --no-pub "--build-name=$($release.version)" "--build-number=$($release.build)"
+          $exe = Get-Item "build/windows/$env:FLUTTER_HOST_ARCH/runner/Release/maafgo_enhanced.exe"
+          if ($exe.VersionInfo.ProductVersion -ne "$($release.version)+$($release.build)") {
+            throw "The Flutter executable has the wrong version"
+          }
 
       - name: Stage only tracked project files
         shell: pwsh
@@ -64,8 +70,10 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          python -m unittest desktop.test_release_version desktop.test_update_feed desktop.test_desktop_update
           python -m unittest discover -s desktop/windows
           python desktop/windows/build.py --arch $env:FLUTTER_HOST_ARCH --work "$env:RUNNER_TEMP\mfe"
+          python desktop/windows/check_update.py --work "$env:RUNNER_TEMP\mfe"
           python tools/verify_console.py --root "$env:RUNNER_TEMP\mfe\installed"
           ./desktop/windows/check_gui.ps1 -Root "$env:RUNNER_TEMP\mfe\installed"
 

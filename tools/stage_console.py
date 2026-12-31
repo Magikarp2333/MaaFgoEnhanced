@@ -19,6 +19,7 @@ PATHS = (
 )
 REQUIRED = (
     "agent/project_mcp.py", "agent/main.py", "console/stdio_host.py",
+    "console/desktop_update.py", "console/update_feed.py", "console/update_install.py",
     "console/workshop_service.py", "agent/battle_editor/data/catalog.json",
     "assets/interface.json", "assets/resource/model/ocr/det.onnx",
     "assets/resource/model/ocr/rec.onnx", "assets/resource/model/ocr/keys.txt",

@@ -46,12 +46,14 @@ class LocalSession
     String? avd,
   }) {
     if (_closed) throw StateError('本地服务已关闭');
-    return runAdbQuery(_python, _root, {
-      'op': op,
-      'adb': ?adb,
-      'device': ?device,
-      'avd': ?avd,
-    }, workingDirectory: _data);
+    return _activity(
+      () => runAdbQuery(_python, _root, {
+        'op': op,
+        'adb': ?adb,
+        'device': ?device,
+        'avd': ?avd,
+      }, workingDirectory: _data),
+    );
   }
 
   Future<Map<String, Json>>? _schemas;
@@ -76,58 +78,60 @@ class LocalSession
   final _editors = <String, Future<LocalSession>>{};
 
   @override
-  Future<Json> workshop(Json device, String method, Json args) async {
-    if (_closed) throw StateError('本地服务已关闭');
-    final root = device['projectRoot'] as String;
-    final layer = device['layer'] == 'jp' ? 'jp' : 'cn';
-    // A slow public catalogue connection must never hold up BOX edits,
-    // resource confirmations or the live chat cancellation channel.
-    const lookups = {
-      'publicLookup',
-      'aiQuests',
-      'aiTeams',
-      'teams',
-      'events',
-      'eventQuests',
-      'importSource',
-      'card',
-    };
-    final lookup = lookups.contains(method);
-    final key = jsonEncode([root, layer, lookup]);
-    final task = _editors.putIfAbsent(key, () async {
-      final process = await Process.start(_python, [
-        '-B',
-        '-X',
-        'utf8',
-        p.join(_root, 'console', 'workshop_service.py'),
-        root,
-        layer,
-      ], workingDirectory: _data);
-      return LocalSession._(process, _python, _images, _root, _data, null);
-    });
-    LocalSession? editor;
-    try {
-      editor = await task;
-      if (!lookup) return await editor._request(method, args);
+  Future<Json> workshop(Json device, String method, Json args) => _activity(
+    () async {
+      if (_closed) throw StateError('本地服务已关闭');
+      final root = device['projectRoot'] as String;
+      final layer = device['layer'] == 'jp' ? 'jp' : 'cn';
+      // A slow public catalogue connection must never hold up BOX edits,
+      // resource confirmations or the live chat cancellation channel.
+      const lookups = {
+        'publicLookup',
+        'aiQuests',
+        'aiTeams',
+        'teams',
+        'events',
+        'eventQuests',
+        'importSource',
+        'card',
+      };
+      final lookup = lookups.contains(method);
+      final key = jsonEncode([root, layer, lookup]);
+      final task = _editors.putIfAbsent(key, () async {
+        final process = await Process.start(_python, [
+          '-B',
+          '-X',
+          'utf8',
+          p.join(_root, 'console', 'workshop_service.py'),
+          root,
+          layer,
+        ], workingDirectory: _data);
+        return LocalSession._(process, _python, _images, _root, _data, null);
+      });
+      LocalSession? editor;
       try {
-        return await editor
-            ._request(method, args)
-            .timeout(const Duration(seconds: 50));
-      } on TimeoutException {
-        // Only this read-only worker may be discarded. A retry starts afresh.
-        editor._process.kill();
-        editor._disconnect();
-        throw const FormatException('公开资料查询超时，请检查网络后重试。当前草稿已保留。');
+        editor = await task;
+        if (!lookup) return await editor._request(method, args);
+        try {
+          return await editor
+              ._request(method, args)
+              .timeout(const Duration(seconds: 50));
+        } on TimeoutException {
+          // Only this read-only worker may be discarded. A retry starts afresh.
+          editor._process.kill();
+          editor._disconnect();
+          throw const FormatException('公开资料查询超时，请检查网络后重试。当前草稿已保留。');
+        }
+      } finally {
+        if ((editor == null || editor._closed) &&
+            identical(_editors[key], task)) {
+          _editors.remove(key);
+        }
       }
-    } finally {
-      if ((editor == null || editor._closed) &&
-          identical(_editors[key], task)) {
-        _editors.remove(key);
-      }
-    }
-  }
+    },
+  );
 
-  Future<String?> pickFile(String kind, {String? save}) async {
+  Future<String?> pickFile(String kind, {String? save}) => _activity(() async {
     final process = await Process.run(
       _python,
       [
@@ -144,7 +148,7 @@ class LocalSession
     );
     if (process.exitCode != 0) throw const FormatException('系统文件选择器不可用');
     return jsonDecode(process.stdout as String) as String?;
-  }
+  });
 
   LocalSession._(
     this._process,
@@ -170,6 +174,49 @@ class LocalSession
   final _pending = <int, Completer<Json>>{};
   int _seq = 0;
   bool _closed = false;
+  String get programRoot => _root;
+  String get dataRoot => _data;
+  bool _updating = false;
+  int _activities = 0;
+
+  Future<T> _activity<T>(Future<T> Function() operation) async {
+    if (_updating) throw StateError('正在更新，请稍后重试。');
+    _activities++;
+    try {
+      return await operation();
+    } finally {
+      _activities--;
+    }
+  }
+
+  Future<List<int>?> reserveUpdate() async {
+    if (_closed ||
+        _updating ||
+        _pending.isNotEmpty ||
+        _activities != 0 ||
+        _links.values.any((link) => link.busy)) {
+      return null;
+    }
+    _updating = true;
+    final workers = [_process.pid];
+    try {
+      for (final future in _editors.values) {
+        final worker = await future;
+        if (worker._pending.isNotEmpty ||
+            (await worker._request('updateBusy', {}))['busy'] != false) {
+          _updating = false;
+          return null;
+        }
+        workers.add(worker._process.pid);
+      }
+      return workers;
+    } catch (_) {
+      _updating = false;
+      rethrow;
+    }
+  }
+
+  void releaseUpdate() => _updating = false;
 
   static Directory _projectRoot(Directory root) {
     bool project(Directory dir) =>
@@ -376,6 +423,10 @@ class LocalSession
         if (!link.online) throw FormatException(link.detail);
       }
     }
+    if (_updating &&
+        !const {'queue_status', 'instances', 'status'}.contains(name)) {
+      throw StateError('正在更新，请稍后重试。');
+    }
     final result = await _request('tools/call', {
       'name': name,
       'arguments': args,
@@ -405,7 +456,7 @@ class LocalSession
   }
 
   @override
-  Future<Json> catalog(Json device) async {
+  Future<Json> catalog(Json device) => _activity(() async {
     final result = await Process.run(
       _python,
       [
@@ -423,7 +474,7 @@ class LocalSession
       throw const FormatException('读取离线图鉴失败，请核对当前实例的资源文件。');
     }
     return jsonDecode(result.stdout as String) as Json;
-  }
+  });
 
   @override
   String? portrait(int id, bool equip) {

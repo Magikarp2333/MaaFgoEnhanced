@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import platform
 import plistlib
-import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +15,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
+from desktop.release_version import pubspec_version, release_version
 from tools.mac_adb import avo_instances
 
 CONSOLE = ROOT / "console"
@@ -100,9 +100,8 @@ def package(*, destination=ROOT, minimum_macos="13.0", payload=None):
     # runtime sealed inside the app, independent of its name and install location.
     name = RELEASE_NAME if payload is not None else NAME
     target = destination / f"{name}.app"
-    version = re.search(r"^version:\s*([\d.]+)\+(\d+)", (CONSOLE / "pubspec.yaml").read_text(), re.M)
-    if not version:
-        raise ValueError("无法读取 console/pubspec.yaml 版本号")
+    release = release_version("macos", "arm64") if payload is not None else None
+    version, number = (release.version, release.build) if release else pubspec_version()
     with tempfile.TemporaryDirectory(prefix="MaaFgo-console-") as folder:
         app = Path(folder) / target.name
         contents = app / "Contents"
@@ -111,7 +110,7 @@ def package(*, destination=ROOT, minimum_macos="13.0", payload=None):
         info = plistlib.loads((RUNNER / "Info.plist").read_bytes())
         info.update(CFBundleDevelopmentRegion="zh_CN", CFBundleLocalizations=["zh-Hans", "en"],
                     CFBundleName=name, CFBundleExecutable="MaaFgoConsole", CFBundleIdentifier=BUNDLE_ID,
-                    CFBundleVersion=version[2], CFBundleShortVersionString=version[1],
+                    CFBundleVersion=str(number), CFBundleShortVersionString=version,
                     NSHumanReadableCopyright="MaaFgo Enhanced contributors",
                     CFBundleIconFile="AppIcon.icns", LSMinimumSystemVersion=minimum_macos)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
@@ -130,12 +129,14 @@ def package(*, destination=ROOT, minimum_macos="13.0", payload=None):
             dst = contents / "Frameworks" / framework.name
             run("ditto", "--norsrc", "--noextattr", framework, dst)
             run("codesign", "--force", "--sign", "-", "--timestamp=none", dst)
-        if payload is not None:
+        if release:
             run("ditto", "--norsrc", "--noextattr", payload, app / PAYLOAD)
+            release.write(app / PAYLOAD)
         run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
         run("codesign", "--verify", "--deep", "--strict", app)
         install_bundle(app, target)
     print(target)
+    return release
 
 
 def main():

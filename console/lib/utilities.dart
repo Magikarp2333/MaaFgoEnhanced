@@ -221,6 +221,7 @@ class Utilities extends StatefulWidget {
     this.workspace,
     this.book, {
     required this.connections,
+    this.updatePanel,
     required this.importPlan,
     required this.navigate,
     super.key,
@@ -228,6 +229,7 @@ class Utilities extends StatefulWidget {
   final Workspace workspace;
   final WorkshopModel book;
   final VoidCallback? connections;
+  final Widget? updatePanel;
   final Future<void> Function(Json) importPlan;
   final ValueChanged<String> navigate;
   @override
@@ -466,6 +468,7 @@ class _UtilitiesState extends State<Utilities> {
   );
   Widget settings() => ListView(
     children: [
+      if (widget.updatePanel != null) ...[widget.updatePanel!, gap],
       Panel(
         stack([
           Text('连接与运行', style: heading),

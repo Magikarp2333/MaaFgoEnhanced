@@ -1,16 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'desktop_updates.dart';
+import 'update_panel.dart';
 import 'jobs.dart';
 import 'monitor.dart';
 import 'project_tasks.dart';
 import 'resources.dart';
 import 'utilities.dart';
 
-import 'dart:ui' show AppExitResponse;
+import 'dart:ui' show AppExitResponse, AppExitType;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart' show MethodChannel, ServicesBinding;
 import 'package:material_ui/material_ui.dart';
 
 import 'adb.dart';
@@ -76,6 +78,74 @@ class _ConsoleState extends State<Console> {
   final scaffold = GlobalKey<ScaffoldState>();
   final scroll = ScrollController();
   late final AppLifecycleListener lifetime;
+  late final updates = DesktopUpdates(reserveUpdate);
+
+  Future<UpdatePermit?> reserveUpdate() async {
+    final client = api;
+    if (client is! LocalSession ||
+        !mounted ||
+        loading ||
+        polling ||
+        action ||
+        editor ||
+        unsaved ||
+        error != null ||
+        devices.isEmpty ||
+        effectiveBusy ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return null;
+    }
+    setState(() => action = true);
+    void release() {
+      client.releaseUpdate();
+      if (mounted) setState(() => action = false);
+    }
+
+    var reserved = false;
+    try {
+      final workers = await client.reserveUpdate();
+      if (workers == null) return null;
+      final profiles = await idleProfiles(client, [
+        for (final d in devices) d.device,
+      ], w.multi);
+      if (profiles == null ||
+          !mounted ||
+          unsaved ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return null;
+      }
+      reserved = true;
+      return UpdatePermit(profiles, workers, release, () async {
+        timer?.cancel();
+        await client.close();
+        await ServicesBinding.instance.exitApplication(AppExitType.required);
+      });
+    } finally {
+      if (!reserved) release();
+    }
+  }
+
+  Widget updatePanel() => ListenableBuilder(
+    listenable: updates,
+    builder: (context, _) => UpdatePanel(
+      phase: updates.phase,
+      version: updates.version,
+      channel: updates.channel,
+      automatic: updates.automatic,
+      message: updates.phase == UpdatePhase.waiting && unsaved
+          ? '请先保存工坊中的修改，保存后会继续等待空闲。'
+          : updates.message,
+      newVersion: updates.target,
+      notes: updates.release?['notes'],
+      progress: updates.progress,
+      size: updates.release?['size'],
+      onCheck: updates.check,
+      onInstall: updates.install,
+      onCancel: updates.cancel,
+      onAutomatic: (enabled) => updates.configure(enabled: enabled),
+      onChannel: (source) => updates.configure(source: source),
+    ),
+  );
   final devices = <Workspace>[];
   Gateway? api;
   Timer? timer;
@@ -140,6 +210,13 @@ class _ConsoleState extends State<Console> {
     super.initState();
     if (defaultTargetPlatform == TargetPlatform.macOS) {
       _editing.setMethodCallHandler((call) async {
+        if (call.method == 'checkForUpdates') {
+          if (devices.isNotEmpty && !action && !editor) {
+            navigate(PageId.settings);
+            await updates.check();
+          }
+          return;
+        }
         final context = primaryFocus?.context;
         if (context == null) return;
         const cause = SelectionChangedCause.keyboard;
@@ -155,6 +232,14 @@ class _ConsoleState extends State<Console> {
     }
     if (widget.startInWorkshop) page = PageId.workshop;
     lifetime = AppLifecycleListener(onExitRequested: onExit);
+    updates.addListener(() {
+      if (mounted &&
+          updates.phase == UpdatePhase.available &&
+          updates.message.isEmpty &&
+          page != PageId.settings) {
+        toast(context, '发现新版本 ${updates.target}，可在「系统设置」中查看更新。');
+      }
+    });
     connect();
   }
 
@@ -188,6 +273,7 @@ class _ConsoleState extends State<Console> {
       _editing.setMethodCallHandler(null);
     }
     timer?.cancel();
+    updates.dispose();
     lifetime.dispose();
     scroll.dispose();
     api?.close();
@@ -232,6 +318,9 @@ class _ConsoleState extends State<Console> {
       if (!mounted) return;
       if (effectiveBusy) await poll();
       if (!mounted) return;
+      if (client is LocalSession) {
+        updates.start(client.programRoot, client.dataRoot);
+      }
       timer = Timer.periodic(const Duration(seconds: 4), (_) => poll());
       checkConnections();
     } catch (e) {
@@ -277,6 +366,7 @@ class _ConsoleState extends State<Console> {
                 'externalBusy': false,
                 'lockUnavailable': false,
                 'cleanupPending': false,
+                'farmRunning': false,
                 ...latest,
               };
         if (running(d.device)) {
@@ -757,6 +847,22 @@ class _ConsoleState extends State<Console> {
                     const Icon(Icons.settings_outlined),
                     space,
                     Text('系统设置', style: strong),
+                    ListenableBuilder(
+                      listenable: updates,
+                      builder: (context, _) => updates.target == null
+                          ? const SizedBox.shrink()
+                          : Padding(
+                              padding: const EdgeInsets.only(left: 8),
+                              child: Tooltip(
+                                message: '新版本 ${updates.target}',
+                                child: Icon(
+                                  Icons.system_update_alt,
+                                  size: 18,
+                                  color: sea,
+                                ),
+                              ),
+                            ),
+                    ),
                   ],
                 ),
               ),
@@ -1150,6 +1256,7 @@ class _ConsoleState extends State<Console> {
       },
       w,
       book,
+      updatePanel: api is LocalSession ? updatePanel() : null,
       connections: effectiveBusy || loading || action ? null : settings,
       importPlan: importCompiled,
     ),

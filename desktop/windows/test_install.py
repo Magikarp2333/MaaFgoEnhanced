@@ -3,6 +3,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 if __package__:
     from . import build
@@ -49,3 +50,21 @@ class WindowsBundleTests(unittest.TestCase):
             path.write_bytes(invalid)
             with self.assertRaises(ValueError):
                 build.check_machine(path, "x64")
+
+    def test_installer_and_checksum_use_the_same_release_as_the_console(self):
+        release = build.Release("0.1.42", 42, "a" * 40, "windows", "x64")
+        name = "MaaFgoEnhanced-0.1.42-aaaaaaaa-Windows-x64-Setup.exe"
+
+        def compile_fake(command, *, check):
+            self.assertTrue(check)
+            self.assertIn("/DVersion=0.1.42", command)
+            self.assertIn("/DArch=x64", command)
+            self.assertIn(f"/F{Path(name).stem}", command)
+            (self.root / "output" / name).write_bytes(b"installer")
+
+        with (patch.object(build.shutil, "which", return_value="ISCC.exe"),
+              patch.object(build.subprocess, "run", side_effect=compile_fake)):
+            installer = build.compile_setup(self.root, release)
+        self.assertEqual(installer.name, name)
+        digest = build.hashlib.sha256(b"installer").hexdigest()
+        self.assertEqual((installer.parent / (name + ".sha256")).read_bytes(), f"{digest}  {name}\n".encode())

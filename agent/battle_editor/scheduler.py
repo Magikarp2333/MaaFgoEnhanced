@@ -97,7 +97,7 @@ class Scheduler:
                 status = {"status": "unreachable"}
             rows.append({**worker.info, "status": status["status"], "runId": status.get("runId"),
                          **{k: status[k] for k in ("externalBusy", "lockUnavailable", "busyScope",
-                                                    "busyReason", "cleanupPending") if k in status},
+                                                    "busyReason", "cleanupPending", "farmRunning") if k in status},
                          "ticket": ticket.public() if ticket else None})
         return {"instances": rows, "maxParallel": self.limit}
 

@@ -3,6 +3,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import platform
+import plistlib
 import subprocess
 import sys
 import tarfile
@@ -11,7 +12,6 @@ from desktop.mac import build_console, opencv
 
 APP = f"{build_console.RELEASE_NAME}.app"
 PAYLOAD = build_console.PAYLOAD
-ARTIFACT = "MaaFgoEnhanced-macOS-arm64.dmg"
 # Astral python-build-standalone 20261215, install_only_stripped, aarch64-apple-darwin.
 PYTHON_SHA256 = "608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255"
 
@@ -137,18 +137,23 @@ def build(work, *, offline=False):
 def create_image(work):
     source = work / "image"
     source.mkdir()
-    build_console.package(destination=source, minimum_macos="15.0", payload=work / "stage")
+    release = build_console.package(destination=source, minimum_macos="15.0", payload=work / "stage")
     arrange_icons(source)
     output = work / "output"
     output.mkdir()
-    dmg = output / ARTIFACT
+    dmg = output / release.filename
     # HFS+ adds FinderInfo to Flutter's .otf files and breaks strict signature checks.
     run("hdiutil", "create", "-volname", f"安装 {build_console.RELEASE_NAME}", "-fs", "APFS", "-format", "UDZO",
         "-srcfolder", source, dmg)
     run("codesign", "--sign", "-", "--timestamp=none", dmg)
     install_image(dmg, work)
-    opencv.verify(work / "installed" / APP / PAYLOAD / "python/python3")
-    (output / f"{ARTIFACT}.sha256").write_text(f"{sha256(dmg)}  {ARTIFACT}\n", encoding="ascii")
+    installed = work / "installed" / APP
+    release.verify(installed / PAYLOAD)
+    info = plistlib.loads((installed / "Contents/Info.plist").read_bytes())
+    if (info["CFBundleVersion"], info["CFBundleShortVersionString"]) != (str(release.build), release.version):
+        raise ValueError("App 内部版本与发布版本不一致")
+    opencv.verify(installed / PAYLOAD / "python/python3")
+    (output / f"{dmg.name}.sha256").write_text(f"{sha256(dmg)}  {dmg.name}\n", encoding="ascii")
 
 
 if __name__ == "__main__":

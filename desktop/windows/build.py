@@ -5,7 +5,6 @@ import hashlib
 import io
 from pathlib import Path
 import os
-import re
 import shutil
 import struct
 import subprocess
@@ -16,6 +15,10 @@ from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+from desktop.release_version import Release, release_version
+
 UI = Path("console/build/workshop-release")
 PYTHON = "3.12.10"
 # SHA-256 from the corresponding python.org/ftp/python/3.12.10/*.zip.sigstore.
@@ -91,7 +94,7 @@ def add_runtime(stage: Path, arch: str) -> None:
             shutil.copyfile(library, folder / library.name)
 
 
-def compile_setup(work: Path, arch: str) -> Path:
+def compile_setup(work: Path, release: Release) -> Path:
     compiler = shutil.which("ISCC.exe")
     if not compiler:
         for key in ("ProgramFiles(x86)", "ProgramFiles"):
@@ -101,17 +104,13 @@ def compile_setup(work: Path, arch: str) -> Path:
                 break
     if not compiler:
         raise FileNotFoundError("Install Inno Setup 6.3 or later")
-    pubspec = (ROOT / "console/pubspec.yaml").read_text("utf-8")
-    version = re.search(r"^version:\s*(\d+\.\d+\.\d+)\+\d+\s*$", pubspec, re.M)[1]
-    revision = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, text=True).strip()
-    name = f"MaaFgoEnhanced-{version}-{revision}-Windows-{arch}-Setup"
     output = work / "output"
     output.mkdir()
+    installer = output / release.filename
     subprocess.run([
-        compiler, "/Qp", f"/DArch={arch}", f"/DVersion={version}", f"/DSourceRoot={work / 'stage'}",
-        f"/O{output}", f"/F{name}", Path(__file__).with_name("installer.iss").resolve(),
+        compiler, "/Qp", f"/DArch={release.arch}", f"/DVersion={release.version}", f"/DSourceRoot={work / 'stage'}",
+        f"/O{output}", f"/F{installer.stem}", Path(__file__).with_name("installer.iss").resolve(),
     ], check=True)
-    installer = output / (name + ".exe")
     with installer.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     (output / (installer.name + ".sha256")).write_text(
@@ -128,16 +127,18 @@ def build(work: Path, arch: str) -> None:
         raise ValueError("Use a fresh work directory populated by tools/stage_console.py")
     for name in ("打开增强控制台.cmd", "打开编队编辑器.cmd"):
         shutil.copyfile(ROOT / name, stage / name)
-    release = ROOT / "console/build/windows" / arch / "runner/Release"
-    shutil.copytree(release, stage / UI)
+    release = release_version("windows", arch)
+    release.write(stage)
+    shutil.copytree(ROOT / "console/build/windows" / arch / "runner/Release", stage / UI)
     add_python(stage, arch)
     add_runtime(stage, arch)
     verify_install(stage, arch)
-    installer = compile_setup(work, arch)
+    installer = compile_setup(work, release)
     subprocess.run([
         installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f"/DIR={installed}",
     ], check=True, timeout=600)
     verify_install(installed, arch)
+    release.verify(installed)
 
 
 if __name__ == "__main__":
