@@ -4,6 +4,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
+from console import update_install
 from tools.stage_console import REQUIRED, stage
 
 
@@ -31,6 +32,32 @@ class ConsolePackageTests(unittest.TestCase):
             self.assertEqual((self.output / name).read_bytes(), b"tracked")
         for name in ("agent/local.json", "config", "assets/MaaCommonAssets", "console/test"):
             self.assertFalse((self.output / name).exists())
+
+    def test_android_guide_keeps_the_existing_windows_update_layout(self):
+        links = {
+            "README.md": "Android/README.md",
+            "docs/farm.md": "../Android/README.md",
+            "console/README.md": "../Android/README.md",
+        }
+        for name, link in links.items():
+            (self.root / name).write_text(f"[guide]({link}#grand)", encoding="utf-8")
+        guide = self.root / "Android"
+        guide.mkdir()
+        (guide / "README.md").write_bytes(b"[tests](TESTING.md)")
+        (guide / "TESTING.md").write_bytes(b"tests")
+        (guide / "private.txt").write_bytes(b"excluded")
+        subprocess.run(["git", "add", "-f", "."], cwd=self.root, check=True)
+        stage(self.root, self.output)
+        allowed = set(update_install._WIN_DIRS + update_install._WIN_FILES)
+        self.assertEqual({p.name for p in self.output.iterdir()} - allowed, set())
+        packaged = self.output / "docs/Android"
+        self.assertEqual({p.name for p in packaged.iterdir()}, {"README.md", "TESTING.md"})
+        for name, link in links.items():
+            path = self.output / name
+            target, anchor = path.read_text("utf-8").removeprefix("[guide](").split("#")
+            self.assertEqual(anchor, "grand)")
+            self.assertEqual((path.parent / target).resolve(strict=True), packaged / "README.md")
+            self.assertEqual((self.root / name).read_text("utf-8"), f"[guide]({link}#grand)")
 
     def test_refuse_to_mix_a_new_package_with_existing_data(self):
         self.output.mkdir()

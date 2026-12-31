@@ -11,7 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PATHS = (
     "agent", "assets", ":(exclude)assets/MaaCommonAssets",
     ":(glob)console/*.py", "console/README.md", "console/WORKSHOP.md",
-    ":(glob)docs/*.md", "docs/images", "Android/README.md", "LICENSE", "README.md",
+    ":(glob)docs/*.md", "docs/images", "LICENSE", "README.md",
+    "Android/README.md", "Android/TESTING.md", "Android/COMPATIBILITY.md", "Android/versions.json",
+    "Android/patches/README.md", "Android/signing/README.md",
     "requirements.txt", "requirements-maafw.txt",
     "tools/evaluate_battle_state.py", "tools/verify_enhanced_mcp.py", "tools/export_android_grand.py",
     "tools/install_farm_laplace.py", "tools/build_grand_laplace.py",
@@ -40,6 +42,26 @@ REQUIRED = (
 )
 
 
+def _stage_android_guide(output: Path) -> None:
+    # Installed Windows updaters own only a fixed set of top-level directories.
+    # Keep Android docs inside docs/ and leave the repository's links untouched.
+    guide = output / "Android"
+    if not guide.exists():
+        return
+    docs = output / "docs"
+    docs.mkdir(exist_ok=True)
+    guide.rename(docs / "Android")
+    for folder, old, new in (
+        (output, b"](Android/", b"](docs/Android/"),
+        (output / "console", b"](../Android/", b"](../docs/Android/"),
+        (docs, b"](../Android/", b"](Android/"),
+    ):
+        for path in folder.glob("*.md"):
+            content = path.read_bytes()
+            if old in content:
+                path.write_bytes(content.replace(old, new))
+
+
 def stage(root: Path, output: Path) -> None:
     if output.is_symlink() or (output.exists() and any(output.iterdir())):
         raise ValueError(f"安装包暂存目录必须为空：{output}")
@@ -49,6 +71,7 @@ def stage(root: Path, output: Path) -> None:
         ["git", "checkout-index", "-z", "--stdin", f"--prefix={output.resolve().as_posix()}/"],
         input=files, cwd=root, check=True,
     )
+    _stage_android_guide(output)
     for name in REQUIRED:
         path = output / name
         if not path.is_file() or not path.stat().st_size:
