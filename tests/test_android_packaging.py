@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -113,6 +114,11 @@ class AndroidSkillCatalogTests(unittest.TestCase):
             target = Path(tmp) / "agent"
             android.copy_agent(source, target)
             self.assertFalse((target / "battle_editor").exists())
+            for module in ("custom/storm_exchange", "custom/storm_shop", "custom/storm_navigation",
+                           "modules/farm/storm_pods", "modules/farm/storm_stock"):
+                self.assertTrue((target / f"{module}.py").is_file(), module)
+            for action in ("teapot", "support", "formation", "apple_refill", "auto_battle_repeat"):
+                self.assertTrue((target / f"custom/{action}_action.py").is_file(), action)
             packed = self.load_identity(target)
             with patch.object(sys, "path", [str(source / "custom"), *sys.path]):
                 desktop = self.load_identity(source)._untargeted_servant_skills()
@@ -219,6 +225,7 @@ class AndroidApkTests(unittest.TestCase):
         executor = "agent/battle/execution/executor.py"
         common = {skill_file: b'[["704700",1]]', repeat: b"repeat", "interface.json": b"{}",
                  **{path: b"quest" for path in build.QUEST_FILES},
+                 **{path: b"grand" for path in build.GRAND_FILES if path != repeat},
                  executor: b"executor",
                  "agent/custom/support_action.py": b"support",
                  "agent/support_ce.py": b"resolver",
@@ -369,6 +376,26 @@ class AndroidInterfaceTests(unittest.TestCase):
                 "进本-队伍确认", "进本-战斗主界面已出现", "[JumpBack]进本-关闭告知弹窗",
             ])
 
+    def test_grand_repeat_count_and_apple_choices_reach_native_actions(self):
+        assets = ROOT / "assets"
+        mobile = android.adapt_interface(android.load_interface(assets), assets)
+        options = mobile["option"]
+        count = options["原生自动战斗次数"]
+        field, = count["inputs"]
+        self.assertEqual(field["default"], "1")
+        for value in ("1", "4", "30", "999"):
+            self.assertIsNotNone(re.fullmatch(field["verify"], value))
+        for value in ("0", "-1", "1.5", "1000"):
+            self.assertIsNone(re.fullmatch(field["verify"], value))
+        self.assertEqual(count["pipeline_override"]["原生自动战斗_多次入口"]["attach"]["battle_count"],
+                         "{" + field["name"] + "}")
+        self.assertEqual(options["吃苹果"]["default_case"], "none")
+        cases = {c["name"]: c for c in options["吃苹果"]["cases"]}
+        for name in ("gold", "silver", "copper", "blue"):
+            node = cases[name]["pipeline_override"]["全局-苹果接续-执行"]
+            self.assertEqual(node["attach"]["preferred"], name)
+        self.assertNotIn("storm_exchange", json.dumps(mobile))
+
     def test_farm_controls_follow_the_selected_stage_without_changing_dispatch(self):
         assets = ROOT / "assets"
         source = android.load_interface(assets)
@@ -376,6 +403,7 @@ class AndroidInterfaceTests(unittest.TestCase):
         tasks = {task["name"]: task for task in mobile["task"]}
         controls = ["原生自动战斗次数", "吃苹果"]
         for name, selectors in (("日常战斗", ["chapter"]), ("迦勒底之门", ["chaldea_gate_quest_type"]),
+                                ("冠位戴冠战", ["选择冠位职介", "选择冠位难度"]),
                                 ("芥雏子学姐连续代打", []), ("直接bbc战斗", [])):
             with self.subTest(task=name):
                 refs = tasks[name]["option"]
@@ -951,7 +979,10 @@ class AndroidInterfaceTests(unittest.TestCase):
                 self.assertNotIn("doc", tasks[name])
                 text = (ROOT / path).read_text(encoding="utf-8-sig")
                 self.assertTrue(tasks[name]["description"].endswith("\n\n" + text))
-        self.assertEqual(converted["option"].keys() - source["option"].keys(), {"联网更新活动关卡"})
+        self.assertEqual(converted["option"].keys() - source["option"].keys(), {
+            "联网更新活动关卡", "冠位固定队补体", "本次苹果使用上限", "冠位固定队方案",
+            "冠位固定队模式", "清罐兑换上限", "冠位库存用量上限",
+        })
         for name, option in converted["option"].items():
             self.assertIn(option.get("type", "select"), android.ANDROID_OPTION_TYPES)
             if source["option"].get(name, {}).get("type") != "scan_select":

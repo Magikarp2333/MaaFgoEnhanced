@@ -64,6 +64,7 @@ Future<Workspace> _mount(
   WidgetTester t,
   _Host host, {
   bool fixed = false,
+  bool appleRefills = false,
 }) async {
   final w = Workspace(host, true, {'instance': 'mumu0', 'layer': 'cn'});
   w.projects = [
@@ -71,6 +72,7 @@ Future<Workspace> _mount(
   ];
   w.draft.project = '甲.json';
   if (fixed) w.selected!['naturalApOnly'] = true;
+  if (appleRefills) w.selected!['appleRefills'] = true;
   await t.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -214,7 +216,95 @@ void main() {
     expect(host.confirmed, false);
   });
 
-  testWidgets('Verified jobs cannot opt in to automatic refills', (t) async {
+  testWidgets(
+    'Grand jobs require a fresh explicit selection of a normal apple',
+    (t) async {
+      final host = _Host()
+        ..policy = {
+          'refills': {
+            'gold': 1,
+            'silver': 1,
+            'blue': 1,
+            'copper': 1,
+            'colorful': 2,
+          },
+          'seals': 1,
+        };
+      final w = await _mount(t, host, fixed: true, appleRefills: true);
+      w.forms[w.formKey('battle', quick: true)] = {'limits': host.policy};
+      expect(w.quickRequest()['options']['limits'], safeLimits());
+      expect(find.text('圣晶石'), findsNothing);
+      expect(BattleRefills.choices.keys, [
+        '',
+        'gold',
+        'silver',
+        'copper',
+        'blue',
+      ]);
+      for (final (label, key) in [
+        ('金苹果', 'gold'),
+        ('银苹果', 'silver'),
+        ('铜苹果', 'copper'),
+        ('蓝苹果', 'blue'),
+      ]) {
+        await _click(t, label);
+        await _click(t, '本次使用');
+        expect(w.quickRequest()['options']['limits'], {
+          ...safeLimits(),
+          'refills': {key: 1},
+        });
+      }
+      expect(host.preview, isNull);
+      await _click(t, '不使用');
+      expect(w.quickRequest()['options']['limits'], safeLimits());
+      w.setLimits(w.selected!, host.policy!);
+      expect(w.quickRequest()['options']['limits'], {
+        ...safeLimits(),
+        'refills': {'gold': 1, 'silver': 1, 'blue': 1, 'copper': 1},
+      });
+      w.selected!['appleRefills'] = false;
+      expect(w.quickRequest()['options']['limits'], safeLimits());
+      w.selected!['appleRefills'] = true;
+      w.device['instance'] = 'mumu1';
+      expect(w.quickRequest()['options']['limits'], safeLimits());
+    },
+  );
+
+  testWidgets(
+    'Raising a Grand apple cap preserves other caps without enabling them',
+    (t) async {
+      final host = _Host()
+        ..policy = {
+          'refills': {'gold': 2},
+          'refillReserves': {'gold': 5},
+          'seals': 1,
+          'drops': {'item': 3},
+        };
+      final w = await _mount(t, host, fixed: true, appleRefills: true);
+      await _click(t, '蓝苹果');
+      await _click(t, '核对额度');
+      expect(host.preview, {
+        'refills': {'gold': 2, 'blue': 1},
+        'refillReserves': {'gold': 5, 'blue': 0},
+        'seals': 1,
+        'drops': {'item': 3},
+      });
+      expect(host.confirmed, isFalse);
+      expect(w.quickRequest()['options']['limits'], safeLimits());
+      await _click(t, '授权并选用');
+      expect(host.confirmed, isTrue);
+      expect(w.quickRequest()['options']['limits'], {
+        ...safeLimits(),
+        'refills': {'blue': 1},
+      });
+      w.selected!['hash'] = 'replaced';
+      expect(w.quickRequest()['options']['limits'], safeLimits());
+    },
+  );
+
+  testWidgets('Verified jobs without the apple flag still require natural AP', (
+    t,
+  ) async {
     final host = _Host();
     final w = await _mount(t, host, fixed: true);
     await _click(t, '金苹果');

@@ -713,6 +713,40 @@ Future<Json?> farmTeam(
   final scan = step == null && canReadQuest(model.workspace);
   Json? detected = step?['status'] == 'matched' ? step : null;
   bool manual = !scan && detected == null;
+  final w = model.workspace;
+  final scope = w.draftScope;
+  final draftKey = step == null ? 'farm-edit' : 'farm-edit:$quest:$phase';
+  // Only reuse manually entered constraints. In particular, a captured
+  // target, permission to go online and confirmed enemy data must be fresh.
+  Json inputs() => {
+    'manual': manual,
+    if (manual) ...{'quest': quest, 'phase': phase},
+    'options': {
+      for (final key in [
+        'costLimit',
+        'count',
+        'maxTrials',
+        'attacker',
+        'exclude',
+        'mysticCodeId',
+        'grandClass',
+      ])
+        if (cfg.containsKey(key)) key: cfg[key],
+    },
+  };
+  final initial = jsonEncode(inputs());
+  final draft = w.transientForms[draftKey];
+  if (draft != null) {
+    cfg.addAll(copyJson(draft['options']));
+    if (step != null && step['runs'] != draft['sourceRuns']) {
+      cfg['count'] = step['runs'] ?? 1;
+    }
+    if (step == null && draft['manual'] == true) {
+      manual = true;
+      quest = draft['quest'];
+      phase = draft['phase'];
+    }
+  }
   Json? info;
   (int, int, bool, String?) questKey() =>
       (quest, phase, cfg['offline'], cfg['grandClass']);
@@ -741,6 +775,11 @@ Future<Json?> farmTeam(
           '从个人 BOX 搜索队伍并用 Laplace 回放。冠位本可先点「关卡资料」选择羁绊礼装效果。试算不会出击。',
           style: caption,
         ),
+        if (draft != null)
+          Text(
+            '已恢复暂存。请重新核对关卡资料，点「取消」可放弃暂存。',
+            style: caption.copyWith(color: sea),
+          ),
         if (model.native)
           TextButton.icon(
             onPressed: () => showComponents(ctx, model),
@@ -945,14 +984,19 @@ Future<Json?> farmTeam(
             ctx,
             '搜索队伍',
             quest > 0 && phase > 0 ? () => Navigator.pop(ctx, true) : null,
+            onCancel: () => Navigator.pop(ctx, false),
           ),
         ),
       ],
     ),
   );
+  if (scope != w.draftScope) return null;
+  w.transientForms.remove(draftKey);
+  if (ok == null && jsonEncode(inputs()) != initial) {
+    w.transientForms[draftKey] = {...inputs(), 'sourceRuns': step?['runs']};
+  }
   if (prepared != null) return prepared;
   if (ok != true || !context.mounted) return null;
-  final w = model.workspace;
   var result = await w.call('farm_search', {
     'questId': quest,
     'phase': phase,
@@ -991,7 +1035,7 @@ Future<Json?> farmTeam(
     }
     if (!isGrand(status)) return '模拟通过后仍需核对实际助战和关卡。';
     final pods = status['result']['stormPods'] == 1
-        ? '每场必耗 1 个风暴罐，请在「更多参数」中填写上限。'
+        ? '每场必耗 1 个风暴罐，请在任务中心确认本批上限。'
         : '';
     return '固定队伍请另存后点「检查方案」和「用于周回」，从目标助战页开始。满绊即停。$pods';
   }

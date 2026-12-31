@@ -114,6 +114,12 @@ class NativeWorkshop(EditorServices):
             return metadata(self.root, self.layer, args["task"])
         if op == "importSource":
             return self.import_source(args["source"])
+        if op == "exportAndroidGrand":
+            from battle_editor.farm.mobile import export_grand
+            if self.layer != "cn":
+                raise ValueError("只支持已验证的国服冠位固定队")
+            raw = export_grand(self.root, args["name"], args["hash"])
+            return {"payload": base64.b64encode(raw).decode("ascii")}
         if op == "share":
             return encode_share(args["data"])
         if op == "prefs":

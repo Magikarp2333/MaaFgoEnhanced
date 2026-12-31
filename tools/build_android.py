@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from android_build_common import PYTHON_OCR_FILES, android_build_lock
 import android_laplace
+import android_grand
+from android_fixed_party import ENTRY as GRAND_ENTRY
 
 SHELL = ROOT / "Android/MaaFwApp"
 VERSIONS = json.loads((ROOT / "Android/versions.json").read_text(encoding="utf-8"))
@@ -78,12 +80,15 @@ QUEST_FILES = (
 )
 
 
+GRAND_FILES = (*android_grand._FILES, *android_grand._RUNTIME, f"resource/cn/pipeline/{GRAND_ENTRY}.json")
+
+
 def validate_agent_assets(apk: zipfile.ZipFile, abi: str):
     # bundle.zip 是 Python 运行环境，实际运行的代码和技能表由外壳打进 pi.zip。
     manifest = ROOT / "Android/out/resource-sha256.json"
     hashes = json.loads(manifest.read_text(encoding="utf-8-sig"))
     prefixes = ("agent/", "resource/SupportCE/", "interface.json", "resource/base/model/ocr/", "resource/model/ocr/",
-                *QUEST_FILES)
+                *QUEST_FILES, *GRAND_FILES)
     expected = {path: digest for path, digest in hashes.items() if path.startswith(prefixes)}
     models = inference_files(abi)
     for path in expected:
@@ -93,7 +98,8 @@ def validate_agent_assets(apk: zipfile.ZipFile, abi: str):
     for path in ("agent/battle/data/untargeted_servant_skills.json", "agent/battle/data/servant_identity.py",
                  "agent/battle/runtime/runtime.py", "agent/battle/execution/executor.py",
                  "agent/custom/auto_battle_repeat_action.py", "agent/custom/support_action.py",
-                 "agent/support_ce.py", "interface.json", "resource/SupportCE/manifest.json", *models, *QUEST_FILES):
+                 "agent/support_ce.py", "interface.json", "resource/SupportCE/manifest.json",
+                 *models, *QUEST_FILES, *GRAND_FILES):
         if path not in expected:
             raise RuntimeError(f"安卓资源清单缺少 {path}，请检查 tools/prepare_android.py 的生成结果")
     with apk.open("assets/pi.zip") as stream, zipfile.ZipFile(stream) as pi:
@@ -180,6 +186,8 @@ def build_apk_locked(args, sdk: Path, ndk: Path):
     lines = [line for line in lines if line.split("=", 1)[0].strip() not in settings]
     props.write_text("\n".join(lines + [f"{key}={value}" for key, value in settings.items()]) + "\n", encoding="utf-8")
     with android_laplace.staged_shell(SHELL, args.abi, args.flutter, args.chaldea_source, args.offline_bridge) as staged:
+        import android_tasks_ui
+        android_tasks_ui.embed(staged / "app")
         return assemble_apk(staged, args)
 
 

@@ -95,21 +95,28 @@ Widget _errorText(String text) =>
 /// The normal monitor is read-only and never calls capture_battle on a timer.
 /// An archived view stays pinned to exactly the selected run and scene.
 class MonitorPage extends StatelessWidget {
-  const MonitorPage(this.workspace, {required this.confirm, super.key});
+  const MonitorPage(
+    this.workspace, {
+    required this.confirm,
+    this.run,
+    super.key,
+  });
   final Workspace workspace;
   final MonitorConfirmation confirm;
+  final LiveRun? run;
   @override
   Widget build(BuildContext context) => SingleChildScrollView(
     key: ObjectKey(workspace),
-    child: _Monitor(workspace, confirm: confirm),
+    child: _Monitor(workspace, confirm: confirm, run: run),
   );
 }
 
 class _Monitor extends StatefulWidget {
-  const _Monitor(this.workspace, {this.runId, this.confirm});
+  const _Monitor(this.workspace, {this.runId, this.confirm, this.run});
   final Workspace workspace;
   final String? runId;
   final MonitorConfirmation? confirm;
+  final LiveRun? run;
   @override
   State<_Monitor> createState() => _MonitorState();
 }
@@ -264,6 +271,7 @@ class _MonitorState extends State<_Monitor> {
   @override
   Widget build(BuildContext context) {
     final frame = this.frame, single = frame?['source'] == 'single_frame';
+    final run = widget.run ?? LiveRun(w);
     final sample = frame?['sample'] as Json?;
     final stale = frame?['stale'] == true || archived;
     final status = single
@@ -297,6 +305,13 @@ class _MonitorState extends State<_Monitor> {
                   : good,
             ),
           ),
+          if (!archived && running(w.device)) ...[
+            Text(run.label, style: strong),
+            if (run.stale)
+              Text(run.refreshNote, style: caption.copyWith(color: amber)),
+          ],
+          if (!archived && StormProgress.applies(run.data))
+            StormProgress(run.data),
           flow([
             for (final e in _scenes.entries)
               ChoiceChip(
@@ -376,7 +391,7 @@ class _MonitorState extends State<_Monitor> {
               if (frame?['runId'] != null)
                 action(
                   '任务详情',
-                  () => _showRun(context, w, {
+                  () => showRun(context, w, {
                     'runId': frame!['runId'],
                   }, widget.confirm!),
                 ),

@@ -343,6 +343,99 @@ void main() {
     );
   }
   testWidgets(
+    'Live storm counters preserve zero, unknown stock and pending amounts',
+    (t) async {
+      workspace.device['status'] = 'running';
+      workspace.progress = {
+        'stormPodExchange': 30,
+        'requested': 39,
+        'progress': {
+          'completed': 7,
+          'stormPodsBought': 0,
+          'manaPrismsSpent': 0,
+          'stormPodsRemaining': null,
+          'stormShopRemaining': 12,
+          'stormPending': 5,
+        },
+      };
+      await start(t, width: 360);
+      expect(find.textContaining('已完成 7 场 · 上限 39 场'), findsOneWidget);
+      expect(find.textContaining('已确认兑换 0 个（上限 30 个）'), findsOneWidget);
+      expect(find.textContaining('已消耗 0 绿方块'), findsOneWidget);
+      expect(find.textContaining('风暴罐库存 未知 · 商店余量 12 个'), findsOneWidget);
+      expect(find.textContaining('5 个风暴罐兑换结果待核实，请勿重试'), findsOneWidget);
+      expect(api.calls.every((call) => call.$1 == 'battle_state'), isTrue);
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'A stopped storm exchange cannot resume, including a record without a receipt',
+    (t) async {
+      api.latest['stormPodExchange'] = 30;
+      await start(t, history: true, width: 360);
+      await _click(t, '试验周回');
+      expect(find.text('核对剩余周回'), findsNothing);
+      expect(find.text('自动清罐任务不支持续跑。'), findsOneWidget);
+      await t.tap(find.byType(CloseButton).last);
+      await t.pumpAndSettle();
+      api.latest['progress'] = {
+        'completed': 2,
+        'stormPodsBought': 1,
+        'manaPrismsSpent': 10,
+        'stormPodsRemaining': 0,
+        'stormShopRemaining': null,
+        'stormPending': 3,
+        'stopReason': 'storm_exchange_unconfirmed',
+      };
+      await _click(t, '试验周回');
+      expect(find.textContaining('3 个风暴罐兑换结果待核实，请勿重试'), findsWidgets);
+      expect(find.textContaining('已确认兑换 1 个（上限 30 个）'), findsOneWidget);
+      expect(find.textContaining('已消耗 10 绿方块'), findsOneWidget);
+      expect(find.textContaining('风暴罐库存 0 个 · 商店余量 未知'), findsOneWidget);
+      expect(find.text('核对剩余周回'), findsNothing);
+      expect(api.calls.every((call) => call.$1 == 'job_history'), isTrue);
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'Recent runs accept flattened summaries and explain every storm stop',
+    (t) async {
+      for (final (reason, label) in [
+        ('storm_depleted', '商店已售罄'),
+        ('storm_limit', '兑换上限'),
+        ('storm_prisms_low', '绿方块不足'),
+        ('storm_ap_low', 'AP 不足'),
+        ('storm_check_failed', '风暴罐核验失败'),
+        ('storm_exchange_unconfirmed', '请勿重试'),
+      ]) {
+        final row = {
+          'kind': 'battle',
+          'project': '冠位方案.json',
+          'requested': 29,
+          'completed': 6,
+          'status': 'stopped',
+          'stormPodExchange': 20,
+          'stormPodsBought': 4,
+          'manaPrismsSpent': 40,
+          'stormPodsRemaining': 0,
+          'stormShopRemaining': 0,
+          'stormPending': 0,
+          'stopReason': reason,
+        };
+        await t.pumpWidget(MaterialApp(home: Scaffold(body: RunTile(row))));
+        await t.pumpAndSettle();
+        expect(find.textContaining('已完成 6 场 · 上限 29 场'), findsOneWidget);
+        expect(find.textContaining(label), findsOneWidget);
+        await _click(t, '冠位方案');
+        expect(find.textContaining('已确认兑换 4 个'), findsOneWidget);
+        expect(find.textContaining('已消耗 40 绿方块'), findsOneWidget);
+        expect(find.textContaining('风暴罐库存 0 个 · 商店余量 0 个'), findsOneWidget);
+        await _click(t, '关闭');
+        expect(t.takeException(), isNull);
+      }
+    },
+  );
+  testWidgets(
     'Running monitor polls only existing samples and never captures',
     (t) async {
       workspace.device['status'] = 'running';

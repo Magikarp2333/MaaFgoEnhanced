@@ -332,11 +332,12 @@ Future<bool> boxImport(BuildContext context, WorkshopModel m, Json box) async {
   }
 }
 
-Future<void> boxManager(BuildContext context, WorkshopModel m) async {
+Future<bool> boxManager(BuildContext context, WorkshopModel m) async {
   var box = await boxCall(m, '');
-  if (!context.mounted) return;
+  if (!context.mounted) return false;
   await m.loadCatalog();
-  if (!context.mounted) return;
+  if (!context.mounted) return false;
+  var changed = false;
   String kind = 'servants';
   await panel<void>(context, 'BOX 管理 · ${m.workspace.name}', (
     ctx,
@@ -344,7 +345,9 @@ Future<void> boxManager(BuildContext context, WorkshopModel m) async {
     run,
   ) {
     Future<void> refresh() async {
+      final before = box['revision'];
       box = await boxCall(m, '');
+      if (before == null || before != box['revision']) changed = true;
       await m.reloadCatalog();
     }
 
@@ -356,7 +359,10 @@ Future<void> boxManager(BuildContext context, WorkshopModel m) async {
         action(
           '导入数据',
           () => run(() async {
-            if (await boxImport(ctx, m, box)) await refresh();
+            if (await boxImport(ctx, m, box)) {
+              changed = true;
+              await refresh();
+            }
           }),
           icon: Icons.file_download_outlined,
         ),
@@ -431,6 +437,7 @@ Future<void> boxManager(BuildContext context, WorkshopModel m) async {
                 final value = await correct(ctx, m, box, kind, row);
                 if (value != null) {
                   box = value;
+                  changed = true;
                   await m.reloadCatalog();
                 }
               }),
@@ -440,6 +447,7 @@ Future<void> boxManager(BuildContext context, WorkshopModel m) async {
       ),
     ]);
   }, width: 830);
+  return changed;
 }
 
 Future<Json?> weekly(BuildContext context, WorkshopModel m) {

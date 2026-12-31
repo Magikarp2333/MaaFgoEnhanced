@@ -68,7 +68,7 @@ class _HistoryState extends State<_History> {
 
   Future<void> inspect(Json item) async {
     if (!showTickets) {
-      await _showRun(context, w, item, widget.confirm);
+      await showRun(context, w, item, widget.confirm);
       return;
     }
     await sheet<void>(
@@ -87,7 +87,7 @@ class _HistoryState extends State<_History> {
           if (item['runId'] != null)
             action('查看任务', () {
               Navigator.pop(ctx);
-              _showRun(context, w, {'runId': item['runId']}, widget.confirm);
+              showRun(context, w, {'runId': item['runId']}, widget.confirm);
             }),
         ]),
       ]),
@@ -95,6 +95,7 @@ class _HistoryState extends State<_History> {
   }
 
   Widget tile(Json item) {
+    final storm = StormProgress.applies(item);
     final status = item['status'],
         color = status == 'completed'
             ? good
@@ -105,7 +106,7 @@ class _HistoryState extends State<_History> {
     final info = [
       clockText(item['startedAt'] ?? item['submittedAt']),
       if (duration.isNotEmpty) duration,
-      if (item['requested'] != null)
+      if (!storm && item['requested'] != null)
         '${_v(item['completed'])} / ${item['requested']}',
       if (item['stepName'] != null) item['stepName'],
     ];
@@ -145,6 +146,7 @@ class _HistoryState extends State<_History> {
                 ),
                 const SizedBox(height: 5),
                 Text(info.join('   ·   '), style: caption),
+                if (storm) StormProgress(item, compact: true),
               ],
             ),
           ),
@@ -164,7 +166,7 @@ class _HistoryState extends State<_History> {
     final items = (showTickets ? tickets : w.history)
         .where(
           (e) =>
-              '${titleOf(e)} ${kindName(e['kind'])} ${labelOf(e['status'])} ${e['runId'] ?? ''} ${e['ticketId'] ?? ''} ${e['request_id'] ?? ''} ${e['stepName'] ?? ''}'
+              '${titleOf(e)} ${kindName(e['kind'])} ${labelOf(e['status'])} ${e['runId'] ?? ''} ${e['ticketId'] ?? ''} ${e['request_id'] ?? ''} ${e['stepName'] ?? ''} ${StormProgress.applies(e) ? '自动清罐 自动清空风暴罐' : ''}'
                   .toLowerCase()
                   .contains(query),
         )
@@ -207,64 +209,103 @@ class _HistoryState extends State<_History> {
 }
 
 bool _recoverable(Json data) {
-  final progress = data['progress'] as Json? ?? {};
+  if (StormProgress.applies(data)) return false;
+  final progress = data['progress'] as Json?;
+  if (progress == null) return false;
   final reason = '${progress['stopReason'] ?? ''}';
+  final done = progress['completed'] ?? data['completed'] ?? 0;
+  final total = data['requested'];
+  final goals = data['dropGoals'] as Json? ?? {};
   return data['kind'] == 'battle' &&
       ['stopped', 'unconfirmed', 'failed'].contains(data['status']) &&
       reason != 'drop_goal' &&
       !reason.startsWith('raid_qp_') &&
-      (progress['completed'] ?? 0) < (data['requested'] ?? 0);
+      done is int &&
+      done >= 0 &&
+      total is int &&
+      done < total &&
+      goals.entries.every(
+        (goal) => (progress['drops']?[goal.key] ?? 0) < goal.value,
+      );
 }
 
-Future<void> _showRun(
+bool _canRecoverHere(Workspace w, Json detail) =>
+    !running(w.device) &&
+    !pending(w.device) &&
+    w.device['externalBusy'] != true &&
+    w.device['lockUnavailable'] != true &&
+    w.device['status'] != 'unreachable' &&
+    (detail['layer'] == null || detail['layer'] == w.device['layer']);
+
+Future<void> showRun(
   BuildContext context,
   Workspace w,
   Json item,
   MonitorConfirmation confirm,
 ) async {
-  final id = item['runId'];
+  final id = item['runId'], scope = w.draftScope;
   try {
     final detail = id == null
         ? item
         : await w.call('job_history', {'runId': id});
     if (!context.mounted) return;
+    if (w.draftScope != scope ||
+        detail['runId'] != id ||
+        [
+          item,
+          detail,
+        ].any((r) => r['instance'] != null && r['instance'] != w.alias)) {
+      throw const FormatException('实例或运行编号不匹配，请刷新记录。');
+    }
+    final storm = StormProgress.applies(item) || StormProgress.applies(detail);
     final progress = detail['progress'] as Json? ?? {};
     final done = progress['completed'] ?? detail['completed'];
+    final requested = detail['requested'];
     final reason = progress['stopReason'] ?? detail['stopReason'];
-    final latest = id != null && w.history.firstOrNull?['runId'] == id;
-    final canPreview = latest && _recoverable(detail);
+    final candidate = id != null && !storm && _recoverable(detail);
+    // The dashboard can be older than the actual journal. Resolve the latest
+    // run against this instance, never the visible search result or ticket.
+    var latest = false;
+    if (candidate && _canRecoverHere(w, detail)) {
+      final log = await w.call('job_history', {'limit': 1});
+      if (!context.mounted || scope != w.draftScope) return;
+      latest =
+          (log['instance'] == null || log['instance'] == w.alias) &&
+          rows(log['runs']).firstOrNull?['runId'] == id;
+    }
+    final canPreview = latest && _canRecoverHere(w, detail);
     final showRecovery = await sheet<bool>(
       context,
       kindName(detail['kind']),
       (ctx, _) => stack([
-        _section(titleOf(detail), trailing: Pill(labelOf(detail['status']))),
-        _facts({
-          '开始时间': _time(detail['startedAt']),
-          if (detail['endedAt'] != null) '耗时': elapsed(detail),
-          if (detail['requested'] != null)
-            '已完成': '${_v(done)} / ${detail['requested']}',
-          if (progress['settledTurns'] != null)
-            '结算回合': progress['settledTurns'],
-          if (progress['meanSeconds'] != null)
-            '平均用时': _v(progress['meanSeconds'], ' 秒'),
-        }),
-        if (reason != null) SelectableText('停止原因  $reason', style: caption),
-        if (progress['stepName'] != null) Text('当前步骤  ${progress['stepName']}'),
-        if (detail['status'] == 'unconfirmed')
-          _errorText('中断记录可能不完整，请核对游戏内的实际进度。'),
-        if (progress['drops'] != null || progress['spent'] != null)
-          group('掉落与消耗', [
-            reportView({
-              '记录掉落': progress['drops'],
-              '掉落目标': detail['dropGoals'],
-              '资源消耗': progress['spent'],
-            }),
-          ]),
-        group('任务参数与进度', [reportView(detail)]),
+        _section(
+          titleOf(detail),
+          note: w.name,
+          trailing: Pill(labelOf(detail['status'])),
+        ),
+        if (storm) ...[
+          StormProgress({...item, ...detail}),
+          Text('自动清罐任务不支持续跑。', style: caption),
+        ] else if (reason != null)
+          SelectableText('停止原因  $reason', style: caption),
+        if (!storm && requested != null)
+          _facts({
+            '已完成': '${_v(done)} / $requested',
+            if (detail['kind'] == 'battle' &&
+                requested is int &&
+                done is int &&
+                done >= 0 &&
+                done <= requested)
+              '剩余场数': '${requested - done} 场',
+          }),
         if (id != null) ...[
-          Text('运行编号', style: caption),
-          SelectableText(id),
           flow([
+            if (canPreview)
+              action(
+                '核对剩余周回',
+                () => Navigator.pop(ctx, true),
+                icon: Icons.restore_rounded,
+              ),
             action(
               '查看战斗采样',
               () => sheet<void>(
@@ -274,20 +315,38 @@ Future<void> _showRun(
                 width: 860,
               ),
             ),
-            if (canPreview)
-              action(
-                '核对剩余周回',
-                () => Navigator.pop(ctx, true),
-                icon: Icons.restore_rounded,
-              ),
           ]),
-          if (!latest && _recoverable(detail))
-            Text('仅最新一次中断的同关周回可以恢复。', style: caption),
+          if (candidate && !canPreview)
+            Text('仅同一实例空闲时，才能核对最近一次中断的同关周回。', style: caption),
         ],
+        if (progress['stepName'] != null) Text('当前步骤  ${progress['stepName']}'),
+        if (detail['status'] == 'unconfirmed')
+          _errorText('中断记录可能不完整，请核对游戏内的实际进度。'),
+        _facts({
+          '开始时间': _time(detail['startedAt']),
+          if (detail['endedAt'] != null) '耗时': elapsed(detail),
+          if (progress['settledTurns'] != null)
+            '结算回合': progress['settledTurns'],
+          if (progress['meanSeconds'] != null)
+            '平均用时': _v(progress['meanSeconds'], ' 秒'),
+        }),
+        if (progress['drops'] != null || progress['spent'] != null)
+          group('掉落与消耗', [
+            reportView({
+              '记录掉落': progress['drops'],
+              '掉落目标': detail['dropGoals'],
+              '资源消耗': progress['spent'],
+            }),
+          ]),
+        group('任务参数与进度', [reportView(detail)]),
+        if (id != null) ...[Text('运行编号', style: caption), SelectableText(id)],
       ]),
       width: 650,
     );
-    if (!context.mounted || showRecovery != true) return;
+    if (!context.mounted || showRecovery != true || !canPreview) return;
+    if (scope != w.draftScope || !_canRecoverHere(w, detail)) {
+      throw const FormatException('实例状态已改变，请重新核对记录。');
+    }
     await _recover(context, w, detail, confirm);
   } catch (e) {
     if (context.mounted) toast(context, message(e));
@@ -302,9 +361,10 @@ Future<void> _recover(
   Json item,
   MonitorConfirmation confirm,
 ) async {
+  final scope = w.draftScope;
   final progress = item['progress'] as Json,
       goals = item['dropGoals'] as Json? ?? {};
-  final done = progress['completed'] as int? ?? 0,
+  final done = (progress['completed'] ?? item['completed']) as int? ?? 0,
       total = item['requested'] as int;
   final minimum = {
     for (final k in goals.keys) k: progress['drops']?[k] as int? ?? 0,
@@ -379,9 +439,15 @@ Future<void> _recover(
     ]);
   });
   if (args == null || !context.mounted) return;
+  if (scope != w.draftScope || !_canRecoverHere(w, item)) {
+    throw const FormatException('实例状态已改变，请重新核对记录。');
+  }
   final plan = await w.call('preview_recovery', args);
   if (!context.mounted) return;
-  if (plan['recoveryFrom'] != item['runId'] ||
+  if (scope != w.draftScope ||
+      !_canRecoverHere(w, item) ||
+      StormPodExchange.requested(plan) ||
+      plan['recoveryFrom'] != item['runId'] ||
       plan['kind'] != 'battle' ||
       plan['count'] != total - completed! ||
       plan['confirmedCompleted'] != completed ||

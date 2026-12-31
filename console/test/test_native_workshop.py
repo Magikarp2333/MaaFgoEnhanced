@@ -24,11 +24,22 @@ class NativeTests(unittest.TestCase):
     def setUp(self):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
-        self.root = Path(home.name)
+        self.root = Path(home.name).resolve()
         self.service = NativeWorkshop(self.root, "cn")
         self.addCleanup(self.service.close_services)
         self.service._catalog = self.catalog
         self.call = self.service.handle
+
+    def test_export_android_grand_is_bound_to_current_cn_project_and_version(self):
+        args = {"name": "固定队.json", "hash": "version"}
+        with patch("battle_editor.farm.mobile.export_grand", return_value=b'{"team":{}}') as export:
+            result = self.call("exportAndroidGrand", args)
+            self.assertEqual(base64.b64decode(result["payload"]), b'{"team":{}}')
+            export.assert_called_once_with(self.root, args["name"], args["hash"])
+            self.service.layer = "jp"
+            with self.assertRaisesRegex(ValueError, "国服"):
+                self.call("exportAndroidGrand", args)
+            self.assertEqual(export.call_count, 1)
 
     def test_current_teams_uses_local_quest_and_repeatable_phase_only(self):
         request = {"questId": 93000001, "phase": 3, "sort": "upvotes", "offset": 0}

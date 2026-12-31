@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'library.dart';
@@ -35,10 +37,9 @@ const jobIcons = {
 class JobDirectory {
   JobDirectory(this.workspace);
   final Workspace workspace;
-  Json get props =>
-      workspace.directory['preview_job']?['inputSchema']?['properties'] ?? {};
+  Json get props => workspace.jobProperties;
   Json get options => props['options'] ?? {};
-  Json get definitions => options['properties'] ?? {};
+  Json get definitions => workspace.jobDefinitions;
   Json get forms => options['x-job-forms'] ?? {};
   Json get jobs =>
       workspace.runtime['native']?['jobs'] ?? workspace.device['jobs'] ?? {};
@@ -75,8 +76,13 @@ class JobDirectory {
       ...scoped,
       for (final k in definitions.keys)
         if (!grouped.contains(k)) k,
-    }..removeAll(['tasks', 'confirmRisks', 'limits']);
+    }..removeAll(['tasks', 'confirmRisks', 'limits', 'stormPodExchange']);
     if (quick) names.removeAll(_quickKeys[kind] ?? {});
+    if (quick &&
+        kind == 'battle' &&
+        workspace.selected?['grandStage'] != null) {
+      names.removeAll(['spectrumAlpha', 'stopOnBondMax']);
+    }
     if (kind == 'inventory') {
       if (scanMode != 'stage') {
         names.removeAll(['boxStage', 'pageLimit', 'detailLimit']);
@@ -169,7 +175,7 @@ Json jobRequest(Workspace w, String kind, Json options, {Json? project}) {
       (project['hash'] == null || project['error'] != null)) {
     throw const FormatException('请重新选择可用方案');
   }
-  final opts = copyJson(options);
+  final opts = copyJson(options)..remove('stormPodExchange');
   if (kind == 'battle') {
     opts['limits'] = w.limitsFor(project) ?? safeLimits();
     opts['stopOnBondMax'] ??= true;
@@ -184,6 +190,66 @@ Json jobRequest(Workspace w, String kind, Json options, {Json? project}) {
   };
 }
 
+String _jobDraftKey(String kind, bool quick, Json? project) =>
+    'job-$kind:${quick ? 'quick' : 'full'}:${project?['name']}:${project?['hash']}';
+
+bool hasQuickDraft(Workspace w, String kind) {
+  final project = JobDirectory(w).definition(kind)['project'] == 'required'
+      ? w.selected
+      : null;
+  return w.transientForms.containsKey(_jobDraftKey(kind, true, project));
+}
+
+/// This explicit action updates only the current project's pod allowance.
+/// Keep an unfinished More Options form in sync without applying its edits.
+void setQuickStormLimit(Workspace w, int pods) {
+  final key = w.formKey('battle', quick: true);
+  if (pods == 0) {
+    w.forms[key]?.remove('maxStormPods');
+    if (w.forms[key]?.isEmpty == true) w.forms.remove(key);
+  } else {
+    (w.forms[key] ??= {})['maxStormPods'] = pods;
+  }
+  final pending = w.transientForms[_jobDraftKey('battle', true, w.selected)];
+  if (pending != null) pending['values']['maxStormPods'] = pods;
+}
+
+void clearJobDrafts(Workspace w, String kind, {Json? project}) {
+  if (project == null) {
+    w.transientForms.removeWhere((key, _) => key.startsWith('job-$kind:'));
+  } else {
+    for (final quick in [false, true]) {
+      w.transientForms.remove(_jobDraftKey(kind, quick, project));
+    }
+  }
+}
+
+// A typed quantity can be shown again for review, but cannot be used by a
+// request until the user applies it. Never restore approvals or credentials.
+bool _canDraft(String key, Json spec) {
+  if (const {
+    'limits',
+    'confirmRisks',
+    'jpEnemyHashes',
+    'jpEnemyHash',
+    'spectrumAlpha',
+    'stormPodExchange',
+  }.contains(key)) {
+    return false;
+  }
+  if (spec['writeOnly'] == true ||
+      spec['format'] == 'password' ||
+      RegExp(
+        r'password|secret|token|credential|apiKey|authorization|cookie',
+        caseSensitive: false,
+      ).hasMatch(key)) {
+    return false;
+  }
+  return spec['enum'] != null ||
+      const {'integer', 'number', 'boolean'}.contains(spec['type']) ||
+      const {'items', 'bonuses', 'exclude', 'questIds'}.contains(key);
+}
+
 Future<Json?> configureJob(
   BuildContext context,
   Workspace w,
@@ -191,15 +257,39 @@ Future<Json?> configureJob(
   bool quick = false,
 }) async {
   final dir = JobDirectory(w), meta = dir.definition(kind);
-  final key = w.formKey(kind, quick: quick, project: w.selected);
-  final stored = w.forms[key] ?? <String, dynamic>{};
-  String scan = stored.containsKey('boxStage')
-      ? 'stage'
-      : stored.containsKey('scope') || !dir.cn
-      ? 'library'
-      : 'import';
-  bool oneClick = stored['oneClick'] == true;
-  Json? project = meta['project'] == 'required' ? w.selected : null;
+  final scope = w.draftScope;
+  final initialProject = meta['project'] == 'required' ? w.selected : null;
+  Json? project = initialProject;
+  final entry = _jobDraftKey(kind, quick, project);
+  // A project chosen inside the advanced dialog need not be the one on the
+  // dashboard. Resume it only if the same version is still in this workspace.
+  if (!quick && meta['project'] != null) {
+    final last = w.transientForms.entries
+        .where(
+          (e) =>
+              e.key.startsWith('job-$kind:full:') && e.value['entry'] == entry,
+        )
+        .lastOrNull;
+    if (last != null) {
+      project =
+          w.projects
+              .where(
+                (p) =>
+                    p['error'] == null &&
+                    p['hash'] != null &&
+                    _jobDraftKey(kind, false, p) == last.key,
+              )
+              .firstOrNull ??
+          project;
+    }
+  }
+  String draftKey() => _jobDraftKey(kind, quick, project);
+  late String scan;
+  late bool oneClick;
+  late Json fields, data;
+  late String baseline;
+  bool restored = false, cancelled = false;
+  String? problem;
   int revision = 0;
   Json schema([Json values = const {}]) => dir.schema(
     kind,
@@ -208,13 +298,31 @@ Future<Json?> configureJob(
     oneClick: oneClick,
     values: values,
   );
-  Json fields = schema(stored);
-  Json data = {...initialValues(fields), ...copyJson(stored)}
-    ..removeWhere((k, _) => !fields['properties'].containsKey(k));
-  if (!quick && kind == 'battle') {
-    data['automatic'] ??= false;
-    data['useCurrentTeam'] ??= false;
+  Json snapshot() => {
+    'entry': entry,
+    if (kind == 'inventory') 'scan': scan,
+    if (kind == 'mine') 'oneClick': oneClick,
+    'values': <String, dynamic>{
+      for (final e in data.entries)
+        if (_canDraft(e.key, fields['properties'][e.key] ?? {})) e.key: e.value,
+    },
+  };
+
+  String signature(Json state) =>
+      jsonEncode(state, toEncodable: (v) => v.toString());
+
+  void saveDraft({bool switching = false}) {
+    if (w.draftScope != scope) return;
+    final state = snapshot();
+    w.transientForms.remove(draftKey());
+    if (signature(state) != baseline || !switching && draftKey() != entry) {
+      // Keep per-project edits when switching, but only a dismissed dialog
+      // should select this project again at the next visit.
+      if (switching) state.remove('entry');
+      w.transientForms[draftKey()] = copyFormFields(state);
+    }
   }
+
   void reset({bool retain = false}) {
     fields = retain ? schema(data) : schema();
     final props = fields['properties'] as Json;
@@ -231,12 +339,52 @@ Future<Json?> configureJob(
     revision++;
   }
 
-  String? problem;
-  return sheet<Json>(
+  void load() {
+    final stored =
+        w.forms[w.formKey(kind, quick: quick, project: project)] ??
+        <String, dynamic>{};
+    scan = stored.containsKey('boxStage')
+        ? 'stage'
+        : stored.containsKey('scope') || !dir.cn
+        ? 'library'
+        : 'import';
+    oneClick = stored['oneClick'] == true;
+    data = copyJson(stored);
+    reset(retain: true);
+    baseline = signature(snapshot());
+    problem = null;
+    final draft = w.transientForms[draftKey()];
+    restored = draft != null;
+    if (draft != null) {
+      scan = draft['scan'] ?? scan;
+      oneClick = draft['oneClick'] ?? oneClick;
+      final values = copyFormFields(draft['values']);
+      data.removeWhere(
+        (key, _) => _canDraft(key, fields['properties'][key] ?? {}),
+      );
+      data.addAll(values);
+      reset(retain: true);
+    }
+  }
+
+  load();
+  final submitted = await sheet<Json>(
     context,
     quick ? '${dir.label(kind)} · 更多参数' : dir.label(kind),
     (ctx, update) => stack([
       if (dir.jobs[kind] is String) Text(dir.description(kind), style: caption),
+      if (restored)
+        flow([
+          Text('已恢复暂存，尚未应用。请核对参数和本次消耗上限。', style: caption),
+          TextButton(
+            onPressed: () => update(() {
+              w.transientForms.remove(draftKey());
+              project = initialProject;
+              load();
+            }),
+            child: const Text('放弃暂存'),
+          ),
+        ]),
       if (!quick && meta['project'] != null)
         flow([
           action(
@@ -246,25 +394,34 @@ Future<Json?> configureJob(
                       : '选用方案（可选）'
                 : titleOf(project!),
             () async {
-              final p = await pickProject(ctx, w);
+              final p = await pickProject(ctx, w, purpose: dir.label(kind));
               if (p != null && ctx.mounted) {
                 update(() {
-                  if (meta['project'] == 'required' &&
-                      (project?['name'] != p['name'] ||
-                          project?['hash'] != p['hash'])) {
-                    reset();
-                    data.addAll(
-                      copyJson(w.forms[w.formKey(kind, project: p)] ?? {}),
-                    );
-                  }
+                  if (_jobDraftKey(kind, quick, p) == draftKey()) return;
+                  final attaching =
+                      !restored &&
+                      project == null &&
+                      meta['project'] == 'optional' &&
+                      !w.transientForms.containsKey(
+                        _jobDraftKey(kind, quick, p),
+                      );
+                  if (!attaching) saveDraft(switching: true);
                   project = p;
+                  if (!attaching) load();
                 });
               }
             },
             icon: Icons.folder_open_rounded,
           ),
           if (project != null && meta['project'] == 'optional')
-            action('取消选用', () => update(() => project = null)),
+            action(
+              '取消选用',
+              () => update(() {
+                saveDraft(switching: true);
+                project = null;
+                load();
+              }),
+            ),
         ]),
       if (kind == 'battle')
         Text(
@@ -325,6 +482,18 @@ Future<Json?> configureJob(
         quick ? '应用参数' : '预检任务',
         () {
           try {
+            if (scope != w.draftScope) {
+              throw const FormatException('账号或设备已变化，请重新打开任务。');
+            }
+            if (project != null &&
+                !w.projects.any(
+                  (p) =>
+                      p['name'] == project!['name'] &&
+                      p['hash'] == project!['hash'] &&
+                      p['error'] == null,
+                )) {
+              throw const FormatException('方案版本已变化，请重新选择方案。');
+            }
             checkInput(fields, data);
             final options = {...data, if (kind == 'mine') 'oneClick': oneClick};
             if (options['maxStormPods'] == 0) options.remove('maxStormPods');
@@ -340,10 +509,16 @@ Future<Json?> configureJob(
             w.forms[w.formKey(kind, quick: quick, project: project)] = copyJson(
               options,
             );
+            w.transientForms.remove(draftKey());
             Navigator.pop(ctx, result);
           } catch (e) {
             update(() => problem = message(e));
           }
+        },
+        onCancel: () {
+          cancelled = true;
+          w.transientForms.remove(draftKey());
+          Navigator.pop(ctx);
         },
         extra: TextButton(
           onPressed: () => update(() {
@@ -357,6 +532,8 @@ Future<Json?> configureJob(
     ]),
     width: 610,
   );
+  if (submitted == null && !cancelled) saveDraft();
+  return submitted;
 }
 
 class NativeJobs extends StatefulWidget {

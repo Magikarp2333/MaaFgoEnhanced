@@ -39,7 +39,7 @@ AGENT_GROUPS = (
     RegistrationGroup("interlude", ("interlude_recognition", "interlude_action")),
     RegistrationGroup("strengthening", ("strengthening_recognition", "strengthening_action")),
     RegistrationGroup("quests", ("free_quest_recognition", "free_quest_action", "ordeal_call_action")),
-    RegistrationGroup("android_tools", ("current_quest_action",), android_only=True),
+    RegistrationGroup("android_tools", ("current_quest_action", "android_grand_action"), android_only=True),
 )
 
 

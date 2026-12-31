@@ -7,7 +7,6 @@ import json
 from itertools import chain, islice
 from pathlib import Path
 
-from ..ai_team.compiler import compile_workshop
 from ..bond_forecast import forecast_bond
 from ..bond_optimizer import BondPlanner
 from ..catalog import build_catalog
@@ -78,6 +77,7 @@ def _profile(planner, box):
 
 
 def _assemble(root, catalog, members, mc, level, turns):
+    from ..ai_team.compiler import compile_workshop
     slots = []
     for i, member in enumerate(members, 1):
         item = dict(member, slot=i, support=member["supportType"] == "friend")
@@ -228,7 +228,7 @@ def _owned_ids(team):
     return {m["svtId"] for m in team["onFieldSvts"] + team["backupSvts"] if m["supportType"] == "none"}
 
 
-def _party_digest(box, team, aliases):
+def _party_box(box, team, aliases):
     """Keep all account-wide combat data, narrowing only the rosters used by a fixed team."""
     rows = team["onFieldSvts"] + team["backupSvts"]
     owned = _owned_ids(team) | set(aliases)
@@ -241,7 +241,11 @@ def _party_digest(box, team, aliases):
                   supports=[m for m in box["supports"] if m["svtId"] in friends],
                   equips={eid: box["equips"].get(eid) for eid in equips},
                   mysticCodes={code: box["mysticCodes"].get(code)})
-    return fingerprint(active)
+    return active
+
+
+def _party_digest(box, team, aliases):
+    return fingerprint(_party_box(box, team, aliases))
 
 
 def weekly_team(root, stage, options, rotation):
@@ -482,14 +486,21 @@ def unique_login_card(root, meta, kind, identity):
 
 
 def check_saved(root, layer, data, count):
+    return _check_saved(root, layer, data, count)
+
+
+def _check_saved(root, layer, data, count, *, mobile=None):
+    """Both readers must pass the same BOX, stage, live bond and preset checks."""
     meta = data["_maaFarm"]
     if (not isinstance(meta, dict) or layer != "cn" or meta.get("region") != "CN"
-            or type(meta.get("count")) is not int or type(count) is not int or not 1 <= count <= meta["count"]):
+            or type(meta.get("count")) is not int or not 1 <= meta["count"] <= LIMITS["count"][1]
+            or type(count) is not int or not 1 <= count <= LIMITS["count"][1]
+            or (count > meta["count"] and not meta.get("grandStage"))):
         raise EditorError("farm_stale", "执行区服或次数不符合搜索条件，请重新规划。")
     proof = {**data, "_maaFarm": {k: v for k, v in meta.items() if k != "planDigest"}}
     if meta.get("revision") != REVISION or meta.get("planDigest") != fingerprint(proof):
         raise EditorError("farm_stale", "验证后作业内容已变化，请重新搜索。")
-    box = _account(root, meta.get("grandClass"))
+    box = _account(root, meta.get("grandClass")) if mobile is None else mobile.account(root, meta)
     if "partyDigest" in meta:
         if (not box.get("accountTag")
                 or _party_digest(box, data["team"], meta["bondAliases"]) != meta["partyDigest"]):
@@ -502,7 +513,7 @@ def check_saved(root, layer, data, count):
         if owned & live_caps(root):
             raise EditorError("farm_stale", "作业中已有结算确认满绊的自有从者，请重新配队。")
     is_grand = grand_quest_class(meta["questId"], meta["phase"])
-    public = PublicData(root, offline=True)
+    public = PublicData(root, offline=True) if mobile is None else mobile
     quest, source = public.quest(meta["questId"], meta["phase"],
         data["quest"].get("enemyHash") if meta["enemySource"] == "JP" else None, allow_preview=bool(is_grand))
     if source != meta["enemySource"] or fingerprint(quest) != meta["questDigest"]:
@@ -518,5 +529,20 @@ def check_saved(root, layer, data, count):
         reason = preset_blocker(box["servants"].get(summary["svtId"], {}), summary)
         if reason:
             raise EditorError("farm_stale", reason)
+        if count > meta["count"]:
+            # The verified one-turn Grand chain stays fixed. Only the bond
+            # forecast depends on run count. Recompute it against this BOX
+            # at preview and launch, without mutating the signed plan.
+            planner = BondPlanner(root, build_catalog(root))
+            _profile(planner, box)
+            opts = {"exclude": []}
+            _exclude_caps(planner, box, opts)
+            team = data["team"]
+            owned = _owned_ids(team)
+            if not owned <= box["servants"].keys() or owned.intersection(opts["exclude"]):
+                raise EditorError("farm_stale", "本队有缺失或已满绊的自有从者，请重新配队。")
+            forecast = _forecast(planner, team["onFieldSvts"] + team["backupSvts"],
+                                 box, quest["bond"], count, public)
+            return forecast["summary"]
     elif "grandStage" in meta or "grand" in meta:
         raise EditorError("farm_stale", "关卡编号与冠位作业不符，请重新搜索。")

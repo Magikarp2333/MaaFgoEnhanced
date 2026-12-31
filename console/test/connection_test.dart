@@ -47,6 +47,8 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 
 Future<void> _click(WidgetTester t, String label) =>
     _tap(t, find.text(label).last);
+Future<void> _closeSheet(WidgetTester t) =>
+    _tap(t, find.byType(CloseButton).last);
 Finder _field(String label) => find.byWidgetPredicate(
   (w) => w is TextField && w.decoration?.labelText == label,
 );
@@ -217,6 +219,118 @@ void main() {
     expect(find.textContaining('配置与 BOX 单独保存'), findsOneWidget);
     expect(jsonDecode(profile.readAsStringSync()), doc);
   });
+
+  testWidgets(
+    'Closing retains the list, parallelism and unfinished edits in this workspace only',
+    (t) async {
+      final original = workspace;
+      await start(t);
+      await _click(t, '新增实例');
+      await _edit(t, '实例标识', 'second');
+      await _edit(t, '实例目录', 'two');
+      await _click(t, '应用到列表');
+      await _click(t, '1 个实例');
+      await _click(t, '2 个实例');
+      await _tap(t, find.byTooltip('编辑 main'));
+      await _edit(t, '实例目录', 'not-applied');
+      await _closeSheet(t);
+      expect(
+        t
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '预检配置'))
+            .onPressed,
+        isNull,
+      );
+      await _closeSheet(t);
+      workspace = Workspace(api, true, {'instance': 'main', 'layer': 'cn'});
+      await _click(t, '设置');
+      expect(find.text('second'), findsNothing);
+      await _closeSheet(t);
+
+      workspace = original;
+      await _click(t, '设置');
+      expect(find.textContaining('已恢复暂存'), findsOneWidget);
+      expect(find.text('second'), findsOneWidget);
+      expect(find.text('2 个实例'), findsOneWidget);
+      await _click(t, '继续编辑 main');
+      expect(_value(t, '实例目录'), 'not-applied');
+      await _click(t, '取消');
+      expect(find.text('继续编辑 main'), findsNothing);
+      expect(find.text('one'), findsOneWidget);
+      expect(find.text('second'), findsOneWidget);
+      await _click(t, '取消');
+      await _click(t, '设置');
+      expect(find.text('second'), findsNothing);
+      expect(find.text('1 个实例'), findsOneWidget);
+      expect(workspace.transientForms, isEmpty);
+      expect(jsonDecode(profile.readAsStringSync()), doc);
+      expect(api.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Resumed ADB input is validated again and never reconnects automatically',
+    (t) async {
+      File(p.join(dir.path, 'adb')).writeAsStringSync('stub');
+      final ops = <String>[];
+      await start(
+        t,
+        queryAdb: ({required op, adb, device, avd}) async {
+          ops.add(op);
+          return {'adb': p.join(dir.path, 'adb'), 'devices': []};
+        },
+      );
+      await _click(t, '新增实例');
+      await _edit(t, '实例标识', 'main');
+      await _edit(t, '实例目录', 'two');
+      await _click(t, '查找模拟器');
+      await _edit(t, 'ADB 可执行文件', 'adb');
+      await _edit(t, '设备地址或序列号', 'emulator-5554');
+      await _click(t, '自动重连');
+      await _closeSheet(t);
+      await _closeSheet(t);
+      await _click(t, '设置');
+      await _click(t, '继续新增实例');
+      expect(_value(t, '设备地址或序列号'), 'emulator-5554');
+      expect(_automatic(t), isTrue);
+      expect(ops, ['scan', 'scan']);
+      await _click(t, '应用到列表');
+      expect(find.text('此标识已在使用。'), findsOneWidget);
+      await _edit(t, '实例标识', 'second');
+      await _click(t, '应用到列表');
+      expect(find.text('继续新增实例'), findsNothing);
+      expect(find.text('second'), findsOneWidget);
+      expect(jsonDecode(profile.readAsStringSync()), doc);
+    },
+  );
+
+  testWidgets(
+    'A changed device or manifest invalidates the draft before preflight',
+    (t) async {
+      await start(t);
+      await _tap(t, find.byTooltip('编辑 main'));
+      await _edit(t, '实例目录', 'pending');
+      await _click(t, '应用到列表');
+      workspace.device['device'] = 'emulator-5556';
+      await _click(t, '预检配置');
+      expect(find.textContaining('当前设备已变化'), findsOneWidget);
+      expect(dir.listSync(), hasLength(1));
+      await _closeSheet(t);
+      await _click(t, '设置');
+      expect(find.textContaining('已跳过旧暂存'), findsOneWidget);
+      expect(find.text('pending'), findsNothing);
+      await _tap(t, find.byTooltip('编辑 main'));
+      await _edit(t, '实例目录', 'other-edit');
+      await _closeSheet(t);
+      await _closeSheet(t);
+      doc['instances'][0]['root'] = 'external';
+      profile.writeAsStringSync(jsonEncode(doc));
+      await _click(t, '设置');
+      expect(find.text('external'), findsOneWidget);
+      expect(find.text('继续编辑 main'), findsNothing);
+      expect(workspace.transientForms, isEmpty);
+      expect(jsonDecode(profile.readAsStringSync()), doc);
+    },
+  );
 
   testWidgets(
     'External profiles are read-only and use public worker metadata',

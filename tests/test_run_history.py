@@ -46,6 +46,16 @@ class HistoryTests(unittest.TestCase):
     def test_refill_stop_overrides_native_success_and_retains_count_in_history(self):
         self.assert_guarded_exit(dict(completed=0, stopReason="refill_stopped", refillStopNode="全局-体力不足"))
 
+    def test_unconfirmed_exchange_is_visible_and_cannot_be_recovered(self):
+        self.plan.policy["stormPodExchange"] = 30
+        self.assert_guarded_exit(dict(completed=2, stopReason="storm_exchange_unconfirmed",
+                                      stormPending=9, stormPodsBought=0, manaPrismsSpent=0,
+                                      stormPodsRemaining=None, stormShopRemaining=30))
+        item = self.server.call("job_history", {})["runs"][0]
+        self.assertEqual((item["stormPending"], item["stormPodExchange"]), (9, 30))
+        with self.assertRaisesRegex(ValueError, "不能续跑"):
+            self.server.call("preview_recovery", self.args)
+
     def test_qp_stop_overrides_native_success_and_retains_victory_in_history(self):
         self.assert_guarded_exit(dict(completed=1, stopReason="raid_qp_unconfirmed", battleResult="victory"))
 

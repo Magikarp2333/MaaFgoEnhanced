@@ -233,14 +233,38 @@ void optional(Json row, String key, Object? value) {
   }
 }
 
+bool changesServant(Json? old, Json selected, Catalog cat) {
+  if (!identified(old)) return false;
+  final id = old!['svtId'];
+  return (cat.byId[id]?['id'] ?? id) !=
+      (cat.byId[selected['id']]?['id'] ?? selected['id']);
+}
+
 Json replaceServant(Json? old, Json selected, Catalog cat) {
   final row = copyJson(
     old == null || !identified(old)
         ? <String, dynamic>{...cat.defaults['servant'] as Json, ...?old}
         : old,
   );
-  if (cat.byId[old?['svtId']]?['id'] != selected['id']) {
+  final changed = changesServant(old, selected, cat);
+  if (!identified(old) || changed) {
     for (final k in ['skillIds', 'tdId', 'limitCount', 'transformVal']) {
+      row.remove(k);
+    }
+  }
+  // An anonymous support can already have explicit requirements. Only clear
+  // an identified servant's personal criteria on a real identity change.
+  if (changed) {
+    for (final k in [
+      'maaCopyFace',
+      'grandSvt',
+      'maaVerifyGrand',
+      'starMapLevel',
+      'grandStarMapLevel',
+      'classBoardData',
+      'equip2',
+      'equip3',
+    ]) {
       row.remove(k);
     }
   }

@@ -3,6 +3,7 @@ assets: assets
 include:
   - interface.json
   - resource/**
+  - options/**
   - i18n/**
   - agent/**
   - Announcement.md

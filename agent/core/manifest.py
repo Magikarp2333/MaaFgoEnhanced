@@ -6,7 +6,7 @@ from types import MappingProxyType
 
 
 CORE_FILES = (
-    "__init__.py", "accounts.py", "device.py", "inventory.py", "leases.py", "manifest.py",
+    "__init__.py", "accounts.py", "android_session.py", "device.py", "inventory.py", "leases.py", "manifest.py",
     "paths.py", "registry.py", "run_policy.py", "runtime_state.py", "scheduler.py", "storage.py", "tasks.py",
 )
 FEATURE_FILES = MappingProxyType({
@@ -33,8 +33,8 @@ FEATURE_FILES = MappingProxyType({
         "plan.py",
     ),
     "farm": (
-        "__init__.py", "current_quests_cn.json", "quest_catalog.py", "quest_match.py", "quest_screen.py",
-        "replay.py", "search.py", "team.py",
+        "__init__.py", "current_quests_cn.json", "quest_catalog.py", "quest_match.py",
+        "quest_screen.py", "replay.py", "search.py", "storm_pods.py", "storm_stock.py", "team.py",
     ),
     "formation": (
         "__init__.py", "copies.py", "identity.py", "mystic.py", "planner.py",
@@ -46,7 +46,7 @@ FEATURE_FILES = MappingProxyType({
         "__init__.py", "map.py", "ordeal.py",
     ),
     "rewards": (
-        "__init__.py", "exchange.py", "giftbox.py", "refill.py", "tickets.py",
+        "__init__.py", "android_refills.py", "exchange.py", "giftbox.py", "refill.py", "tickets.py",
     ),
     "story": (
         "__init__.py", "interlude.py", "items.py", "navigation.py", "options.py", "policy.py", "seraph.py",

@@ -127,27 +127,32 @@ def compile_engine(work: Path, sdk: Path, abi: str, source: Path | None, offline
     ], cwd=work, check=True, timeout=1200)
 
 
+def copy_shell(shell: Path, target: Path):
+    """Copy only build inputs. Gradle resolves versions against the original Git checkout."""
+    ignore = shutil.ignore_patterns(".git", ".gradle", ".kotlin", ".idea", ".cxx", ".maafw", ".maa-cache",
+                                    "build", "__pycache__", "*.jks", "*.keystore")
+    shutil.copytree(shell, target, dirs_exist_ok=True, ignore=ignore)
+    # The staging directory has no gitlink. Ask the existing version code to
+    # resolve both version names from the original shell and its superproject.
+    if (shell / ".git").exists():
+        version_file = target / GIT_VERSION
+        version = version_file.read_text(encoding="utf-8")
+        if version.count("rootProject.projectDir") != 3:
+            raise RuntimeError("MaaFwApp 版本读取方式已变化，请核对外壳和主工程版本")
+        version_file.write_text(version.replace("rootProject.projectDir", 'rootProject.file("../MaaFwApp")'),
+                                encoding="utf-8")
+
+
 @contextmanager
 def staged_shell(shell: Path, abi: str, flutter=None, source=None, offline=False):
     """Keep the submodule intact and resolve ../profile.yaml against the same Android folder."""
     sdk = check_sdk(flutter, abi)
-    ignore = shutil.ignore_patterns(".git", ".gradle", ".kotlin", ".idea", ".cxx", ".maafw", ".maa-cache",
-                                    "build", "__pycache__", "*.jks", "*.keystore")
     with tempfile.TemporaryDirectory(prefix=".laplace-", dir=shell.parent) as folder, \
             tempfile.TemporaryDirectory(prefix="laplace-aot-") as temp:
         work = Path(temp) / "chaldea"
         target = Path(folder)
         compile_engine(work, sdk, abi, source, offline)
-        shutil.copytree(shell, target, dirs_exist_ok=True, ignore=ignore)
-        # The staging directory has no gitlink. Ask the existing version code to
-        # resolve both version names from the original shell and its superproject.
-        if (shell / ".git").exists():
-            version_file = target / GIT_VERSION
-            version = version_file.read_text(encoding="utf-8")
-            if version.count("rootProject.projectDir") != 3:
-                raise RuntimeError("MaaFwApp 版本读取方式已变化，请核对外壳和主工程版本")
-            version_file.write_text(version.replace("rootProject.projectDir", 'rootProject.file("../MaaFwApp")'),
-                                    encoding="utf-8")
+        copy_shell(shell, target)
         _embed_settings(target / "app")
         _embed_engine(sdk, work, target / "app", abi)
         yield target

@@ -1,0 +1,197 @@
+package com.aliothmoon.maafw.runner
+
+import com.aliothmoon.maafw.domain.ConfiguredTask
+import com.aliothmoon.maafw.domain.UserConfiguration
+import com.aliothmoon.maafw.i18n.uiTextFromProject
+import com.aliothmoon.maafw.project.MAX_BATTLE_PLAN_BYTES
+import com.aliothmoon.maafw.project.BattlePlanImport.Companion.readLimited
+import java.io.File
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.UUID
+import java.util.zip.GZIPInputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+
+private const val GRANT = "PI_MAAFGO_STORM_GRANT"
+private const val BATCH_ID = "PI_MAAFGO_BATCH_ID"
+private const val REFILL = "全局-苹果接续-执行"
+private const val TOKEN = "maafgo-task/"
+private val appleNames = linkedMapOf("copper" to "铜", "blue" to "蓝", "silver" to "银", "gold" to "金")
+
+private fun RuntimeTask.attach(node: String): Map<String, JsonElement> = buildMap {
+    for (patch in pipelineOverrides) {
+        val value = patch[node] as? JsonObject ?: continue
+        (value["attach"] as? JsonObject)?.let { putAll(it) }
+    }
+}
+
+internal fun selectedApples(settings: Map<String, JsonElement>): Map<String, Int> = buildMap {
+    if (settings["android_limited"] != JsonPrimitive(true)) return@buildMap
+    for ((index, default) in appleNames.keys.withIndex()) {
+        val slot = settings["slot" + (index + 1)]?.jsonPrimitive?.content ?: default
+        if (slot !in appleNames) continue
+        val limit = settings["limit_" + slot]?.jsonPrimitive?.intOrNull ?: 0
+        if (limit > 0) put(slot, limit)
+    }
+}
+
+private fun RuntimeTask.refillSummary(settings: Map<String, JsonElement>, apples: Map<String, Int>): String {
+    if (settings["android_limited"] == JsonPrimitive(true)) {
+        return if (apples.isEmpty()) "只用自然 AP" else
+            "本次补体上限 " + apples.entries.joinToString("、") { (kind, count) -> appleNames[kind] + "苹果 " + count + " 次" }
+    }
+    val preferred = settings["preferred"]?.jsonPrimitive?.content ?: return "只用自然 AP"
+    val first = when (preferred) {
+        "colorful" -> "圣晶石（彩苹果）"
+        "custom" -> (1..4).mapNotNull { index ->
+            val name = settings["slot" + index]?.jsonPrimitive?.content
+            appleNames[name]?.plus("苹果")
+        }.distinct().joinToString("、").ifEmpty { return "只用自然 AP" }
+        else -> appleNames[preferred]?.plus("苹果") ?: return "请核对当前补体方式"
+    }
+    val route = pipelineOverrides.mapNotNull { (it["全局-战前吃体力"] as? JsonObject)?.get("next") }.lastOrNull()
+    val fallback = preferred != "custom" && route == JsonArray(listOf(JsonPrimitive(REFILL)))
+    return buildString {
+        append("补体使用 $first，无独立次数上限。")
+        if (fallback) append("用尽后继续使用其他普通苹果。")
+        if (settings["maximize"] == JsonPrimitive(true)) append("铜苹果一次拉满。")
+    }
+}
+
+internal data class Admission(val plan: RunPlan, val batch: Batch? = null, val stop: RunLaunchResult? = null)
+
+/** Checked inside RunLauncher's gate. A dialog response can consume only its own immutable snapshot. */
+internal class TaskAdmission(private val piRoot: () -> File) {
+    private data class Review(val plan: RunPlan, val task: ConfiguredTask, val digest: String?, val trigger: RunTrigger)
+    private data class Pending(val review: Review, val token: ConfirmToken, val created: Long)
+    private var pending: Pending? = null
+
+    suspend fun prepare(
+        plan: RunPlan,
+        config: UserConfiguration,
+        startFrom: String?,
+        trigger: RunTrigger,
+        acknowledged: Set<ConfirmToken>,
+    ): Admission {
+        val old = pending
+        val returning = acknowledged.any { it.value.startsWith(TOKEN) }
+        if (trigger !is RunTrigger.Schedule) pending = null
+        fun reject(message: String) = Admission(plan, stop = RunLaunchResult.Rejected(uiTextFromProject(message)))
+        val saved = config.configuration(plan.runConfigurationId)?.tasks.orEmpty()
+        val selected = (if (startFrom == null) saved else saved.dropWhile { it.instanceId != startFrom }).filter { it.enabled }
+        val fixed = plan.tasks.any { it.taskName == GRAND }
+        val big = selected.any { it.largeGoal() != null }
+        if (!fixed && !big) {
+            return if (returning) reject("任务已变更，请重新核对。") else Admission(plan)
+        }
+        val task = plan.tasks.singleOrNull()
+        val entry = selected.singleOrNull()
+        if (task == null || entry == null || entry.taskName != task.taskName) {
+            return reject("冠位固定队和分批周回需要单独运行，请只启用一个任务。")
+        }
+        val options = task.attach(GRAND)
+        val exchange = fixed && options["grand_mode"] == JsonPrimitive("exchange")
+        if ((big || exchange) && trigger is RunTrigger.Schedule) {
+            return reject("请通过应用或悬浮窗手动启动，逐批确认场次与物品上限。")
+        }
+        var payload: String? = null
+        var digest: String? = null
+        val name = (options["grand_plan"] as? JsonPrimitive)?.content.orEmpty()
+        if (fixed) {
+            if (plan.resource.name != "B服(小米/应用宝服)" || task.entry != GRAND ||
+                name.isBlank() || name != name.trim() || name.length > 160 || name.startsWith('.') ||
+                name.any { it == '/' || it == '\\' || it.isISOControl() } || !name.endsWith(".json", true)
+            ) return reject("请在国服导入已验证的冠位固定队 JSON 文件。")
+            try {
+                val (encodedPlan, hash) = withContext(Dispatchers.IO) {
+                    val encoded = requireNotNull(readBattlePlan(piRoot(), name))
+                    require(encoded.startsWith("data=G") && encoded.length <= 256 * 1024)
+                    val compressed = Base64.getUrlDecoder().decode(encoded.removePrefix("data=G"))
+                    val bytes = GZIPInputStream(compressed.inputStream()).use { it.readLimited(MAX_BATTLE_PLAN_BYTES) }
+                    val document = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
+                    require(document["_maaFarm"] is JsonObject)
+                    val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                    encoded to hash
+                }
+                payload = encodedPlan
+                digest = hash
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                return reject("无法读取已验证的冠位固定队，请检查本机的方案文件并重新导入。")
+            }
+        }
+        val limit = (options["storm_limit"] as? JsonPrimitive)?.intOrNull ?: 0
+        val refill = task.attach(REFILL)
+        val apples = selectedApples(refill)
+        val grant = if (exchange) {
+            if (limit !in 1..40 || big) return reject("请重新核对清罐上限，范围为 1～40 个。")
+            buildJsonObject {
+                put("version", 1)
+                put("nonce", UUID.randomUUID().toString())
+                put("plan", name)
+                put("sha256", requireNotNull(digest))
+                put("limit", limit)
+                put("apples", buildJsonObject { apples.forEach { (kind, count) -> put(kind, count) } })
+            }
+        } else null
+        val batch = if (big) {
+            if (task.attach("原生自动战斗_多次入口")[COUNT] != JsonPrimitive(999)) {
+                return reject("没有核实本批场次，请检查周回设置。")
+            }
+            Batch(config.taskKey(plan.runConfigurationId, entry.instanceId), entry, UUID.randomUUID().toString())
+        } else null
+        if (batch != null || grant != null || returning) {
+            val review = Review(plan, entry, digest, trigger)
+            if (returning) {
+                if (old == null || old.token !in acknowledged || old.review != review ||
+                    System.nanoTime() - old.created !in 0L..120_000_000_000L
+                ) return reject("确认已过期或任务已更改，请重新核对后启动。")
+            } else {
+                val token = ConfirmToken(TOKEN + UUID.randomUUID())
+                pending = Pending(review, token, System.nanoTime())
+                val prompt = buildString {
+                    appendLine(task.label)
+                    if (exchange) {
+                        appendLine("本次最多兑换 $limit 个风暴罐，将消耗最多 ${limit * 10} 个绿方块。")
+                        appendLine("最多 ${9 + limit} 场。先使用已有库存（最多 9 个），清零后每批最多兑换 9 个。")
+                    }
+                    appendLine(task.refillSummary(refill, apples))
+                    if (batch != null) {
+                        appendLine("本批最多 999 场，总目标 ${entry.largeGoal()} 场。")
+                        appendLine("全部完成后可带入剩余 ${batch.remaining} 场，下一批需要重新确认。")
+                    }
+                    if (fixed) appendLine("方案 $name")
+                    append("只授权这一次，是否立即启动？")
+                }
+                return Admission(plan, stop = RunLaunchResult.NeedsConfirmation(token, uiTextFromProject(prompt)))
+            }
+        }
+        val tasks = if (payload == null) plan.tasks else {
+            val addition = buildJsonObject {
+                putJsonObject(GRAND) { putJsonObject("attach") { put("grand_payload", payload) } }
+            }
+            listOf(task.copy(pipelineOverrides = task.pipelineOverrides + addition))
+        }
+        val env = (plan.piEnv - GRANT - BATCH_ID).toMutableMap()
+        if (grant != null) env[GRANT] = grant.toString()
+        if (batch != null) env[BATCH_ID] = batch.receipt
+        return Admission(plan.copy(tasks = tasks, piEnv = env), batch)
+    }
+
+    suspend fun completed(batch: Batch, result: ExecutionResult): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val file = File(piRoot(), "log/maafgo-batch-${batch.receipt}.ok")
+            val full = file.isFile && file.length() == 3L && file.readText() == "999"
+            file.delete()
+            full && result is ExecutionResult.Completed && result.taskResults.singleOrNull()?.success == true
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            false
+        }
+    }
+}

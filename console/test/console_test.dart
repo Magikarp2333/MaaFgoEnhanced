@@ -171,12 +171,33 @@ void main() {
     expect(a.log, isEmpty);
   });
 
+  for (final formation in [true, false]) {
+    testWidgets('Library uses the explicit purpose, formation=$formation', (
+      t,
+    ) async {
+      final a = Agent();
+      await start(t, a);
+      await t.enterText(find.byType(TextField).first, '17');
+      if (!formation) await click(t, '仅编队');
+      await click(t, '方案库');
+      await click(t, formation ? '仅编队' : '用于周回');
+      expect(a.log.where((e) => e.$1 == 'preview_job'), isEmpty);
+      await click(t, '预检任务');
+      final request = a.log.singleWhere((e) => e.$1 == 'preview_job').$2;
+      expect(request['name'], '甲.json');
+      expect(request['kind'], formation ? 'formation' : 'battle');
+      expect(request['options']['count'], formation ? null : 17);
+      expect(a.log.where((e) => e.$1 == 'start_job'), isEmpty);
+    });
+  }
+
   testWidgets('Choose project, type a count and explicitly confirm once', (
     t,
   ) async {
     final a = Agent();
     await start(t, a);
     await click(t, '选择方案');
+    expect(find.textContaining('选择方案  ·  同关周回'), findsOneWidget);
     await click(t, '甲');
     await t.enterText(find.byType(TextField).first, '17');
     await click(t, '预检任务');

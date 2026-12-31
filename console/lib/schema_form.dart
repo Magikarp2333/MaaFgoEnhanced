@@ -33,6 +33,7 @@ const fieldLabels = <String, String>{
   'costLimit': 'COST 上限',
   'maxAP': '自然 AP 上限',
   'maxStormPods': '冠位强制消耗风暴罐上限',
+  'stormPodExchange': '风暴罐兑换上限',
   'questId': '关卡 ID',
   'phase': '关卡小节',
   'maxTrials': '试算次数上限',
@@ -224,7 +225,7 @@ List<Json> alternatives(Json spec) {
 }
 
 Object? seedValue(Json spec) {
-  if (spec.containsKey('default')) return spec['default'];
+  if (spec.containsKey('default')) return _copyField(spec['default']);
   final choices = alternatives(spec);
   if (choices.any((v) => v['type'] == 'null')) return null;
   final s = choices.first;
@@ -239,6 +240,18 @@ Object? seedValue(Json spec) {
     _ => '',
   };
 }
+
+// A partially typed number is immutable but not JSON-serializable. Only the
+// mutable containers need to be copied while the form stays in memory.
+dynamic _copyField(dynamic value) => switch (value) {
+  Json map => <String, dynamic>{
+    for (final e in map.entries) e.key: _copyField(e.value),
+  },
+  List list => <dynamic>[for (final item in list) _copyField(item)],
+  _ => value,
+};
+
+Json copyFormFields(Json values) => _copyField(values) as Json;
 
 Json initialValues(Json schema) {
   final fields = schema['properties'] as Json? ?? {};

@@ -270,11 +270,131 @@ String elapsed(Json data) {
   return s >= 60 ? '${s ~/ 60} 分 ${s % 60} 秒' : '$s 秒';
 }
 
-class RunTile extends StatelessWidget {
-  const RunTile(this.item, {super.key});
-  final Json item;
+/// A pause file only requests a pause. The runner acknowledges it in the
+/// battle loop or between project steps. Neither receipt survives a run change.
+class LiveRun {
+  LiveRun(Workspace w, {this.refreshedAt, bool offline = false})
+    : device = w.device,
+      data =
+          w.progress['runId'] == w.device['runId'] &&
+              (w.progress['instance'] == null ||
+                  w.progress['instance'] == w.alias)
+          ? w.progress
+          : const {},
+      stale =
+          offline ||
+          refreshedAt != null &&
+              DateTime.now().difference(refreshedAt) >
+                  const Duration(seconds: 12);
+
+  final Json device, data;
+  final DateTime? refreshedAt;
+  final bool stale;
+
+  bool get ending =>
+      device['status'] == 'stopping' ||
+      device['cleanupPending'] == true ||
+      data['status'] == 'stopping' ||
+      data['cleanupPending'] == true ||
+      const {'completed', 'failed', 'stopped'}.contains(data['status']);
+  bool get unavailable => stale || device['runId'] == null || data.isEmpty;
+  bool get requested => data['pauseRequested'] == true;
+  bool get acknowledged =>
+      data['progress']?['paused'] == true ||
+      data['progress']?['stepPaused'] == true;
+  bool get canPause => !const {'formation', 'inventory'}.contains(data['kind']);
+  bool get resuming => !requested && acknowledged;
+  String get button => requested
+      ? acknowledged
+            ? '继续'
+            : '撤回暂停请求'
+      : '暂停';
+  String get label {
+    if (ending) return '正在结束任务';
+    if (unavailable) return stale ? '状态已过期' : '正在核对任务状态';
+    if (requested) return acknowledged ? '已暂停' : '等待安全暂停点';
+    if (resuming) return '正在继续任务';
+    if (device['status'] == 'running' && data['kind'] == 'battle') {
+      return '正在战斗';
+    }
+    return stateOf(device);
+  }
+
+  String get refreshNote {
+    final time = refreshedAt;
+    if (time == null) return '尚未取得本次任务的状态，请等待刷新';
+    return '最后刷新 ${clockText(time.millisecondsSinceEpoch / 1000)}:${time.second.toString().padLeft(2, '0')} · 请等待最新回执';
+  }
+}
+
+/// A run list flattens progress, while status and history details nest it.
+class StormProgress extends StatelessWidget {
+  const StormProgress(this.run, {this.compact = false, super.key});
+  final Json run;
+  final bool compact;
+
+  static const reasons = {
+    'storm_depleted': '风暴罐已用完，商店已售罄',
+    'storm_limit': '已达到本批风暴罐兑换上限',
+    'storm_prisms_low': '绿方块不足，已停止兑换',
+    'storm_ap_low': 'AP 不足，已停止兑换',
+    'storm_check_failed': '风暴罐核验失败，请核对库存和商店余量',
+    'storm_exchange_unconfirmed': '兑换结果待核实',
+  };
+
+  static bool applies(Json run) {
+    final Json p = run['progress'] ?? run;
+    return run.containsKey('stormPodExchange') ||
+        p.containsKey('stormPodsBought') ||
+        p.containsKey('stormPending') ||
+        reasons.containsKey(p['stopReason'] ?? run['stopReason']);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final Json p = run['progress'] ?? run;
+    final done = p['completed'] ?? run['completed'] ?? '—';
+    final limit = run['stormPodExchange'];
+    final reason = p['stopReason'] ?? run['stopReason'];
+    final pending = p['stormPending'] ?? 0;
+    String stock(String field) => p[field] == null ? '未知' : '${p[field]} 个';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '自动清罐 · 已完成 $done 场 · 上限 ${run['requested'] ?? '—'} 场',
+          style: compact ? caption : strong,
+        ),
+        if (!compact) ...[
+          Text(
+            '已确认兑换 ${p['stormPodsBought'] ?? '—'} 个'
+            '${limit == null ? '' : '（上限 $limit 个）'} · 已消耗 ${p['manaPrismsSpent'] ?? '—'} 绿方块',
+            style: caption,
+          ),
+          Text(
+            '风暴罐库存 ${stock('stormPodsRemaining')} · 商店余量 ${stock('stormShopRemaining')}',
+            style: caption,
+          ),
+        ],
+        if (pending > 0 || reason == 'storm_exchange_unconfirmed')
+          Text(
+            '${pending > 0 ? '$pending 个风暴罐' : ''}兑换结果待核实，请勿重试。请核对库存和绿方块余额。',
+            style: strong.copyWith(color: bad),
+          )
+        else if (reason != null)
+          Text('停止原因  ${reasons[reason] ?? reason}', style: caption),
+      ],
+    );
+  }
+}
+
+class RunTile extends StatelessWidget {
+  const RunTile(this.item, {this.onOpen, super.key});
+  final Json item;
+  final VoidCallback? onOpen;
+  @override
+  Widget build(BuildContext context) {
+    final storm = StormProgress.applies(item);
     final ok = item['status'] == 'completed',
         failed = item['status'] == 'failed';
     final color = ok
@@ -288,37 +408,43 @@ class RunTile extends StatelessWidget {
     ].join('   ·   ');
     return Tile(
       padding: 8,
-      tap: () => showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(kindName(item['kind'])),
-          scrollable: true,
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(titleOf(item), style: strong),
-              gap,
-              Pill(labelOf(item['status']), color: color),
-              gap,
-              Text(info),
-              if (item['requested'] != null)
-                Text('已完成  ${item['completed'] ?? '—'} / ${item['requested']}'),
-              if (item['stopReason'] != null)
-                Text('停止原因  ${item['stopReason']}'),
-              const Divider(height: 28),
-              Text('运行编号', style: caption),
-              SelectableText(item['runId'] ?? '—'),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('关闭'),
+      tap:
+          onOpen ??
+          () => showDialog<void>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: Text(kindName(item['kind'])),
+              scrollable: true,
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(titleOf(item), style: strong),
+                  gap,
+                  Pill(labelOf(item['status']), color: color),
+                  gap,
+                  Text(info),
+                  if (storm)
+                    StormProgress(item)
+                  else if (item['requested'] != null)
+                    Text(
+                      '已完成  ${item['completed'] ?? '—'} / ${item['requested']}',
+                    ),
+                  if (!storm && item['stopReason'] != null)
+                    Text('停止原因  ${item['stopReason']}'),
+                  const Divider(height: 28),
+                  Text('运行编号', style: caption),
+                  SelectableText(item['runId'] ?? '—'),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('关闭'),
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
+          ),
       child: Row(
         children: [
           Container(
@@ -356,6 +482,7 @@ class RunTile extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
+                if (storm) StormProgress(item, compact: true),
               ],
             ),
           ),
@@ -391,14 +518,30 @@ class Blank extends StatelessWidget {
 }
 
 class FilterField extends StatelessWidget {
-  const FilterField(this.hint, this.onChanged, {super.key});
+  const FilterField(
+    this.hint,
+    this.onChanged, {
+    this.controller,
+    this.onClear,
+    super.key,
+  });
   final String hint;
   final ValueChanged<String> onChanged;
+  final TextEditingController? controller;
+  final VoidCallback? onClear;
   @override
   Widget build(BuildContext context) => TextField(
+    controller: controller,
     onChanged: onChanged,
     decoration: InputDecoration(
       prefixIcon: const Icon(Icons.search_rounded),
+      suffixIcon: onClear == null
+          ? null
+          : IconButton(
+              tooltip: '清除筛选',
+              onPressed: onClear,
+              icon: const Icon(Icons.clear),
+            ),
       hintText: hint,
     ),
   );

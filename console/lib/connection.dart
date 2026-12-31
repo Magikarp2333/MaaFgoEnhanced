@@ -116,6 +116,18 @@ Future<bool> editProfiles(
   Future<void> Function(File) validate, {
   AdbQuery? queryAdb,
 }) async {
+  const key = 'connection-profiles';
+  String scope() => jsonEncode([
+    file.absolute.path,
+    w.alias,
+    w.inventory['account']?['tag'],
+    w.device['projectRoot'],
+    w.device['layer'],
+    w.device['device'],
+    w.device['avd'],
+    w.device['window'],
+  ]);
+  final identity = scope();
   final original = _source(file);
   final profileData = original != null
       ? jsonDecode(original) as Json
@@ -129,11 +141,38 @@ Future<bool> editProfiles(
           ],
           'maxParallel': 1,
         };
-  final profiles = rows(profileData['instances']).toList();
-  int parallel = profileData['maxParallel'] ?? 1;
+  final cached = w.transientForms[key];
+  final stale =
+      cached != null &&
+      (cached['scope'] != identity || cached['source'] != original);
+  if (stale) w.transientForms.remove(key);
+  final draft = w.transientForms[key];
+  final profiles = rows((draft ?? profileData)['instances']).toList();
+  int parallel = draft?['maxParallel'] ?? profileData['maxParallel'] ?? 1;
+  // Keep unfinished input separate from the validated rows, even when it
+  // contains a duplicate alias. The empty key denotes a new profile.
+  final editors = Map<String, Json>.from(draft?['editors'] ?? {});
+  void remember() {
+    if (scope() != identity) return;
+    if (editors.isEmpty &&
+        parallel == (profileData['maxParallel'] ?? 1) &&
+        jsonEncode(profiles) == jsonEncode(profileData['instances'])) {
+      w.transientForms.remove(key);
+      return;
+    }
+    w.transientForms[key] = {
+      'scope': identity,
+      'source': original,
+      'instances': profiles,
+      'maxParallel': parallel,
+      'editors': editors,
+    };
+  }
+
   if (!context.mounted) return false;
   return await panel<bool>(context, '连接设置', (ctx, update, run) {
         Future<void> change([int? index, bool detect = false]) async {
+          final id = index == null ? '' : profiles[index]['alias'] as String;
           final result = await _profileEditor(
             ctx,
             file.parent,
@@ -141,14 +180,26 @@ Future<bool> editProfiles(
             index,
             queryAdb: queryAdb,
             detect: detect,
+            draft: editors[id],
+            onDraft: (value) {
+              if (value == null) {
+                editors.remove(id);
+              } else {
+                editors[id] = value;
+              }
+              remember();
+            },
           );
-          if (result == null || !ctx.mounted) return;
+          if (!ctx.mounted) return;
           update(() {
+            if (result == null) return;
+            editors.remove(id);
             if (index == null) {
               profiles.add(result);
             } else {
               profiles[index] = result;
             }
+            remember();
           });
         }
 
@@ -161,19 +212,30 @@ Future<bool> editProfiles(
           );
           if (!accepted || !ctx.mounted) return;
           update(() {
+            editors.remove(profiles[i]['alias']);
             profiles.removeAt(i);
             if (parallel > profiles.length) parallel = profiles.length;
+            remember();
           });
         }
 
         Future<void> save() async {
+          void checkBinding() {
+            if (scope() != identity || _source(file) != original) {
+              throw const FormatException('连接配置或当前设备已变化，请重新打开设置并核对。');
+            }
+          }
+
+          checkBinding();
           final doc = <String, dynamic>{
             'instances': profiles,
             'maxParallel': parallel,
           };
           final saved = await saveProfiles(file, original, doc, validate, () async {
             if (!ctx.mounted) return false;
-            return await sheet<bool>(
+            checkBinding();
+            final confirmed =
+                await sheet<bool>(
                   ctx,
                   '连接预检通过',
                   (c, _) => stack([
@@ -213,11 +275,41 @@ Future<bool> editProfiles(
                   width: 620,
                 ) ??
                 false;
+            if (!confirmed || !ctx.mounted) return false;
+            checkBinding();
+            return true;
           });
-          if (saved && ctx.mounted) Navigator.pop(ctx, true);
+          if (saved) {
+            w.transientForms.remove(key);
+            if (ctx.mounted) Navigator.pop(ctx, true);
+          }
         }
 
         return stack([
+          if (stale)
+            Text(
+              '连接配置或设备已变化，已跳过旧暂存，请核对当前列表。',
+              style: caption.copyWith(color: amber),
+            ),
+          if (w.transientForms.containsKey(key))
+            Text(
+              '${draft != null ? '已恢复暂存' : '更改已暂存'}，尚未保存。关闭可在本次会话继续，取消将放弃全部更改。',
+              style: caption.copyWith(color: amber),
+            ),
+          if (editors.isNotEmpty) ...[
+            Text('请先将以下编辑应用到列表，或进入编辑后取消。', style: strong),
+            flow([
+              for (final id in editors.keys)
+                action(
+                  id.isEmpty ? '继续新增实例' : '继续编辑 $id',
+                  () => change(
+                    id.isEmpty
+                        ? null
+                        : profiles.indexWhere((row) => row['alias'] == id),
+                  ),
+                ),
+            ]),
+          ],
           Text(
             w.device['sharedRuntime'] == true
                 ? '当前实例共用主工程的 Agent 和运行资源，配置与 BOX 单独保存。'
@@ -227,9 +319,15 @@ Future<bool> editProfiles(
           flow([
             SizedBox(
               width: 174,
-              child: chooseField<int>('最大并行数', parallel, {
-                for (int i = 1; i <= profiles.length; i++) i: '$i 个实例',
-              }, (v) => update(() => parallel = v)),
+              child: chooseField<int>(
+                '最大并行数',
+                parallel,
+                {for (int i = 1; i <= profiles.length; i++) i: '$i 个实例'},
+                (v) => update(() {
+                  parallel = v;
+                  remember();
+                }),
+              ),
             ),
             action(
               '新增实例',
@@ -277,7 +375,15 @@ Future<bool> editProfiles(
                 ],
               ),
             ),
-          footer(ctx, '预检配置', () => run(save)),
+          footer(
+            ctx,
+            '预检配置',
+            editors.isEmpty ? () => run(save) : null,
+            onCancel: () {
+              w.transientForms.remove(key);
+              Navigator.pop(ctx);
+            },
+          ),
         ]);
       }, width: 700) ??
       false;
@@ -290,13 +396,16 @@ Future<Json?> _profileEditor(
   int? index, {
   AdbQuery? queryAdb,
   bool detect = false,
+  required Json? draft,
+  required ValueChanged<Json?> onDraft,
 }) {
   final mac = defaultTargetPlatform == TargetPlatform.macOS;
-  final current = index == null ? <String, dynamic>{} : profiles[index];
+  final saved = index == null ? <String, dynamic>{} : profiles[index];
+  final current = draft ?? saved;
   String alias = current['alias'] ?? '',
       root = current['root'] ?? '',
       layer = current['layer'] ?? 'cn',
-      mode = detect ? 'adb' : _method(current),
+      mode = current['mode'] ?? (detect ? 'adb' : _method(current)),
       adb = current['adb'] ?? '',
       device = current['device'] ?? '',
       capture = current['capture'] ?? (mac ? 'RawWithGzip' : 'Default'),
@@ -305,7 +414,20 @@ Future<Json?> _profileEditor(
   String? error, avd = current['avd'];
   bool autoReconnect = current['autoReconnect'] == true;
   int bindingVersion = 0;
-  final others = profiles.where((row) => row != current);
+  final others = profiles.where((row) => row != saved);
+  void remember() => onDraft({
+    'alias': alias,
+    'root': root,
+    'layer': layer,
+    'mode': mode,
+    'adb': adb,
+    'device': device,
+    'avd': avd,
+    'capture': capture,
+    'input': input,
+    'window': window,
+    'autoReconnect': autoReconnect,
+  });
   String? owner(String serial, String? name) {
     for (final row in others) {
       if ((row['device'] != null &&
@@ -318,11 +440,16 @@ Future<Json?> _profileEditor(
   }
 
   return sheet<Json>(context, index == null ? '新增实例' : '编辑实例', (ctx, update) {
+    void change(VoidCallback mutate) {
+      update(mutate);
+      remember();
+    }
+
     void manual({String? path, String? serial}) {
       final nextPath = path?.trim() ?? adb;
       final nextSerial = serial?.trim() ?? device;
       if (nextPath == adb && nextSerial == device) return;
-      update(() {
+      change(() {
         adb = nextPath;
         device = nextSerial;
         avd = null;
@@ -399,14 +526,19 @@ Future<Json?> _profileEditor(
     }
 
     return stack([
-      line(
-        '实例标识',
-        alias,
-        (v) => alias = v.trim(),
-        key: const ValueKey('alias'),
+      Text(
+        '${draft == null ? '' : '已恢复上次输入。'}关闭会暂存输入，取消会放弃本条编辑。应用到列表后仍需预检并确认保存。',
+        style: caption,
       ),
-      line('实例目录', root, (v) => root = v.trim(), key: const ValueKey('root')),
-      chooseField('区服', layer, _layers, (v) => update(() => layer = v)),
+      line('实例标识', alias, (v) {
+        alias = v.trim();
+        remember();
+      }, key: const ValueKey('alias')),
+      line('实例目录', root, (v) {
+        root = v.trim();
+        remember();
+      }, key: const ValueKey('root')),
+      chooseField('区服', layer, _layers, (v) => change(() => layer = v)),
       chooseField(
         '连接方式',
         mode,
@@ -416,7 +548,7 @@ Future<Json?> _profileEditor(
                 (!mac || entry.key != 'desktop' || mode == 'desktop'))
               entry.key: entry.value,
         },
-        (v) => update(() {
+        (v) => change(() {
           mode = v;
           error = null;
         }),
@@ -426,7 +558,7 @@ Future<Json?> _profileEditor(
         if (queryAdb != null)
           action(
             '查找模拟器',
-            () => update(() => mode = 'adb'),
+            () => change(() => mode = 'adb'),
             icon: Icons.devices,
           ),
       ],
@@ -438,7 +570,16 @@ Future<Json?> _profileEditor(
           style: caption,
         ),
       if (mode == 'window')
-        digits('macOS 窗口编号', window, (v) => window = v, length: 12, width: 200),
+        digits(
+          'macOS 窗口编号',
+          window,
+          (v) {
+            window = v;
+            remember();
+          },
+          length: 12,
+          width: 200,
+        ),
       if (mode == 'adb') ...[
         if (queryAdb != null)
           AdbPicker(
@@ -448,7 +589,7 @@ Future<Json?> _profileEditor(
             device: device,
             avd: avd,
             owner: owner,
-            select: (path, row) => update(() {
+            select: (path, row) => change(() {
               adb = path;
               device = row['serial'];
               avd = row['avd'];
@@ -462,7 +603,7 @@ Future<Json?> _profileEditor(
             }),
           ),
         if (adb.isNotEmpty &&
-            adb == current['adb'] &&
+            adb == saved['adb'] &&
             !File(p.join(base.path, adb)).existsSync())
           Text(
             '原 ADB 程序已不可用，请更新路径或切换到仅预览。',
@@ -488,23 +629,31 @@ Future<Json?> _profileEditor(
           value: autoReconnect,
           onChanged: adb.isEmpty || device.isEmpty
               ? null
-              : (v) => update(() => autoReconnect = v),
+              : (v) => change(() => autoReconnect = v),
         ),
         chooseField(
           '截图通道',
           capture,
           captureChannels,
-          (v) => update(() => capture = v),
+          (v) => change(() => capture = v),
         ),
         chooseField(
           '输入通道',
           input,
           inputChannels,
-          (v) => update(() => input = v),
+          (v) => change(() => input = v),
         ),
       ],
       if (error != null) Text(error!, style: caption.copyWith(color: bad)),
-      footer(ctx, '应用到列表', apply),
+      footer(
+        ctx,
+        '应用到列表',
+        apply,
+        onCancel: () {
+          onDraft(null);
+          Navigator.pop(ctx);
+        },
+      ),
     ]);
   }, width: 580);
 }

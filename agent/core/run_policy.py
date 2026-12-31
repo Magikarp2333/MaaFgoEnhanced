@@ -49,6 +49,7 @@ class RunPolicy:
     project: Path | None = None
     digest: str = ""
     refill_reserves: dict = field(default_factory=dict)
+    storm_exchange: dict | None = None
 
     def verify(self):
         if self.project:
@@ -98,16 +99,35 @@ def load_policy(param, root=ROOT, *, policy_type=RunPolicy):
     # A native MCP child is bound to the file and exact permissions that were previewed.
     # Never pick up extra allowances while the controller is connecting.
     folder = os.environ.get("MAAFGO_PROGRESS_DIR")
-    if folder and (Path(folder) / "policy.json").is_file():
-        snapshot = json.loads((Path(folder) / "policy.json").read_text("utf-8"))
+    snapshot_file = Path(folder) / "policy.json" if folder else None
+    exchange = None
+    if snapshot_file and snapshot_file.is_file():
+        snapshot = json.loads(snapshot_file.read_text("utf-8"))
+        exchange = snapshot.get("stormExchange")
         _require(snapshot["name"] == file.name and snapshot["hash"] == hashlib.sha256(file.read_bytes()).hexdigest()
                  and json.dumps(snapshot["policy"]) == json.dumps(data), "作业或资源额度已改变，请重新预览")
         if data is not None:
             parse_policy(data, file, policy_type=policy_type)
+        from .device import is_android
+        if is_android() and param.get("farm_strict") is True:
+            from .android_session import verify_snapshot
+            verify_snapshot(file, snapshot)
+            if data is None:
+                apples = snapshot.get("androidApples", {})
+                _require(isinstance(apples, dict) and set(apples) <= {"gold", "silver", "copper", "blue"}
+                         and all(_in_range(n, 0, 9999) for n in apples.values()), "手机苹果上限无效")
+                data = {"sha256": snapshot["hash"], "refills": apples}
+        else:
+            _require("androidApples" not in snapshot, "不能跨平台复用手机授权")
         data = restrict_policy(data, snapshot["limits"], snapshot["hash"])
+    elif param.get("farm_strict") is True:
+        # A saved local cap alone is never permission to use apples in a farm job.
+        raise ValueError("自动配队缺少本次任务额度，请重新预览")
     if data is None:
         return None
-    return parse_policy(data, file, policy_type=policy_type)
+    policy = parse_policy(data, file, policy_type=policy_type)
+    policy.storm_exchange = exchange
+    return policy
 
 
 def read_settings(path):

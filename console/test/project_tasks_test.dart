@@ -394,6 +394,83 @@ void main() {
       expect(workspace.projectDraft.single['options'], {mode: 'custom'});
     },
   );
+  testWidgets(
+    'Closing a step preserves a detached draft that follows the original step',
+    (t) async {
+      await t.pumpWidget(
+        MaterialApp(
+          theme: consoleTheme(),
+          home: Scaffold(body: ProjectTasks(workspace, preview: (_) async {})),
+        ),
+      );
+      await t.pumpAndSettle();
+      Future<void> close() async {
+        await t.tap(find.byType(CloseButton).last);
+        await t.pumpAndSettle();
+      }
+
+      String field() =>
+          t.widget<TextField>(find.byType(TextField).last).controller!.text;
+      await _click(t, '倒计时');
+      await t.enterText(find.byType(TextFormField).last, '20');
+      await close();
+      expect(workspace.projectDraft, isEmpty);
+      await _click(t, '倒计时');
+      expect(field(), '20');
+      await _click(t, '加入组合');
+      final original = workspace.projectDraft.single;
+      expect(workspace.stepInputs, isEmpty);
+      Future<void> operate(int index, String action) async {
+        await t.tap(find.byTooltip('操作第 $index 步'));
+        await t.pumpAndSettle();
+        await _click(t, action);
+      }
+
+      await operate(1, '修改参数');
+      await t.enterText(find.byType(TextFormField).last, '7');
+      await close();
+      expect(original['options']['__MXU_SLEEP_OPTION__'], '20');
+      await operate(1, '复制步骤');
+      await operate(2, '上移');
+      await operate(1, '修改参数');
+      expect(field(), '20');
+      await _click(t, '取消');
+      await operate(2, '修改参数');
+      expect(field(), '7');
+      await _click(t, '取消');
+      expect(workspace.stepInputs, isEmpty);
+      expect(original['options']['__MXU_SLEEP_OPTION__'], '20');
+    },
+  );
+
+  testWidgets('search and list agree across layouts and clear together', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1180, 780);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: consoleTheme(),
+        home: Scaffold(body: ProjectTasks(workspace, preview: (_) async {})),
+      ),
+    );
+    await t.pumpAndSettle();
+    final field = find.widgetWithText(TextField, '搜索任务或用途');
+    await t.enterText(field, '  新任务49 ');
+    for (final width in [600.0, 1180.0, 600.0]) {
+      t.view.physicalSize = Size(width, 780);
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(field).controller!.text, '  新任务49 ');
+      expect(find.text('新任务49'), findsOneWidget);
+      expect(find.text('未发布任务'), findsNothing);
+    }
+    await t.tap(find.byTooltip('清除筛选'));
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(field).controller!.text, isEmpty);
+    expect(find.text('未发布任务'), findsOneWidget);
+  });
+
   for (final width in [360.0, 1180.0]) {
     testWidgets('compose, clone, reorder, edit and preview at $width', (
       t,

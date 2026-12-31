@@ -21,9 +21,24 @@ Map<Task, (IconData, Color)> get taskIcons => {
   Task.formation: (Icons.people_outline_rounded, sea),
 };
 
+String _exchangeNote(int? limit) {
+  const rule = '单次任务最多兑换 ${StormPodExchange.maxExchange} 个，按实际余量兑换，不跨月。';
+  if (limit != null && limit < StormPodExchange.maxExchange) {
+    return '$rule若商店余量超过 $limit 个，本批会在售罄前停止。';
+  }
+  return '$rule商店售罄且库存用完即停止。';
+}
+
 class Configure extends StatefulWidget {
-  const Configure(this.workspace, this.preview, {this.onResources, super.key});
+  const Configure(
+    this.workspace,
+    this.preview, {
+    this.onResources,
+    this.onGuardedChange,
+    super.key,
+  });
   final VoidCallback? onResources;
+  final void Function(String, Object)? onGuardedChange;
   final Workspace workspace;
   final VoidCallback? preview;
   @override
@@ -34,13 +49,22 @@ class _ConfigureState extends State<Configure> {
   Workspace get w => widget.workspace;
   Draft get draft => w.draft;
 
+  @override
+  void dispose() {
+    w.clearExchange();
+    super.dispose();
+  }
+
   Future<void> choose() async {
-    final item = await pickProject(context, w);
+    final item = await pickProject(
+      context,
+      w,
+      purpose: draft.task == Task.formation ? '仅编队' : '同关周回',
+    );
     if (item != null && mounted) {
       setState(() {
         if (w.limitsFor(item) == null) w.clearLimits();
-        if (draft.project != null) draft.useCurrent = false;
-        draft.project = item['name'];
+        draft.chooseProject(item['name']);
       });
     }
   }
@@ -84,10 +108,92 @@ class _ConfigureState extends State<Configure> {
         onChanged: change,
       );
 
+  Widget grandCost(Json stage) {
+    final count = draft.count;
+    final ap = stage['ap'] * count;
+    final pods = stage['stormPods'] * count;
+    final key = w.formKey('battle', quick: true);
+    final limit = w.forms[key]?['maxStormPods'] ?? 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('本批最多 $ap AP · 需 $pods 个风暴罐', style: strong),
+        if (pods > 0) ...[
+          Text('苹果只补 AP，风暴罐请核对游戏库存。', style: caption),
+          Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '本批风暴罐上限 $limit 个',
+                style: caption.copyWith(color: limit < pods ? amber : sea),
+              ),
+              if (limit != pods)
+                TextButton(
+                  onPressed: widget.preview == null
+                      ? null
+                      : () => setState(() => setQuickStormLimit(w, pods)),
+                  child: Text('上限设为 $pods 个'),
+                ),
+              if (limit != 0)
+                TextButton(
+                  onPressed: widget.preview == null
+                      ? null
+                      : () => setState(() => setQuickStormLimit(w, 0)),
+                  child: const Text('取消用罐'),
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget exchangeBudget(Json stage, StormPodExchange exchange) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextFormField(
+          key: const ValueKey('storm-pod-exchange'),
+          initialValue: exchange.text,
+          selectAllOnFocus: true,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: '本批最多兑换（个）',
+            errorText: exchange.valid
+                ? null
+                : '请输入 1 至 ${StormPodExchange.maxExchange} 的整数',
+          ),
+          onChanged: (text) => setState(() => exchange.text = text),
+        ),
+        gap,
+        if (exchange.valid) ...[
+          Text(
+            '最多 ${exchange.runs} 场 · ${exchange.runs * stage['ap']} AP · ${exchange.runs} 个风暴罐',
+            style: strong,
+          ),
+          Text(
+            '每罐 ${StormPodExchange.price} 绿方块，最多消耗 ${exchange.cost} 绿方块。',
+            style: strong.copyWith(color: amber),
+          ),
+        ],
+        Text(
+          '先用完现有库存（最多 ${StormPodExchange.capacity} 个）。${_exchangeNote(exchange.valid ? exchange.quantity : null)}',
+          style: caption,
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final task = draft.task;
     final project = w.selected;
+    final Json? stage = task == Task.battle && project != null
+        ? project['grandStage']
+        : null;
+    final picking = task.usesProject && project == null;
+    final exchange = w.exchange;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -114,7 +220,9 @@ class _ConfigureState extends State<Configure> {
             ),
             if (task == Task.battle) gap,
           ],
-          if (task == Task.battle) ...[
+          if (stage != null)
+            Text('冠位固定方案 · 自动编队 · 满绊停止', style: caption)
+          else if (task == Task.battle) ...[
             selector(
               '编队方式',
               draft.useCurrent
@@ -134,12 +242,37 @@ class _ConfigureState extends State<Configure> {
             ),
           ],
         ],
-        if (task.hasCount) ...[
+        if (w.canExchange)
+          SwitchListTile.adaptive(
+            title: Text('自动清空风暴罐', style: strong),
+            subtitle: Text('库存用完后可用绿方块兑换，仅限本批', style: caption),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            value: exchange != null,
+            onChanged: widget.preview == null
+                ? null
+                : (enabled) =>
+                      setState(enabled ? w.enableExchange : w.clearExchange),
+          ),
+        if (exchange != null)
+          exchangeBudget(stage!, exchange)
+        else if (task.hasCount) ...[
           if (task.usesProject) const SizedBox(height: 10),
           RunCounter(
-            value: draft.count,
-            onChanged: (n) => setState(() => draft.count = n),
+            key: ValueKey((task, project?['hash'])),
+            target: draft.target,
+            remainder: task == Task.battle
+                ? w.completedRemainder(w.battleKey)
+                : null,
+            onChanged: (n) => setState(() {
+              if (task == Task.battle) w.forgetBatch(w.battleKey);
+              draft.countText = n;
+              if (task.guarded) {
+                widget.onGuardedChange?.call('count', draft.count);
+              }
+            }),
           ),
+          if (stage != null && draft.target.valid) ...[gap, grandCost(stage)],
         ],
         if (task == Task.battle) ...[
           gap,
@@ -174,20 +307,24 @@ class _ConfigureState extends State<Configure> {
         ],
         if (task.guarded) ...[
           gap,
-          selector('关前检查', draft.bond, bonds, (s) => draft.bond = s),
+          selector('关前检查', draft.bond, bonds, (s) {
+            draft.bond = s;
+            widget.onGuardedChange?.call('bond', s);
+          }),
         ],
         if (task == Task.scan)
           selector('扫描范围', draft.scope, scopes, (s) => draft.scope = s),
         if (w.directory.isNotEmpty) ...[
           const SizedBox(height: 8),
           flow([
-            if ((JobDirectory(w).schema(
-                      task.kind,
-                      quick: true,
-                      scanMode: 'import',
-                    )['properties']
-                    as Json)
-                .isNotEmpty)
+            if (exchange == null &&
+                (JobDirectory(w).schema(
+                          task.kind,
+                          quick: true,
+                          scanMode: 'import',
+                        )['properties']
+                        as Json)
+                    .isNotEmpty)
               TextButton.icon(
                 icon: const Icon(Icons.tune_rounded, size: 17),
                 onPressed: () async {
@@ -195,7 +332,9 @@ class _ConfigureState extends State<Configure> {
                   if (mounted) setState(() {});
                 },
                 label: Text(
-                  w.forms.containsKey(w.formKey(task.kind, quick: true))
+                  hasQuickDraft(w, task.kind)
+                      ? '更多参数 · 暂存未应用'
+                      : w.forms.containsKey(w.formKey(task.kind, quick: true))
                       ? '更多参数 · 已配置'
                       : '更多参数',
                 ),
@@ -215,6 +354,9 @@ class _ConfigureState extends State<Configure> {
             const SizedBox(width: 6),
             Expanded(
               child: Text(switch (task) {
+                Task.battle when exchange != null =>
+                  '请从国服终端首页开始。苹果只补 AP，兑换授权仅限本次。',
+                Task.battle when stage != null => '首场从目标助战页开始，连续出击时按本批额度补体。',
                 Task.battle =>
                   '${w.limitsFor(project) == null ? '仅用自然 AP' : '已设置本次额度'}，${w.forms[w.formKey('battle', quick: true)]?['stopOnBondMax'] == false ? '满绊停止已关闭' : '检测到满绊时停止'}',
                 Task.formation => '只调整当前队伍，不出击',
@@ -227,18 +369,26 @@ class _ConfigureState extends State<Configure> {
         SizedBox(
           width: double.infinity,
           child: FilledButton.icon(
-            onPressed: widget.preview == null
+            onPressed:
+                widget.preview == null ||
+                    !picking &&
+                        task.hasCount &&
+                        !(exchange?.valid ?? draft.target.valid)
                 ? null
-                : task.usesProject && project == null
+                : picking
                 ? choose
                 : widget.preview,
             icon: Icon(
-              task.usesProject && project == null
-                  ? Icons.folder_open_rounded
-                  : Icons.fact_check_outlined,
+              picking ? Icons.folder_open_rounded : Icons.fact_check_outlined,
               size: 20,
             ),
-            label: Text(task.usesProject && project == null ? '选择方案' : '预检任务'),
+            label: Text(
+              picking
+                  ? '选择方案'
+                  : exchange != null
+                  ? '预检任务'
+                  : draft.target.previewLabel,
+            ),
           ),
         ),
       ],
@@ -303,7 +453,16 @@ Future<Decision?> confirmPreview(
   final blockers = List<String>.from(plan['blockers'] ?? []);
   final labels = List<String>.from(plan['riskLabels'] ?? []);
   final steps = rows(plan['validation']?['steps']);
-  final grand = plan['policy']?['stormPodsRequired'] != null;
+  final Json policy = plan['policy'] ?? {};
+  final grand = policy['stormPodsRequired'] != null;
+  final requested = request['options']?['stormPodExchange'];
+  final exchanging = requested != null || StormPodExchange.requested(plan);
+  if (exchanging &&
+      (request['recovery'] != null ||
+          requested != policy['stormPodExchange'] ||
+          !w.matchesExchange(plan))) {
+    blockers.add('风暴罐兑换数量、费用或方案与本次授权不符，请返回任务中心重新预检。');
+  }
   final options = <String, dynamic>{
     ...?request['options'] as Json?,
     if (grand && kind == 'battle') 'stopOnBondMax': true,
@@ -368,6 +527,8 @@ Future<Decision?> confirmPreview(
               Text(
                 '$title${project
                     ? '  ·  ${steps.length} 步'
+                    : exchanging && plan['count'] != null
+                    ? '  ·  最多 ${plan['count']} 场'
                     : plan['count'] != null
                     ? '   ×  ${plan['count']}'
                     : ''}',
@@ -402,7 +563,12 @@ Future<Decision?> confirmPreview(
                       ? '沿用当前队伍'
                       : '手动编队',
                 ),
-                Text(policySummary(plan['policy'] ?? {}), style: strong),
+                Text(
+                  exchanging
+                      ? '本次补体  ·  ${policySummary(applePolicy(policy))}'
+                      : policySummary(policy),
+                  style: strong,
+                ),
                 if (options['stopOnBondMax'] == true) const Text('检测到满绊时停止'),
               ],
               if (recovering)
@@ -422,10 +588,28 @@ Future<Decision?> confirmPreview(
                 Text(
                   '关卡 ${options['questId']}  ${plan['validation']?['stage']?['name'] ?? ''}',
                 ),
-              if (grand)
+              if (exchanging && policy['stormPodExchange'] is int) ...[
+                Text(
+                  '自动清空风暴罐 · 本批最多消耗 ${policy['maxStormPods']} 个风暴罐'
+                  '${policy['apRequired'] == null ? '' : '、${policy['apRequired']} AP'}。',
+                  style: strong,
+                ),
+                Text(
+                  '库存用完才兑换，最多 ${policy['stormPodExchange']} 个，每个 ${StormPodExchange.price} 绿方块，最多消耗 ${policy['maxManaPrisms']} 绿方块。',
+                  style: strong.copyWith(color: amber),
+                ),
+                Text(_exchangeNote(policy['stormPodExchange']), style: caption),
+              ] else if (grand && !exchanging)
                 Text(
                   '本批强制消耗 ${plan['policy']['stormPodsRequired']} 个风暴罐，上限 ${options['maxStormPods']} 个。',
                   style: strong,
+                ),
+              if (plan['validation']?['grandBondForecast']
+                  case final Json forecast)
+                Text(
+                  '已按 ${forecast['runs']} 场重新估算羁绊，预计有效 ${forecast['effective']} 点。'
+                  '${forecast['overflow'] > 0 ? '预计会有成员提前满绊，实际可能提早停止。' : ''}',
+                  style: caption,
                 ),
               if (task == Task.scan && options['importScope'] == null)
                 Text(
@@ -434,11 +618,13 @@ Future<Decision?> confirmPreview(
                       : '请先进入游戏中的持有库页面。',
                   style: caption,
                 )
+              else if (exchanging)
+                Text('请从国服终端首页开始。', style: strong)
               else if (grand && kind == 'battle')
                 Text('请从目标冠位关卡的助战选择页开始。', style: caption)
               else if (task != null)
                 Text(task.hint, style: caption),
-              if (plan['effects'] != null)
+              if (!exchanging && plan['effects'] != null)
                 Text(
                   plan['effects'].toString().replaceAll(
                     'validation.steps',
@@ -498,7 +684,8 @@ Future<Decision?> confirmPreview(
               ] else ...[
                 gap,
                 Text('确认后将执行以上操作，请核对实例、账号和当前页面。', style: strong),
-                if (w.multi) Text('排队后有空位即自动启动，预检计划 5 分钟内有效。', style: caption),
+                if (w.multi && !exchanging)
+                  Text('排队后有空位即自动启动，预检计划 5 分钟内有效。', style: caption),
               ],
             ],
           ),
@@ -515,7 +702,7 @@ Future<Decision?> confirmPreview(
                   : null,
               child: const Text('确认风险并重新预检'),
             ),
-          if (ready && w.multi)
+          if (ready && w.multi && !exchanging)
             OutlinedButton(
               onPressed: () => Navigator.pop(ctx, Decision.queue),
               child: const Text('确认排队'),

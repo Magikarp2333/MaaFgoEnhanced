@@ -99,7 +99,7 @@ def job_forms():
     return {
         "battle": {"title": "同关周回", "project": "required",
                    "fields": ["count", "automatic", "useCurrentTeam", "stopOnBondMax",
-                              "supportRefreshInterval", "spectrumAlpha", "maxStormPods", "limits"]},
+                              "supportRefreshInterval", "spectrumAlpha", "maxStormPods", "stormPodExchange", "limits"]},
         "formation": {"title": "仅编队", "project": "required",
                       "fields": ["autoEquip", "substituteSupport"]},
         "weekly": {"title": "御主周常", "cn": True, "required": ["count", "maxAP"],
@@ -127,6 +127,8 @@ def job_options_schema(draft):
     props.update(maxAP={"type": "integer", "minimum": 1, "maximum": 99999},
                  maxStormPods={"type": "integer", "minimum": 0, "maximum": 999, "default": 0,
                                "description": "冠位钻研战本批强制消耗的风暴罐上限。默认不消耗。"},
+                 stormPodExchange={"type": "integer", "minimum": 1, "maximum": 40,
+                                   "description": "从国服终端清空冠位风暴罐。仅本次按每罐 10 绿方块授权的兑换个数上限，省略即禁用。count 和 maxStormPods 均须为 9 加本值。"},
                  questId={"type": "integer", "minimum": 1},
                  phase={"type": "integer", "minimum": 1, "maximum": 999},
                  maxWarId={"type": "integer", "minimum": 0, "maximum": 9999},

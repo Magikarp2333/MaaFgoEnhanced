@@ -163,9 +163,15 @@ Future<void> writeFile(
   BuildContext context,
   WorkshopModel m,
   String kind,
-  List<int> bytes,
-) async {
-  final file = await pickFile(context, m, kind, save: '${m.title}.$kind');
+  List<int> bytes, {
+  String? suggestedName,
+}) async {
+  final file = await pickFile(
+    context,
+    m,
+    kind,
+    save: suggestedName ?? '${m.title}.$kind',
+  );
   if (file == null) return;
   if (!file.path.toLowerCase().endsWith('.$kind')) {
     throw FormatException('请选择 .$kind 文件');
@@ -247,6 +253,26 @@ const labels = {
   'score': '评分',
   'refills': '补充 AP',
   'refillReserves': '保留苹果',
+  'stormPodExchange': '风暴罐兑换上限',
+  'stormPodsBought': '已确认兑换风暴罐',
+  'manaPrismsSpent': '已消耗绿方块',
+  'stormPodsRemaining': '风暴罐库存',
+  'stormShopRemaining': '商店余量',
+  'stormPending': '待核实的兑换数量',
+  'maxManaPrisms': '绿方块消耗上限',
+  'stormPodsRequired': '本批风暴罐用量',
+  'maxStormPods': '风暴罐消耗上限',
+  'apRequired': '本批 AP 上限',
+  'grandBondForecast': '本批冠位羁绊预估',
+  'unknownCapSlots': '距满绊点数未知的位置',
+  'frontSupportPercent': '前排助战加成百分比',
+  'firstEffective': '首场有效羁绊',
+  'firstRun': '首场羁绊',
+  'bondBase': '基础羁绊',
+  'runs': '场次',
+  'gross': '总羁绊',
+  'effective': '有效羁绊',
+  'overflow': '溢出羁绊',
   'flameLimits': '位置上限',
   'flames': '梦火目标',
   'seals': '令咒',

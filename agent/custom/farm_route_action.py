@@ -1,4 +1,4 @@
-"""Desktop-only checkpoints for the lease-bound CN farm runner."""
+"""Shared CN Grand navigation and desktop-only farm runner checkpoints."""
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ from maa.pipeline import JOCR
 from box_friend import FriendCheck
 from box_scan_action import ROOT, ScanBox
 from box_tour import SORT, Tour
+from core.device import is_android
 from interlude_recognition import _ocr_items
 from mission_solver.data_loader import weekly_entry
 from mission_solver.live import read_rows, shared_progress, validate_reading
@@ -37,21 +38,30 @@ def _weekly_bar_matches(image, cy, current, total):
 
 
 class LogTour(Tour):
-    def grand_select(self, target, day):
+    def _grand_words(self, im, roi, *, line=False):
+        rec = self.s.context.run_recognition_direct("OCR", JOCR(roi=roi, threshold=.40, only_rec=line), im)
+        return _ocr_items(rec)
+
+    def open_grand_card(self, target, day, *, words=None):
         from battle_editor.farm.laplace import PublicData
-        from battle_editor.farm.routes import grand_card, grand_dialog, grand_stage, grand_target
+        from battle_editor.farm.routes import grand_card, grand_stage, grand_target
 
         stage = grand_target(target)
         if target != stage or any(self.s.context.get_hit_count(node) != 1 for node in (
                 "冠位戴冠战列表", "冠位戴冠战-职介", "冠位戴冠战-进入副本", "戴冠战-先下滑到最下面")):
             raise ValueError("未确认唯一的冠位战入口、目标职阶和挑战入口")
-        quest = PublicData(self.root, offline=True).get("quest", stage["questId"], stage["phase"])
+        if is_android():
+            from battle.runtime import run_policy
+            from battle_editor.farm.android_grand import get_android_quest
+            policy = run_policy.ACTIVE[self.s.context.get_task_job().job_id]
+            policy.verify()
+            quest = get_android_quest(self.root, policy.project.name, stage)
+        else:
+            quest = PublicData(self.root, offline=True).get("quest", stage["questId"], stage["phase"])
         if grand_stage(quest, day) != stage:
             raise ValueError("冠位关卡的开放条件或入场消耗与预览不一致")
 
-        def words(im, roi, *, line=False):
-            rec = self.s.context.run_recognition_direct("OCR", JOCR(roi=roi, threshold=.40, only_rec=line), im)
-            return _ocr_items(rec)
+        words = words or self._grand_words
 
         def card(im):
             if self.s._marker("戴冠战-确定弹窗有打开", im) or self.s._marker("冠位戴冠战-助战确认", im):
@@ -67,9 +77,14 @@ class LogTour(Tour):
             hit = self.wait(card, "未在冠位列表中确认目标职阶")
             if hit != (-1, -1):
                 self.tap(*hit)
-                break
-        else:
-            raise ValueError("未唯一识别冠位钻研战名称、难度及 AP 消耗")
+                return stage, quest
+        raise ValueError("未唯一识别冠位钻研战名称、难度及 AP 消耗")
+
+    def grand_select(self, target, day):
+        from battle_editor.farm.routes import grand_dialog, grand_stage
+
+        stage, quest = self.open_grand_card(target, day)
+        words = self._grand_words
 
         def entry(im):
             if self.s._marker("风暴罐不足", im) or self.s._marker("戴冠战-体力不足", im):
@@ -202,7 +217,11 @@ class LogTour(Tour):
         return resolved
 
 
-@AgentServer.custom_action("farm_route_checkpoint")
+def _desktop_checkpoint(cls):
+    return cls if is_android() else AgentServer.custom_action("farm_route_checkpoint")(cls)
+
+
+@_desktop_checkpoint
 class FarmCheckpoint(ScanBox):
     def repair(self, cmd):
         from battle_editor.box_accounts import current

@@ -1,0 +1,44 @@
+            is SessionIntent.StageTaskEdit -> guarded {
+                val source = configurationStore.data.first()
+                if (source.activeConfigurationId != intent.configurationId) return@guarded
+                val key = source.taskKey(intent.configurationId, intent.taskInstanceId)
+                val value = intent.value.secured(intent.optionName)
+                if (value is OptionValue.Inputs && value.secretFields.isNotEmpty()) {
+                    // Passwords stay on the shell's encrypted write path, never in ordinary drafts.
+                    mutateTask(intent.configurationId, intent.taskInstanceId) { task ->
+                        task.copy(optionValues = task.optionValues + (intent.optionName to value))
+                    }
+                } else {
+                    runLauncher.taskDrafts.edit(source, key, intent.optionName, value)
+                }
+            }
+
+            is SessionIntent.SaveTaskEdits -> guarded {
+                val source = configurationStore.data.first()
+                if (source.activeConfigurationId != intent.id) return@guarded
+                val key = source.taskKey(intent.id, intent.instance)
+                val edits = runLauncher.taskDrafts.changes.value
+                val patch = edits.edits[key] ?: return@guarded
+                val project = projectRepository.state.value as? ProjectState.Ready ?: return@guarded
+                val options = ConfigurationResolver.resolve(project.definition, edits.preview(source).config)
+                    .activeConfiguration?.tasks?.singleOrNull { it.instanceId == key.instance }?.options
+                if (options == null || !options.validForSave()) {
+                    emitEffect(SessionEffect.ShowMessage(uiTextFromProject("请先修正输入，再保存。")))
+                    return@guarded
+                }
+                mutateTask(intent.id, intent.instance) { task ->
+                    task.copy(optionValues = task.optionValues + patch)
+                }
+                runLauncher.taskDrafts.clear(key, saved = true)
+                emitEffect(SessionEffect.ShowMessage(uiTextFromProject("任务设置已保存。")))
+            }
+
+            is SessionIntent.DiscardTaskEdits -> guarded {
+                val source = configurationStore.data.first()
+                runLauncher.taskDrafts.clear(source.taskKey(intent.id, intent.instance))
+            }
+
+            is SessionIntent.FillNextBatch -> guarded {
+                val source = configurationStore.data.first()
+                runLauncher.taskDrafts.fillRemaining(source, source.taskKey(intent.id, intent.instance))
+            }

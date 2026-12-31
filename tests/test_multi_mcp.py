@@ -57,6 +57,16 @@ class QueueTests(unittest.TestCase):
         row = self.call("preview_job", {"instance": alias, "kind": "inventory"})
         return {"instance": alias, "planId": row["planId"]}
 
+    def test_exchange_cannot_be_queued(self):
+        self.server()
+        with patch.object(self.a, "call", return_value=dict(
+                kind="battle", policy=dict(stormPodExchange=40), planId="single", canStart=True,
+                expiresInSeconds=300)):
+            args = self.plan("a")
+        with self.assertRaisesRegex(ValueError, "不能排队"):
+            self.call("enqueue_job", args)
+        self.assertFalse(self.a.calls)
+
     def test_quest_capture_respects_admission_and_queued_ownership(self):
         self.server()
         self.call("start_job", self.plan("a"))

@@ -11,6 +11,12 @@ import 'workshop/fields.dart';
 
 part 'battle_refills.dart';
 
+String _draftKey(Json item) => 'resources-${item['hash']}:${item['name']}';
+
+void clearResourceDraft(Workspace w, Json item) {
+  w.transientForms.remove(_draftKey(item));
+}
+
 String policySummary(Json policy) {
   final parts = <String>[];
   for (final e in (policy['refills'] as Json? ?? {}).entries) {
@@ -74,9 +80,30 @@ class _ResourcesState extends State<Resources> {
   @override
   void initState() {
     super.initState();
-    item = w.selected;
+    item =
+        w.selected ??
+        w.projects
+            .where((p) => w.transientForms.containsKey(_draftKey(p)))
+            .firstOrNull;
     if (item != null) load(item!);
   }
+
+  // A draft is input only. Never mutate an allowance already in use by a task.
+  void change(VoidCallback update) => setState(() {
+    update();
+    w.transientForms[_draftKey(item!)] = {
+      'mode': battleResources(item).name,
+      'binding': inspection!['binding'],
+      'policyHash': inspection!['policyHash'],
+      'limits': copyJson(limits),
+    };
+  });
+
+  void discard({bool reset = false}) => setState(() {
+    clearResourceDraft(w, item!);
+    if (reset && w.limitsFor(item) != null) w.clearLimits();
+    limits = copyJson(w.limitsFor(item) ?? safeLimits());
+  });
 
   Future<void> load(Json row, {bool edit = false}) async {
     if (busy) return;
@@ -87,20 +114,44 @@ class _ResourcesState extends State<Resources> {
       inspection = null;
     });
     try {
+      if (row['name'] == null || row['hash'] == null) {
+        throw const FormatException('请重新选择可用方案');
+      }
       final m = WorkshopModel(w);
       if (edit) {
         await m.loadCatalog();
         await m.open(row['name']);
         if (!mounted) return;
         if (m.hash != row['hash']) throw const FormatException('方案已修改，请刷新方案库');
-        await policy(context, m);
-        w.clearLimits();
+        await policy(
+          context,
+          m,
+          onSaved: () => clearResourceDraft(m.workspace, row),
+        );
+        if (!mounted) return;
       }
-      inspection = await m.tool('inspect', {
+      final info = await m.tool('inspect', {
         'name': row['name'],
         'expectedHash': row['hash'],
       });
-      limits = copyJson(w.limitsFor(row) ?? safeLimits());
+      if (!mounted) return;
+      inspection = info;
+      final key = _draftKey(row);
+      final draft = w.transientForms[key];
+      final mode = battleResources(row);
+      if (draft != null &&
+          (mode == BattleResources.naturalOnly ||
+              draft['mode'] != mode.name ||
+              draft['binding'] != info['binding'] ||
+              draft['policyHash'] != info['policyHash'])) {
+        clearResourceDraft(w, row);
+      }
+      limits = copyJson(
+        w.transientForms[key]?['limits'] ?? w.limitsFor(row) ?? safeLimits(),
+      );
+      if (mode == BattleResources.applesOnly) {
+        limits = {...safeLimits(), 'refills': applePolicy(limits)['refills']};
+      }
     } catch (e) {
       error = message(e);
     } finally {
@@ -109,17 +160,22 @@ class _ResourcesState extends State<Resources> {
   }
 
   Future<void> choose() async {
-    final row = await pickProject(context, w);
+    final row = await pickProject(context, w, purpose: '资源管理');
     if (mounted && row != null) await load(row);
   }
 
   @override
   Widget build(BuildContext context) {
     final info = inspection;
-    final fixed = item?['naturalApOnly'] == true;
+    final mode = battleResources(item);
+    final fixed = mode == BattleResources.naturalOnly;
+    final applesOnly = mode == BattleResources.applesOnly;
     final valid = !fixed && info?['binding'] == 'current';
-    final Json policy = valid ? info!['policy'] ?? {} : {};
-    final Json drops = limits['drops'] ??= <String, dynamic>{};
+    final Json raw = valid ? info!['policy'] ?? {} : {};
+    final policy = applesOnly ? applePolicy(raw) : raw;
+    final Json drops = applesOnly
+        ? {}
+        : (limits['drops'] ??= <String, dynamic>{});
     final canEdit = !fixed && !busy && item != null && w.api is WorkshopGateway;
     return ListView(
       children: [
@@ -131,7 +187,12 @@ class _ResourcesState extends State<Resources> {
                 Pill('默认仅自然 AP', color: sea),
               ],
             ),
-            Text('每个方案独立授权。这里可以收紧下一次周回的用量，启动前仍需核对预检结果。', style: caption),
+            Text(
+              applesOnly
+                  ? '固定冠位方案仅可使用金、银、铜、蓝苹果。先编辑本机授权，再为本次任务填写补体次数。'
+                  : '每个方案独立授权。这里可以收紧下一次周回的用量，启动前仍需核对预检结果。',
+              style: caption,
+            ),
             flow([
               action(
                 item == null ? '选择方案' : titleOf(item!),
@@ -151,7 +212,8 @@ class _ResourcesState extends State<Resources> {
                 ),
               ],
             ]),
-            if (busy) const LinearProgressIndicator(),
+            if (busy && ModalRoute.of(context)?.isCurrent == true)
+              const LinearProgressIndicator(),
             if (error != null) Text(error!, style: TextStyle(color: bad)),
             if (info != null) ...[
               Text(
@@ -192,7 +254,8 @@ class _ResourcesState extends State<Resources> {
                           digits(
                             '${key == 'refills' ? labels[e.key] ?? e.key : '${e.key} 号位'}  /  ${e.value}',
                             limits[key][e.key],
-                            (v) => optional(limits[key], e.key, v),
+                            (v) =>
+                                change(() => optional(limits[key], e.key, v)),
                             width: 160,
                             length: 4,
                           ),
@@ -209,60 +272,81 @@ class _ResourcesState extends State<Resources> {
                   digits(
                     '令咒 / ${policy['seals']}',
                     limits['seals'],
-                    (v) => limits['seals'] = v ?? 0,
+                    (v) => change(() => limits['seals'] = v ?? 0),
                   ),
                 if (policy['recovery'] != null)
                   toggle(
                     '允许按已保存的设置恢复游戏',
                     limits['disableRecovery'] != true,
-                    (v) => setState(() => limits['disableRecovery'] = !v),
+                    (v) => change(() => limits['disableRecovery'] = !v),
                   ),
-                group('掉落停止目标', [
-                  Text('保留原方案的掉落目标，可额外添加或提前停止。', style: caption),
-                  for (final k in {
-                    ...(policy['drops'] as Json? ?? {}).keys,
-                    ...drops.keys,
-                  })
-                    Row(
-                      key: ValueKey(k),
-                      children: [
-                        Expanded(child: Text(k)),
-                        digits(
-                          '数量',
-                          drops[k] ?? policy['drops']?[k],
-                          (v) => optional(drops, k, v),
-                          length: 4,
-                        ),
-                        if (policy['drops']?[k] == null)
-                          IconButton(
-                            onPressed: () => setState(() => drops.remove(k)),
-                            icon: const Icon(Icons.close),
+                if (!applesOnly)
+                  group('掉落停止目标', [
+                    Text('保留原方案的掉落目标，可额外添加或提前停止。', style: caption),
+                    for (final k in {
+                      ...(policy['drops'] as Json? ?? {}).keys,
+                      ...drops.keys,
+                    })
+                      Row(
+                        key: ValueKey(k),
+                        children: [
+                          Expanded(child: Text(k)),
+                          digits(
+                            '数量',
+                            drops[k] ?? policy['drops']?[k],
+                            (v) => change(() => optional(drops, k, v)),
+                            length: 4,
                           ),
-                      ],
+                          if (policy['drops']?[k] == null)
+                            IconButton(
+                              onPressed: () => change(() => drops.remove(k)),
+                              icon: const Icon(Icons.close),
+                            ),
+                        ],
+                      ),
+                    action('添加图标', () async {
+                      final k = await prompt(
+                        context,
+                        '掉落图标名',
+                        '',
+                        note: '填写本地掉落模板名称，不含 .png 后缀',
+                      );
+                      if (k != null && mounted) {
+                        change(() => drops.putIfAbsent(k, () => 1));
+                      }
+                    }),
+                  ]),
+                if (w.transientForms.containsKey(_draftKey(item!)))
+                  flow([
+                    Text('已在本次会话暂存，尚未带入任务中心。', style: caption),
+                    TextButton(
+                      onPressed: () => discard(),
+                      child: const Text('放弃暂存'),
                     ),
-                  action('添加图标', () async {
-                    final k = await prompt(
-                      context,
-                      '掉落图标名',
-                      '',
-                      note: '填写本地掉落模板名称，不含 .png 后缀',
-                    );
-                    if (k != null && mounted) {
-                      setState(() => drops.putIfAbsent(k, () => 1));
-                    }
-                  }),
-                ]),
+                  ]),
                 flow([
                   FilledButton.icon(
                     icon: const Icon(Icons.arrow_forward_rounded),
                     onPressed: () {
                       try {
+                        final latest = w.projects
+                            .where(
+                              (p) =>
+                                  p['name'] == item!['name'] &&
+                                  p['hash'] == item!['hash'],
+                            )
+                            .firstOrNull;
+                        if (latest == null || battleResources(latest) != mode) {
+                          throw const FormatException('方案已变化，请重新选择并核对额度。');
+                        }
                         w.setLimits(item!, checkLimits(policy, limits));
+                        clearResourceDraft(w, item!);
                         w.draft
                           ..task = Task.battle
-                          ..project = item!['name']
-                          ..automatic = false
+                          ..chooseProject(item!['name'])
+                          ..automatic = applesOnly
                           ..useCurrent = false;
+                        w.battleEntry = Task.battle;
                         widget.onUse();
                       } catch (e) {
                         toast(context, message(e));
@@ -271,10 +355,7 @@ class _ResourcesState extends State<Resources> {
                     label: const Text('带入任务中心'),
                   ),
                   TextButton(
-                    onPressed: () {
-                      w.clearLimits();
-                      setState(() => limits = safeLimits());
-                    },
+                    onPressed: () => discard(reset: true),
                     child: const Text('恢复仅自然 AP'),
                   ),
                 ]),
@@ -287,7 +368,7 @@ class _ResourcesState extends State<Resources> {
           stack([
             Text('额度何时生效', style: strong),
             Text(
-              '带入任务中心只影响这份方案当前版本的下一次同关周回。任务提交后清除本次选择。自动配队的验证作业会按后端规则关闭额外消耗。',
+              '本机授权不会自动启用补体。带入任务中心只影响当前方案版本的下一次同关周回，提交后清除本次选择。',
               style: caption,
             ),
           ]),

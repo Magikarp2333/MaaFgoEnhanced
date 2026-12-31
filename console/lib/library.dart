@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'session.dart';
@@ -5,13 +7,20 @@ import 'tasks.dart';
 import 'widgets.dart';
 import 'workshop/fields.dart';
 import 'workshop/model.dart';
+import 'workshop/panels.dart' show writeFile;
 import 'workshop/box.dart';
 import 'workshop/growth.dart';
 import 'collection.dart';
 
 class Library extends StatefulWidget {
-  const Library(this.workspace, this.choose, {this.edit, super.key});
-  final ValueChanged<Json>? edit;
+  const Library(
+    this.workspace,
+    this.choose, {
+    this.formation,
+    this.edit,
+    super.key,
+  });
+  final ValueChanged<Json>? formation, edit;
   final Workspace workspace;
   final ValueChanged<Json> choose;
   @override
@@ -26,7 +35,34 @@ class _LibraryState extends State<Library> {
   Future<void> manage(Json item, String op) async {
     final w = widget.workspace;
     try {
-      if (op == 'star') {
+      if (op == 'androidGrand') {
+        final scope = w.draftScope;
+        if (!await ask(
+              context,
+              '导出安卓冠位方案？',
+              '文件包含当前队伍的练度、关卡资料和账号核验标识，请只传到自己的手机。苹果和绿方块额度需要在手机上重新确认。',
+              '选择保存位置',
+            ) ||
+            !mounted ||
+            widget.workspace != w ||
+            scope != w.draftScope) {
+          return;
+        }
+        final model = WorkshopModel(w);
+        final result = await model.tool('exportAndroidGrand', {
+          'name': item['name'],
+          'hash': item['hash'],
+        });
+        if (!mounted || widget.workspace != w || scope != w.draftScope) return;
+        await writeFile(
+          context,
+          model,
+          'json',
+          base64Decode(result['payload']),
+          suggestedName: '${titleOf(item)}-安卓冠位.json',
+        );
+        return;
+      } else if (op == 'star') {
         await w.call('favorite', {
           'name': item['name'],
           'favorite': item['favorite'] != true,
@@ -133,88 +169,140 @@ class _LibraryState extends State<Library> {
                   itemBuilder: (context, i) {
                     final item = projects[i],
                         invalid = item['error'] != null || item['hash'] == null;
-                    return Tile(
-                      border: true,
-                      selected: item['name'] == w.draft.project,
-                      color: item['name'] == w.draft.project ? foam : surface,
-                      tap: invalid ? null : () => widget.choose(item),
-                      child: Row(
-                        children: [
-                          if (MediaQuery.sizeOf(context).width > 510) ...[
-                            Faces(w.api, item),
-                            space,
-                          ],
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  titleOf(item),
-                                  style: strong,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
+                    final selected = item['name'] == w.draft.project;
+                    final picker = widget.formation == null;
+                    final summary = Row(
+                      children: [
+                        if (MediaQuery.sizeOf(context).width > 510) ...[
+                          Faces(w.api, item),
+                          space,
+                        ],
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                titleOf(item),
+                                style: strong,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                invalid
+                                    ? '文件异常，请在工坊检查'
+                                    : [
+                                        '${item['turnCount'] ?? 0} 回合',
+                                        if (item['title'] != titleOf(item))
+                                          item['title'],
+                                        if (item['modifiedAt'] != null)
+                                          '更新于 ${item['modifiedAt'].toString().split('T').first}',
+                                      ].join('   ·   '),
+                                style: caption.copyWith(
+                                  color: invalid ? bad : muted,
                                 ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  invalid
-                                      ? '文件异常，请在工坊检查'
-                                      : [
-                                          '${item['turnCount'] ?? 0} 回合',
-                                          if (item['title'] != titleOf(item))
-                                            item['title'],
-                                          if (item['modifiedAt'] != null)
-                                            '更新于 ${item['modifiedAt'].toString().split('T').first}',
-                                        ].join('   ·   '),
-                                  style: caption.copyWith(
-                                    color: invalid ? bad : muted,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (item['favorite'] == true)
+                          const Icon(
+                            Icons.star_rounded,
+                            color: Color(0xffe2a438),
+                          ),
+                        if (!invalid && w.api is WorkshopGateway)
+                          PopupMenuButton<String>(
+                            tooltip: '管理方案',
+                            onSelected: (op) => manage(item, op),
+                            itemBuilder: (_) => [
+                              if (!picker &&
+                                  w.device['layer'] == 'cn' &&
+                                  item['grandStage'] != null)
+                                const PopupMenuItem(
+                                  value: 'androidGrand',
+                                  child: Text('导出安卓冠位方案'),
                                 ),
-                              ],
+                              PopupMenuItem(
+                                value: 'star',
+                                child: Text(
+                                  item['favorite'] == true ? '取消收藏' : '收藏方案',
+                                ),
+                              ),
+                              const PopupMenuItem(
+                                value: 'delete',
+                                child: Text('备份并删除'),
+                              ),
+                            ],
+                          ),
+                        if (picker &&
+                            !invalid &&
+                            MediaQuery.sizeOf(context).width >= 510) ...[
+                          space,
+                          Text(
+                            '选用',
+                            style: TextStyle(
+                              color: sea,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                          if (item['favorite'] == true)
-                            const Icon(
-                              Icons.star_rounded,
-                              color: Color(0xffe2a438),
-                            ),
-                          if (!invalid && widget.edit != null)
-                            IconButton(
-                              tooltip: '在工坊编辑',
-                              onPressed: () => widget.edit!(item),
-                              icon: Icon(Icons.edit_outlined, color: sea),
-                            ),
-                          if (!invalid && w.api is WorkshopGateway)
-                            PopupMenuButton<String>(
-                              tooltip: '管理方案',
-                              onSelected: (op) => manage(item, op),
-                              itemBuilder: (_) => [
-                                PopupMenuItem(
-                                  value: 'star',
-                                  child: Text(
-                                    item['favorite'] == true ? '取消收藏' : '收藏方案',
-                                  ),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'delete',
-                                  child: Text('备份并删除'),
-                                ),
-                              ],
-                            ),
-                          if (!invalid &&
-                              MediaQuery.sizeOf(context).width >= 510) ...[
-                            space,
-                            Text(
-                              '选用',
-                              style: TextStyle(
-                                color: sea,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Icon(Icons.chevron_right_rounded, color: sea),
-                          ],
+                          Icon(Icons.chevron_right_rounded, color: sea),
                         ],
+                      ],
+                    );
+                    if (picker || invalid) {
+                      return Tile(
+                        border: true,
+                        selected: selected,
+                        color: selected ? foam : surface,
+                        tap: invalid ? null : () => widget.choose(item),
+                        child: summary,
+                      );
+                    }
+                    final actions = Wrap(
+                      spacing: 6,
+                      alignment: WrapAlignment.end,
+                      children: [
+                        if (widget.edit != null)
+                          Tooltip(
+                            message: '在工坊编辑',
+                            child: TextButton.icon(
+                              onPressed: () => widget.edit!(item),
+                              icon: const Icon(Icons.edit_outlined, size: 16),
+                              label: const Text('编辑'),
+                            ),
+                          ),
+                        OutlinedButton(
+                          onPressed: () => widget.formation!(item),
+                          child: const Text('仅编队'),
+                        ),
+                        FilledButton.tonal(
+                          onPressed: () => widget.choose(item),
+                          child: const Text('用于周回'),
+                        ),
+                      ],
+                    );
+                    return Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: selected ? foam : surface,
+                        border: Border.all(color: selected ? sea : edge),
+                        borderRadius: small,
+                      ),
+                      child: LayoutBuilder(
+                        builder: (_, size) => size.maxWidth >= 660
+                            ? Row(
+                                children: [
+                                  Expanded(child: summary),
+                                  space,
+                                  actions,
+                                ],
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [summary, gap, actions],
+                              ),
                       ),
                     );
                   },
@@ -225,38 +313,39 @@ class _LibraryState extends State<Library> {
   }
 }
 
-Future<Json?> pickProject(BuildContext context, Workspace w) =>
-    showDialog<Json>(
-      context: context,
-      builder: (context) => Dialog(
-        backgroundColor: surface,
-        insetPadding: const EdgeInsets.all(16),
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 680, maxHeight: 640),
-          padding: const EdgeInsets.all(20),
-          child: Column(
+Future<Json?> pickProject(
+  BuildContext context,
+  Workspace w, {
+  required String purpose,
+}) => showDialog<Json>(
+  context: context,
+  builder: (context) => Dialog(
+    backgroundColor: surface,
+    insetPadding: const EdgeInsets.all(16),
+    child: Container(
+      constraints: const BoxConstraints(maxWidth: 680, maxHeight: 640),
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '选择方案  ·  ${w.name}',
-                      style: heading,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  CloseButton(onPressed: () => Navigator.pop(context)),
-                ],
-              ),
-              gap,
               Expanded(
-                child: Library(w, (item) => Navigator.pop(context, item)),
+                child: Text(
+                  '选择方案  ·  $purpose  ·  ${w.name}',
+                  style: heading,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
+              CloseButton(onPressed: () => Navigator.pop(context)),
             ],
           ),
-        ),
+          gap,
+          Expanded(child: Library(w, (item) => Navigator.pop(context, item))),
+        ],
       ),
-    );
+    ),
+  ),
+);
 
 class Archive extends StatefulWidget {
   const Archive(this.items, {super.key});
@@ -319,6 +408,7 @@ class BoxBrowser extends StatefulWidget {
 class _BoxBrowserState extends State<BoxBrowser> {
   late bool equip = widget.initialEquip;
   late WorkshopModel book = widget.book ?? WorkshopModel(widget.workspace);
+  late Object scope = widget.workspace.draftScope;
   int serial = 0;
   List<Json>? records;
   String? error;
@@ -333,8 +423,10 @@ class _BoxBrowserState extends State<BoxBrowser> {
   void didUpdateWidget(BoxBrowser old) {
     super.didUpdateWidget(old);
     if (widget.workspace != old.workspace ||
+        scope != widget.workspace.draftScope ||
         widget.book != old.book ||
         widget.initialEquip != old.initialEquip) {
+      scope = widget.workspace.draftScope;
       equip = widget.initialEquip;
       book = widget.book ?? WorkshopModel(widget.workspace);
       fetch();
@@ -343,13 +435,13 @@ class _BoxBrowserState extends State<BoxBrowser> {
 
   // Load every page once before grouping. Filtering a single MCP page would
   // silently hide classes, rarities and matches in the rest of the account.
-  Future<void> fetch() async {
+  Future<void> fetch({bool keepList = false}) async {
     final id = ++serial;
     final w = widget.workspace;
     final kind = equip ? 'equips' : 'servants';
     final entries = <Json>[];
     setState(() {
-      records = null;
+      if (!keepList) records = null;
       error = null;
     });
     try {
@@ -363,7 +455,7 @@ class _BoxBrowserState extends State<BoxBrowser> {
           'page': ++page,
           'query': '',
         });
-        if (!mounted || serial != id) return;
+        if (!mounted || serial != id || scope != w.draftScope) return;
         final batch = rows(data['items']);
         if (total != -1 && total != data['total']) {
           throw const FormatException('库存已变化，请刷新后重试。');
@@ -415,15 +507,21 @@ class _BoxBrowserState extends State<BoxBrowser> {
               ),
             if (count != null) Text('库存 $count', style: caption),
             if (book.native && w.device['layer'] == 'cn')
-              ...growthActions(context, book, fetch),
+              ...growthActions(context, book, () => fetch(keepList: true)),
             if (book.native && w.device['layer'] == 'cn')
               TextButton.icon(
                 icon: const Icon(Icons.tune),
                 label: const Text('BOX 管理'),
                 onPressed: () async {
                   try {
-                    await boxManager(context, book);
-                    if (mounted) fetch();
+                    // Restoring focus to the pinned search field on pop would
+                    // scroll the inventory back to the beginning.
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    final current = (book, scope);
+                    final changed = await boxManager(context, book);
+                    if (mounted && changed && current == (book, w.draftScope)) {
+                      await fetch(keepList: true);
+                    }
                   } catch (e) {
                     if (context.mounted) toast(context, message(e));
                   }
@@ -452,7 +550,7 @@ class _BoxBrowserState extends State<BoxBrowser> {
               : records == null
               ? const Center(child: CircularProgressIndicator())
               : CollectionBrowser(
-                  key: ValueKey((w, equip)),
+                  key: ValueKey((w, scope, equip)),
                   model: book,
                   kind: equip ? EntryKind.equip : EntryKind.servant,
                   mode: CollectionMode.inventory,

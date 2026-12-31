@@ -22,6 +22,7 @@ import com.aliothmoon.maafw.i18n.uiTextFromProject
 import com.aliothmoon.maafw.settings.search.SettingLocation
 import com.aliothmoon.maafw.settings.search.SettingSearchEntry
 import com.aliothmoon.maafw.theme.MaaIcons
+import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaSettingNavRow
 import com.aliothmoon.maafw.ui.components.MaaSettingsSection
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
@@ -222,7 +223,7 @@ private fun ProfilesPanel(screen: GrowthScreen, importFile: () -> Unit) {
     var deleting by remember { mutableStateOf<UUID?>(null) }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Button(importFile, Modifier.fillMaxWidth(), enabled = !screen.busy) { Text("导入 Chaldea 备份") }
+            MaaButton(importFile, Modifier.fillMaxWidth(), enabled = !screen.busy) { Text("导入 Chaldea 备份") }
             Text("请选择 userdata.json 或包含它的 ZIP。只读取国服档，确认后另存为本地规划。不会变更游戏账号、已核验的 BOX 或自动化任务。")
             Row {
                 TextButton(onClick = { action = "新建"; name = "" }) { Text("新建空白规划") }
@@ -236,7 +237,7 @@ private fun ProfilesPanel(screen: GrowthScreen, importFile: () -> Unit) {
                 val duplicate = screen.profiles.any { it.second == name.trim() }
                 if (duplicate) Text("已有同名规划，请使用其他名称。")
                 Row {
-                    Button(onClick = {
+                    MaaButton(onClick = {
                         val label = name.trim()
                         screen.save(when {
                             active == null || action == "新建" -> GrowthPlan(label)
@@ -326,7 +327,7 @@ private fun PreviewPanel(screen: GrowthScreen, db: GrowthCatalog, backup: Growth
                 val duplicate = screen.profiles.any { it.second == label.trim() }
                 if (duplicate) Text("已有同名规划，请使用其他名称。")
                 Text("只保存选中规划的养成数据，不保留备份原文。请核对 Chaldea 默认的宝具和芙芙值。")
-                Button(onClick = { screen.save(plan.copy(label = label.trim())) }, modifier = Modifier.fillMaxWidth(),
+                MaaButton(onClick = { screen.save(plan.copy(label = label.trim())) }, modifier = Modifier.fillMaxWidth(),
                     enabled = !screen.busy && label.isNotBlank() && !duplicate) { Text("确认导入为独立规划") }
             }
             items(plan.rows.values.sortedByDescending { it.planned }) { row ->
@@ -429,7 +430,7 @@ private fun EditPanel(screen: GrowthScreen, db: GrowthCatalog, plan: GrowthPlan,
     Text(servant.title, style = MaterialTheme.typography.titleMedium)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("需 ${costs.size} 种资源\nQP ${costs[1] ?: 0L}", Modifier.weight(1f))
-        Button(onClick = {
+        MaaButton(onClick = {
             screen.save(plan.copy(rows = plan.rows + (row.id to draft)))
         }, enabled = !screen.busy) { Text("保存目标") }
     }
@@ -560,7 +561,7 @@ private fun MaterialsPanel(screen: GrowthScreen, db: GrowthCatalog, plan: Growth
                                 if (text.length <= 12 && text.all { it in '0'..'9' }) stock = text
                             }, Modifier.weight(1f), singleLine = true, label = { Text("现有数量") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                            Button(onClick = {
+                            MaaButton(onClick = {
                                 if (value != null) {
                                     screen.save(plan.copy(stock = plan.stock + (id to value)), Page.MATERIALS)
                                     editing = null

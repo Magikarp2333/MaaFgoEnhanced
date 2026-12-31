@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'run_target.dart';
 import 'session.dart';
 
 enum Task {
@@ -65,27 +66,116 @@ Json safeLimits() => {
   'disableRecovery': true,
 };
 
-class Draft {
-  Task task = Task.battle;
-  String? project;
-  int count = 1;
-  String budget = '40',
-      quest = '',
-      bond = 'check',
-      rotation = 'reserve',
-      scope = 'main';
+enum BattleResources { regular, naturalOnly, applesOnly }
+
+// Verified teams remain locked unless the project list explicitly allows
+// ordinary apples. Never infer a permission from a filename or a saved draft.
+BattleResources battleResources(Json? item) => item?['naturalApOnly'] != true
+    ? BattleResources.regular
+    : item?['appleRefills'] == true
+    ? BattleResources.applesOnly
+    : BattleResources.naturalOnly;
+
+const ordinaryApples = ['gold', 'silver', 'blue', 'copper'];
+
+Json applePolicy(Json policy) => {
+  for (final field in ['refills', 'refillReserves'])
+    if (field == 'refills' || policy[field] != null)
+      field: <String, dynamic>{
+        for (final entry in (policy[field] as Json? ?? {}).entries)
+          if (ordinaryApples.contains(entry.key)) entry.key: entry.value,
+      },
+};
+
+class _TaskOptions {
+  String countText = '1';
+  String budget = '40', bond = 'check', rotation = 'reserve';
   bool automatic = false;
   bool useCurrent = false;
+}
 
-  Json request(Json? selection) {
+/// One explicit shop authorization. Kept out of all saved task options.
+class StormPodExchange {
+  StormPodExchange._(this.binding);
+
+  static const capacity = 9;
+  static const price = 10;
+  static const maxExchange = 40;
+  static bool requested(Json plan) =>
+      plan.containsKey('stormPodExchange') ||
+      plan['policy']?['stormPodExchange'] != null ||
+      plan['options']?['stormPodExchange'] != null;
+  final Object binding;
+  String text = '30';
+  int get quantity => RegExp(r'^[0-9]+$').hasMatch(text)
+      ? int.tryParse(text, radix: 10) ?? 0
+      : 0;
+  bool get valid => quantity >= 1 && quantity <= maxExchange;
+  int get runs => capacity + quantity;
+  int get cost => price * quantity;
+}
+
+class Draft {
+  Draft({this.onSwitch});
+  final void Function()? onSwitch;
+  Task _task = Task.battle;
+  String? _project;
+  Task get task => _task;
+  set task(Task value) {
+    if (value != _task) onSwitch?.call();
+    _task = value;
+  }
+
+  String? get project => _project;
+  set project(String? value) {
+    if (value != _project) onSwitch?.call();
+    _project = value;
+  }
+
+  String quest = '', scope = 'main';
+  // Reopening a task should restore its own settings, never the previous
+  // task's large run count or the formation mode of a different project.
+  final _options = <(Task, String?), _TaskOptions>{};
+  (Task, String?) get _key => (task, task.usesProject ? project : null);
+  _TaskOptions get _current => _options.putIfAbsent(_key, _TaskOptions.new);
+  RunTarget get target =>
+      RunTarget(_current.countText, allowBatches: task == Task.battle);
+  set countText(String value) => _current.countText = value;
+  int get count => target.batch;
+  set count(int value) => countText = '$value';
+  String get budget => _current.budget;
+  set budget(String value) => _current.budget = value;
+  String get bond => _current.bond;
+  set bond(String value) => _current.bond = value;
+  String get rotation => _current.rotation;
+  set rotation(String value) => _current.rotation = value;
+  bool get automatic => _current.automatic;
+  set automatic(bool value) => _current.automatic = value;
+  bool get useCurrent => _current.useCurrent;
+  set useCurrent(bool value) => _current.useCurrent = value;
+
+  void chooseProject(String name) {
+    // The user can set a count before opening the picker for the first time.
+    final pending = project == null ? _options.remove(_key) : null;
+    project = name;
+    if (pending != null) _options.putIfAbsent(_key, () => pending);
+  }
+
+  void forgetProject(String name) {
+    _options.removeWhere((key, _) => key.$2 == name);
+  }
+
+  Json request(Json? selection, {int? exchangeRuns}) {
     if (task.usesProject &&
         (selection == null ||
             selection['hash'] == null ||
             selection['error'] != null)) {
       throw const FormatException('请先选择可用方案');
     }
-    if (task.hasCount && (count < 1 || count > 999)) {
-      throw const FormatException('场次上限应在 1 到 999 之间');
+    if (task.hasCount && exchangeRuns == null && !target.valid) {
+      throw FormatException(
+        task == Task.battle ? '请输入正整数场次' : '场次上限应在 1 到 999 之间',
+      );
     }
     final ap = int.tryParse(budget) ?? 0;
     final id = int.tryParse(quest) ?? 0;
@@ -102,15 +192,16 @@ class Draft {
         'hash': selection['hash'],
       },
       'options': <String, dynamic>{
-        if (task.hasCount) 'count': count,
+        if (task.hasCount) 'count': exchangeRuns ?? count,
         if (task.guarded) 'bondHandling': bond,
         if (task.hasBudget) ...{'maxAP': ap, 'rotation': rotation},
         if (task == Task.rotate) 'questId': id,
         if (task == Task.scan) 'importScope': scope,
         if (task == Task.battle) ...{
-          'automatic': automatic && !useCurrent,
+          'automatic':
+              selection?['grandStage'] != null || automatic && !useCurrent,
           'stopOnBondMax': true,
-          'useCurrentTeam': useCurrent,
+          'useCurrentTeam': selection?['grandStage'] == null && useCurrent,
           'limits': safeLimits(),
         },
       },
@@ -176,14 +267,129 @@ class Workspace {
   final Gateway api;
   final bool multi;
   Json device;
-  final draft = Draft();
+  late Draft draft = Draft(onSwitch: clearExchange);
   final projectDraft = <Json>[];
   final forms = <String, Json>{};
+  // Session-only edits. None of these maps is merged into quickRequest.
+  final transientForms = <String, Json>{};
+  final taskInputs = <String, Json>{};
+  // Numeric goals only. Never carry over approvals, quest choices or a
+  // previous run's plan ID when offering the next batch.
+  final _batches =
+      <Object, ({String? run, String? ticket, BigInt remainder})>{};
+  Object get battleKey => (selected?['name'], selected?['hash']);
+
+  void rememberBatch(Object key, RunTarget? goal, Json receipt) {
+    _batches.remove(key);
+    if (goal == null || !goal.valid || !goal.exceedsBatch) return;
+    if (receipt['runId'] == null && receipt['ticketId'] == null) return;
+    _batches[key] = (
+      run: receipt['runId'] as String?,
+      ticket: receipt['ticketId'] as String?,
+      remainder: goal.remaining,
+    );
+  }
+
+  void forgetBatch(Object key) => _batches.remove(key);
+
+  BigInt? completedRemainder(Object key) {
+    final batch = _batches[key];
+    if (batch == null || batch.run == null) return null;
+    final run = history.where((r) => r['runId'] == batch.run).firstOrNull;
+    if (run == null ||
+        run['status'] != 'completed' ||
+        run['completed'] != RunTarget.batchSize) {
+      return null;
+    }
+    return batch.remainder;
+  }
+
+  // A string denotes a new step; an existing step is keyed by the step
+  // object itself. Reordering and duplicating a step cannot move its edits.
+  final stepInputs = <Object, Json>{};
+  Object? battleEntry;
+  String? dailyEntry;
+
+  Object get draftScope => (
+    device['instance'],
+    device['layer'],
+    device['device'],
+    device['window'],
+    inventory['account']?['tag'],
+  );
+
+  void resetInputs() {
+    clearExchange();
+    draft = Draft(onSwitch: clearExchange);
+    battleEntry = null;
+    dailyEntry = null;
+    taskInputs.clear();
+    _batches.clear();
+    stepInputs.clear();
+    transientForms.clear();
+    projectDraft.clear();
+    forms.clear();
+    fusion.clear();
+    clearLimits();
+  }
+
+  Json get jobProperties =>
+      directory['preview_job']?['inputSchema']?['properties'] ?? {};
+  Json get jobDefinitions => jobProperties['options']?['properties'] ?? {};
+
+  StormPodExchange? _exchange;
+  bool get canExchange {
+    final item = selected;
+    return draft.task == Task.battle &&
+        device['layer'] == 'cn' &&
+        item?['name'] is String &&
+        item?['hash'] is String &&
+        item?['error'] == null &&
+        item?['grandStage']?['stormPods'] == 1 &&
+        jobDefinitions['stormPodExchange'] is Json;
+  }
+
+  void _checkExchangeBinding() {
+    if (_exchange != null &&
+        (!canExchange || _exchange!.binding != (draftScope, battleKey))) {
+      clearExchange();
+    }
+  }
+
+  StormPodExchange? get exchange {
+    _checkExchangeBinding();
+    return _exchange;
+  }
+
+  void clearExchange() => _exchange = null;
+  void enableExchange() {
+    if (canExchange) _exchange = StormPodExchange._((draftScope, battleKey));
+  }
+
+  bool matchesExchange(Json preview) {
+    final current = exchange;
+    final policy = preview['policy'];
+    return current != null &&
+        current.valid &&
+        preview['kind'] == 'battle' &&
+        (preview['layer'] ?? 'cn') == 'cn' &&
+        preview['recoveryFrom'] == null &&
+        (preview['name'], preview['hash']) == battleKey &&
+        preview['count'] == current.runs &&
+        policy?['maxStormPods'] == current.runs &&
+        (preview['options']?['stormPodExchange'] ?? current.quantity) ==
+            current.quantity &&
+        policy?['stormPodExchange'] == current.quantity &&
+        policy?['maxManaPrisms'] == current.cost;
+  }
+
   Json? _allowance;
   Json? limitsFor(Json? item) {
     final binding = _allowance;
     if (binding == null ||
         item == null ||
+        binding['scope'] != draftScope ||
+        binding['mode'] != battleResources(item) ||
         item['name'] != binding['name'] ||
         item['hash'] != binding['hash']) {
       return null;
@@ -196,7 +402,25 @@ class Workspace {
     if (item['hash'] == null || item['name'] == null) {
       throw const FormatException('请重新选择方案');
     }
-    _allowance = {'name': item['name'], 'hash': item['hash'], 'limits': limits};
+    final mode = battleResources(item);
+    if (mode == BattleResources.naturalOnly) {
+      throw const FormatException('此验证方案仅用自然 AP');
+    }
+    if (mode == BattleResources.applesOnly) {
+      final refills = applePolicy(limits)['refills'] as Json;
+      if (!refills.values.any((v) => v is int && v > 0)) {
+        clearLimits();
+        return;
+      }
+      limits = {...safeLimits(), 'refills': refills};
+    }
+    _allowance = {
+      'name': item['name'],
+      'hash': item['hash'],
+      'mode': mode,
+      'scope': draftScope,
+      'limits': limits,
+    };
   }
 
   String formKey(String kind, {bool quick = false, Json? project}) {
@@ -207,11 +431,26 @@ class Workspace {
   }
 
   Json quickRequest() {
-    final req = draft.request(selected);
+    final current = exchange;
+    if (current != null && !current.valid) {
+      throw const FormatException(
+        '风暴罐兑换上限应在 1 到 ${StormPodExchange.maxExchange} 之间',
+      );
+    }
+    final req = draft.request(selected, exchangeRuns: current?.runs);
     final options = req['options'] as Json;
     options.addAll(forms[formKey(draft.task.kind, quick: true)] ?? {});
-    if (draft.task == Task.battle && limitsFor(selected) != null) {
-      options['limits'] = limitsFor(selected);
+    options.remove('stormPodExchange');
+    if (draft.task == Task.battle) {
+      options['limits'] = limitsFor(selected) ?? safeLimits();
+      if (current != null) {
+        options['stormPodExchange'] = current.quantity;
+        options['count'] = options['maxStormPods'] = current.runs;
+      }
+      if (selected?['grandStage'] != null) {
+        options['stopOnBondMax'] = true;
+        options.remove('spectrumAlpha');
+      }
     }
     return req;
   }
@@ -272,7 +511,9 @@ class Workspace {
     await read('方案库', loadProjects);
     if (libraryWarning != null) warnings.add(libraryWarning!);
     await read('BOX', () async {
+      final before = draftScope;
       inventory = await call('inventory');
+      if (draftScope != before) resetInputs();
     });
     warning = warnings.isEmpty ? null : warnings.join('\n');
     loaded = true;
@@ -281,17 +522,42 @@ class Workspace {
   String? libraryWarning;
   Future<void> loadProjects() async {
     final list = await call('projects');
-    projects = rows(list['battles']).toList()
+    final updated = rows(list['battles']).toList()
       ..sort(
         (a, b) => (b['modifiedAt'] ?? '').toString().compareTo(
           (a['modifiedAt'] ?? '').toString(),
         ),
       );
+    final versions = {for (final item in updated) item['name']: item['hash']};
+    for (final previous in projects) {
+      final name = previous['name'];
+      if (name is String && versions[name] != previous['hash']) {
+        forgetBatch((name, previous['hash']));
+        draft.forgetProject(name);
+        if (limitsFor(previous) != null) clearLimits();
+      }
+    }
+    projects = updated;
+    _checkExchangeBinding();
     libraryWarning = list['warning'];
   }
 
   Future<void> loadHistory() async {
-    history = rows((await call('job_history', {'limit': 100}))['runs']);
+    final log = await call('job_history', {'limit': 100});
+    history = rows(log['runs']);
+    if (_batches.isEmpty) return;
+    final tickets = rows(log['tickets']);
+    _batches.updateAll((key, batch) {
+      if (batch.run != null) return batch;
+      final ticket = tickets
+          .where((t) => t['ticketId'] == batch.ticket)
+          .firstOrNull;
+      return (
+        run: ticket?['runId'] as String?,
+        ticket: batch.ticket,
+        remainder: batch.remainder,
+      );
+    });
   }
 
   String? lastRequestId;
@@ -307,7 +573,16 @@ class Workspace {
     }
     // A storm pod limit only applies to this batch, including queued jobs.
     final kind = preview['kind'];
-    if ((kind == 'battle' || kind == 'farm_rotate') &&
+    final exchanging = StormPodExchange.requested(preview);
+    if (queue && exchanging) {
+      throw const FormatException('自动清空风暴罐仅支持立即启动，不能排队。');
+    }
+    if (exchanging && !matchesExchange(preview)) {
+      throw const FormatException('风暴罐兑换授权已变化，请重新预检');
+    }
+    clearExchange();
+    if (!exchanging &&
+        (kind == 'battle' || kind == 'farm_rotate') &&
         preview['policy']?['maxStormPods'] != null) {
       for (final quick in [false, true]) {
         forms[formKey(kind, quick: quick, project: preview)]?.remove(
