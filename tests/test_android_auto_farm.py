@@ -24,6 +24,7 @@ from battle_editor.storage import digest
 from box_friend import FriendCheck
 from box_scan_action import ScanBox
 from core import accounts
+from modules.farm.screen_limits import read_home_level
 from test_android_fixed_party import Phone, encoded
 
 CODE = "123456789012"
@@ -94,6 +95,7 @@ class AndroidAutoFarmTests(unittest.TestCase):
         self.enterContext(patch.object(ScanBox, "_frame", return_value=object()))
         self.at_home = self.enterContext(patch.object(FriendCheck, "at_home", return_value=True))
         self.energy = self.enterContext(patch("modules.farm.storm_stock.read_energy", return_value=None))
+        self.level = self.enterContext(patch("modules.farm.screen_limits.read_home_level", return_value=None))
         self.enterContext(patch.object(FriendCheck, "wait", return_value=True))
         self.identify = self.enterContext(patch.object(FriendCheck, "identify",
                                           side_effect=lambda **_: accounts.bind(self.root, CODE)))
@@ -135,6 +137,32 @@ class AndroidAutoFarmTests(unittest.TestCase):
                     self.settings.update(cost_limit=limit, capture_ref=self.save({**sample(), "userGame": player}))
                     self.assertTrue(self.execute(), self.messages.call_args_list)
                     self.assertEqual(team.call_args.args[2]["costLimit"], expected)
+        self.level.assert_called_once()
+
+    def test_verified_terminal_level_is_a_per_job_fallback_and_manual_cost_only_lowers_it(self):
+        self.settings.update(max_ap=0)
+        self.level.side_effect = read_home_level
+        with patch("modules.farm.screen_limits.load_reader"), \
+                patch("modules.farm.screen_limits.read_master_level") as read, \
+                patch.object(auto.planner, "weekly_team", wraps=auto.planner.weekly_team) as team:
+            for levels, manual, expected, source in (
+                ((160, 160), 0, 114, "终端御主等级 160"), ((150, 150), 117, 113, "终端御主等级 150"),
+                ((160, 160), 108, 108, "手动限制"), ((160, 150), 0, 117, "默认值"), ((None,), 130, 117, "默认值"),
+            ):
+                with self.subTest(levels=levels, manual=manual):
+                    self.settings["cost_limit"] = manual
+                    self.context = FarmingPhone(self.settings)
+                    self.level.reset_mock()
+                    read.reset_mock()
+                    read.side_effect = [{"masterLevel": n} for n in levels]
+                    self.messages.reset_mock()
+                    self.assertTrue(self.execute(), self.messages.call_args_list)
+                    self.level.assert_called_once()
+                    self.assertEqual(read.call_count, len(levels))
+                    self.assertIsInstance(self.level.call_args.args[0], FriendCheck)
+                    self.assertEqual(team.call_args.args[2]["costLimit"], expected)
+                    self.assertTrue(any(f"COST 上限 {expected}（{source}" in call.args[0]
+                                        for call in self.messages.call_args_list))
 
     def test_auto_ap_cannot_exceed_cap_or_bypass_numeric_validation(self):
         self.settings.update(max_ap=0, cost_limit=0)
@@ -153,12 +181,14 @@ class AndroidAutoFarmTests(unittest.TestCase):
                 patch.object(auto.planner, "weekly_team", wraps=auto.planner.weekly_team) as team:
             self.assertTrue(self.execute(), self.messages.call_args_list)
         local.assert_called_once_with(self.root)
+        self.level.assert_not_called()
         self.assertEqual(team.call_args.args[2]["costLimit"], 112)
 
     def test_snapshot_master_projection_only_accepts_picker_fields(self):
         for player in (None, [], {"costMax": 301}, {"lv": True}, {"costMax": "114"}, {"userId": 12}):
             self.settings.update(capture_ref=self.save({**sample(), "userGame": player}))
             self.assertFalse(self.execute(), player)
+        self.level.assert_not_called()
         self.assertFalse(self.context.receipts)
 
     def test_only_confirmed_low_ap_stops_before_the_next_navigation(self):

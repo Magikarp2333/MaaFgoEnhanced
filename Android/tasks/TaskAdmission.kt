@@ -238,7 +238,7 @@ internal class TaskAdmission(private val drafts: TaskDrafts = TaskDrafts(), priv
                         appendLine("配队来源 · $source")
                         appendLine(when {
                             costLimit == 0 && captureCost != null -> "队伍 COST 上限 · 自动 $captureCost"
-                            costLimit == 0 -> "队伍 COST 上限 · 自动匹配账号，缺少资料时使用 117。"
+                            costLimit == 0 -> "队伍 COST 上限 · 自动匹配账号或终端御主等级，均未知时使用 117。"
                             captureCost != null -> "队伍 COST 上限 · 手动 $costLimit，本批使用 ${minOf(captureCost, requireNotNull(costLimit))}。"
                             else -> "队伍 COST 上限 · 手动 $costLimit，以账号实际可用额度为限。"
                         })

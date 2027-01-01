@@ -51,6 +51,13 @@ class StormStockTests(unittest.TestCase):
             self.assertIsNone(storm_stock.read_stock(self.frame))
             self.assertIsNone(storm_stock.read_ap(self.frame))
 
+    def test_clipped_ap_slash_requires_two_wider_matching_reads_of_the_same_digits(self):
+        with patch.object(storm_stock, "load_reader") as load:
+            read = load.return_value.read
+            for value, expected in (("61/144", 61), ("62/144", None), ("61144", None)):
+                read.side_effect = [(s, .99) for s in ("行动力61144", "61/144", "行动力" + value, value)]
+                self.assertEqual(storm_stock.read_ap(self.frame), expected)
+
     def test_ap_requires_exact_agreement_including_label_and_capacity(self):
         with patch.object(storm_stock, "load_reader") as load:
             read = load.return_value.read

@@ -16,7 +16,7 @@ from ..stat_import import read_details, validate_login
 from ..storage import BattleStorage, MAX_JSON_BYTES, digest, encode_json, within
 from . import planner, routes
 from .box import normalize_box
-from .login import project_login
+from .login import master_cost, project_login
 
 if __package__.endswith(".battle_editor.farm"):
     from ...modules.farm.storm_pods import CAPACITY
@@ -109,9 +109,23 @@ def capture_box(root, key, payload):
     return planner.with_default_supports(box)
 
 
-def prepare(root, stage, cost, key, payload):
+def prepare(root, stage, cost, key, payload, tour):
+    from modules.farm.screen_limits import read_home_level
+    import mfaalog
+
     box = capture_box(root, key, payload)
-    cost, _ = planner.resolve_cost(root, cost or None, box.get("costMax"))
+    maximum, source = planner.resolve_cost(root, observed=box.get("costMax"))
+    reason = {"screen": "登录抓包", "account": "本机账号", "default": "默认值"}[source]
+    if source == "default":
+        level = read_home_level(tour)
+        inferred = master_cost({"lv": level})
+        if inferred is not None:
+            maximum, reason = inferred, f"终端御主等级 {level}"
+    if cost and cost < maximum:
+        reason = f"手动限制，{reason}上限 {maximum}"
+    else:
+        cost = maximum
+    mfaalog.progress(f"本次配队 COST 上限 {cost}（{reason}）。")
     excluded = set(weekly_progress.live_caps(root))
     excluded.update(sid for sid, row in box["servants"].items()
                     if row.get("bond_level") is None or row.get("bond_limit") is None)
@@ -194,7 +208,7 @@ def run(context, settings, count, root):
     tour = FriendCheck(scanner, root, "identify")
     with android_session.job(root, task, name, None, 1, None, {}) as folder:
         home, account = tour.identify(home_only=True)
-        data = prepare(root, stage, cost, settings.get("capture_ref"), settings.get("capture_payload"))
+        data = prepare(root, stage, cost, settings.get("capture_ref"), settings.get("capture_payload"), tour)
         with project(root, name, data) as plan:
             if plan.entry != _NODE_REPEAT:
                 raise ValueError("无法生成原生自动战斗任务")

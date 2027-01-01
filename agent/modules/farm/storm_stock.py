@@ -49,6 +49,13 @@ def read_stock(image) -> int | None:
 def read_energy(image, *, reader=None) -> tuple[int, int] | None:
     """Require the labelled AP line and a separate numbers-only read to agree."""
     pair = _read_pair(image, (173, 663, 142, 22), (237, 663, 77, 22), reader=reader)
+    if pair and any("/" not in text for text, _ in pair) and pair[1][0]:
+        # The narrow 1080p HUD crops can clip the slash. Require the same
+        # digits and reject a different slash position on the wider read.
+        original = pair
+        pair = _read_pair(image, (168, 660, 149, 27), (238, 661, 74, 22), reader=reader)
+        if pair and any(old not in (new, new.replace("/", "")) for (old, _), (new, _) in zip(original, pair)):
+            return None
     if not pair:
         return None
     (line, score), (value, confidence) = pair
@@ -64,7 +71,7 @@ def read_ap(image) -> int | None:
     return reading[0] if reading else None
 
 
-def _read_home(tour, read_counter):
+def read_home_counter(tour, read_counter):
     """Read the verified terminal twice, without opening menus or retaining frames."""
     def read():
         image = tour.s._frame()
@@ -75,9 +82,9 @@ def _read_home(tour, read_counter):
 
 
 def read_home_ap(tour) -> int | None:
-    energy = _read_home(tour, read_energy)
+    energy = read_home_counter(tour, read_energy)
     return energy[0] if energy else None
 
 
 def read_home_stock(tour) -> int | None:
-    return _read_home(tour, read_stock)
+    return read_home_counter(tour, read_stock)

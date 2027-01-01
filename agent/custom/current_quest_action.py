@@ -26,7 +26,10 @@ def _lookup(context, image, root, *, update_requested):
                 screen = page
                 break
     if screen in _CONTINUE:
-        return False, (f"当前是{_CONTINUE[screen]}画面，可直接运行「普通周回 · 当前关卡（含活动本）」。"
+        limits = frame.get("screenLimits", {})
+        hint = (f"队伍 COST {limits['costUsed']}/{limits['costMax']}，上限 {limits['costMax']}。"
+                if screen == "formation" and "costUsed" in limits and "costMax" in limits else "")
+        return False, (f"{hint}当前是{_CONTINUE[screen]}画面，可直接运行「普通周回 · 当前关卡（含活动本）」。"
                        "如需核对关卡名，请返回单张关卡卡片或「任务开始」确认框。")
     if screen not in ("detail", "confirm") or not frame["lines"]:
         return False, frame["message"]
@@ -35,8 +38,18 @@ def _lookup(context, image, root, *, update_requested):
     if quest["status"] != "matched":
         hint = "" if update_requested else " 新活动可开启「联网更新活动关卡」后重试。"
         return False, quest["message"] + hint
-    return True, (f"已识别{_KINDS[quest['kind']]}「{quest['name']}」 · {quest['ap']} AP · "
-                  f"关卡 ID {quest['questId']} · 第 {quest['phase']} 小节")
+    limits = frame.get("screenLimits", {})
+    summary = [f"已识别{_KINDS[quest['kind']]}「{quest['name']}」", f"{quest['ap']} AP",
+               f"关卡 ID {quest['questId']}", f"第 {quest['phase']} 小节"]
+    if quest.get("warId") == 401:
+        summary.append(quest["detail"])
+    if "apCurrent" in limits and "apMax" in limits:
+        summary.append(f"当前 AP {limits['apCurrent']}/{limits['apMax']}")
+        if quest["ap"] > 0:
+            summary.append(f"当前 AP 可刷 {limits['apCurrent'] // quest['ap']} 场")
+    if limits.get("podsCost") == 1 and "podsCurrent" in limits:
+        summary.append(f"风暴罐每场 1 个，持有 {limits['podsCurrent']} 个")
+    return True, " · ".join(summary)
 
 
 @AgentServer.custom_action("inspect_current_quest")

@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from agent.modules.farm.screen_limits import (
-    read_confirmation_limits, read_current_ap, read_formation_cost, read_limits, read_master_level,
+    read_confirmation_limits, read_current_ap, read_formation_cost, read_home_level, read_limits, read_master_level,
 )
 from agent.utils.line_ocr import load_reader
 
@@ -89,6 +89,17 @@ class ScreenLimitTests(unittest.TestCase):
         self.assertEqual(read_confirmation_limits(reader, frame), {})
         reader.read.side_effect = [(s, .99) for s in ("", "", "行动力150/150", "150/150")]
         self.assertEqual(read_current_ap(reader, frame), {"apCurrent": 150, "apMax": 150})
+
+    def test_home_requires_same_master_level_from_two_verified_terminal_frames(self):
+        tour = SimpleNamespace(root=ROOT, s=Mock(), at_home=Mock())
+        tour.s._frame.return_value = np.zeros((720, 1280, 3), np.uint8)
+        with patch("agent.modules.farm.screen_limits.load_reader") as load:
+            for scenes, second, expected in (((True, True), "158", 158), ((True, False), "158", None),
+                                             ((True, True), "168", None)):
+                tour.at_home.side_effect = scenes
+                load.return_value.read.side_effect = [(v, 1) for level in ("158", second)
+                                                       for v in ("等级" + level, level, "190")]
+                self.assertEqual(read_home_level(tour), expected)
 
     def test_only_current_master_level_from_hud(self):
         frame = np.zeros((720, 1280, 3), np.uint8)

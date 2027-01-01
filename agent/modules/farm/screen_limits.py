@@ -2,7 +2,7 @@
 import re
 import unicodedata
 
-from .storm_stock import read_energy
+from .storm_stock import load_reader, read_energy, read_home_counter
 
 
 _N = r"(0|[1-9][0-9]{0,2})"
@@ -103,9 +103,6 @@ def read_current_ap(reader, image):
     if reader is None or not _frame(image):
         return {}
     value = _labelled(reader, image, "行动力", (164, 672, 316, 700), (228, 672, 317, 700))
-    if not value:
-        # On some 1080p HUDs the narrow crop clips the top of the slash.
-        value = _labelled(reader, image, "行动力", (168, 660, 317, 687), (238, 661, 312, 683))
     return read_limits("行动力" + value)
 
 
@@ -120,6 +117,15 @@ def read_master_level(reader, image):
     if not re.fullmatch(r"[1-9][0-9]{2}", maximum) or not int(level) <= int(maximum) <= 200:
         return {}
     return {"masterLevel": int(level)}
+
+
+def read_home_level(tour):
+    """Read a verified account's level in this task only. Never reuse another task's frame."""
+    try:
+        reader = load_reader(str(tour.root))
+    except Exception:
+        return None
+    return read_home_counter(tour, lambda image: read_master_level(reader, image).get("masterLevel"))
 
 
 def read_confirmation_limits(reader, image):

@@ -89,6 +89,18 @@ class AndroidQuestTests(unittest.TestCase):
                 else:
                     self.assertNotIn("关卡 ID", message)
 
+    def test_confirmation_shows_resources_and_formation_retains_only_its_own_cost(self):
+        confirm = dict(screen="confirm", lines=["赏金猎人数光年", "AP40", "风暴罐"],
+                       screenLimits=dict(apCurrent=150, apMax=150, podsCost=1, podsCurrent=7))
+        formation = dict(screen="formation", lines=[], screenLimits=dict(costUsed=91, costMax=113))
+        with patch.object(lookup, "inspect_quest_frame", side_effect=[confirm, formation]):
+            self.assertTrue(self.action.run(self.context, None).success)
+            for text in ("94137201", "阿拉伯半岛", "当前 AP 150/150", "可刷 3 场", "持有 7 个"):
+                self.assertIn(text, self.progress.call_args.args[0])
+            self.assertFalse(self.action.run(self.context, None).success)
+            self.assertIn("队伍 COST 91/113，上限 113", self.progress.call_args.args[0])
+            self.assertNotIn("关卡 ID", self.progress.call_args.args[0])
+
     def test_support_or_formation_never_guesses_the_quest(self):
         with patch.object(lookup, "resolve_current_quest") as match:
             for screen in ("support", "formation"):
