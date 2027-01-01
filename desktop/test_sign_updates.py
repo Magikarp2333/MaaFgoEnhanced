@@ -2,6 +2,7 @@
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -28,6 +29,25 @@ class UpdateSignatureTests(unittest.TestCase):
         (self.folder / name).write_bytes(payload)
         (self.folder / (name + ".sha256")).write_text(
             f"{sha256(payload).hexdigest()}  {name}\n", encoding="ascii")
+
+    def test_main_environment_credentials_are_resolved_by_caller_jobs(self):
+        # Reusable jobs on these runners received empty environment secrets.
+        caller = Path(__file__).resolve().parents[1] / ".github/workflows/packages.yml"
+        jobs = caller.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+        for name, environment, prefix in (
+            ("windows", "windows-main-signing", "WINDOWS_PFX"),
+            ("macos", "macos-main-signing", "MACOS_P12"),
+            ("windows-updates", "update-main-signing", "UPDATE_KEY"),
+            ("macos-updates", "update-main-signing", "UPDATE_KEY"),
+        ):
+            block = re.split(r"^  [a-z-]+:$", jobs.split(f"\n  {name}:\n", 1)[1], maxsplit=1, flags=re.M)[0]
+            self.assertIn("github.ref == 'refs/heads/main'", block)
+            self.assertIn(environment, block)
+            self.assertIn("runs-on:", block)
+            if "steps: *sign-desktop-update" in block:
+                block = jobs.split("steps: &sign-desktop-update", 1)[1].split("\n  macos-updates:", 1)[0]
+            for suffix in ("BASE64", "PASSWORD"):
+                self.assertIn(f"secrets.{prefix}_{suffix}", block)
 
     def test_pinned_key_matches_published_public_key(self):
         pem = Path(__file__).parent / "signing/update.pem"
