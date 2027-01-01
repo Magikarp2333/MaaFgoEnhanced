@@ -261,6 +261,48 @@ class DirectRouteTests(unittest.TestCase):
         device, _ = self.simulate([], [])
         self.assertEqual(device.entries, [auto.CHECK])
 
+    def test_rotation_uses_capture_and_scans_only_missing_fields_with_standalone_box(self):
+        path = self.home / "config/Farm/CN/box.json"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'{"region":"CN","servants":{"2300500":{"skillLvs":[1,1,1]}}}')
+        options = dict(questId=93000002, count=1, maxAP=10, offline=True)
+        with patch.object(planner, "Laplace"):
+            for partial, expected in [(False, {}), (True, {"skills": 1})]:
+                self.install(left(0, 0, 0, 0, 0, 0), drop_field=partial)
+                for extra in ({}, {"autoStrategy": "speed"}, {"autoStrategy": "bond"}):
+                    preview = self.api.call("preview_job", dict(kind="farm_rotate", options={**options, **extra}))
+                    self.assertTrue(preview["canStart"], preview)
+                    self.assertEqual(preview["validation"]["boxOCR"], expected)
+                    if extra:
+                        self.assertEqual(preview["validation"]["boxSource"], "capture")
+
+    def test_auto_farm_uses_confirmed_login_even_with_a_conflicting_file(self):
+        path = self.home / "config/Farm/CN/box.json"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'{"region":"CN","servants":[]}')
+        self.install(left(0, 0, 0, 0, 0, 0))
+        device = MemoryTasker(self.runner, self.tag, [], [
+            dict(stopReason="bond_max", bondSlots=[6], bondColumns=[5]), {}])
+        self.enterContext(patch.object(auto, "_session", return_value=nullcontext(device)))
+        self.enterContext(patch.object(planner, "Laplace", side_effect=AssertionError("native started Laplace")))
+        args = dict(kind="farm_rotate", options=dict(autoStrategy="native", questId=93000002, count=2, maxAP=8))
+        preview = self.api.call("preview_job", args)
+        self.assertTrue(preview["canStart"], preview)
+        self.assertEqual(preview["validation"]["boxSource"], "capture")
+        self.assertEqual(preview["validation"]["boxOCR"], {})
+        self.assertEqual(preview["policy"]["apRequired"], 8)
+        self.api.call("start_job", {"planId": preview["planId"]})
+        self.runner.thread.join(60)
+        status = self.runner.status()
+        self.assertEqual(status["status"], "completed", status)
+        self.assertEqual(status["autoStrategy"], "native")
+        self.assertEqual(status["progress"]["completed"], 2)
+        self.assertFalse(device.mission_requests)
+        a, b = device.lineups
+        self.assertNotIn(100100, a + b)
+        self.assertNotIn(a[-1], b)
+        self.assertEqual(a[:3], b[:3])
+
     def test_ocr_gap_scope_is_visible_before_start(self):
         self.install(left(0, 0, 0, 0, 0, 3), drop_field=True)
         preview = self.api.call("preview_job", dict(kind="weekly", options=dict(count=1, maxAP=10)))

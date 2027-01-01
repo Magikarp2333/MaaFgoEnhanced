@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from android_build_common import PYTHON_OCR_FILES, android_build_lock
 import android_laplace
 import android_grand
+from android_auto_farm import ENTRY as AUTO_FARM_ENTRY
 from android_fixed_party import ENTRY as GRAND_ENTRY
 
 SHELL = ROOT / "Android/MaaFwApp"
@@ -80,7 +81,11 @@ QUEST_FILES = (
 )
 
 
-GRAND_FILES = (*android_grand._FILES, *android_grand._RUNTIME, f"resource/cn/pipeline/{GRAND_ENTRY}.json")
+GRAND_FILES = (
+    *android_grand._FILES, *android_grand._RUNTIME, f"resource/cn/pipeline/{GRAND_ENTRY}.json",
+    f"resource/cn/pipeline/{AUTO_FARM_ENTRY}.json",
+    *sorted(p.relative_to(ROOT / "assets").as_posix() for p in (ROOT / "assets/options/quests").glob("*.json")),
+)
 
 
 def validate_agent_assets(apk: zipfile.ZipFile, abi: str):

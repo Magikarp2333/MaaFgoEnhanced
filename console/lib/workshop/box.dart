@@ -176,7 +176,7 @@ Future<bool> boxImport(BuildContext context, WorkshopModel m, Json box) async {
         for (final e in rows(settings['scopes']))
           e['key'] as String: e['label'] as String,
       };
-  String mode = 'import-preview', scope = scopes.keys.firstOrNull ?? '';
+  String mode = 'snapshot-preview', scope = scopes.keys.firstOrNull ?? '';
   Json? preview;
   const channel = OptionalMethodChannel('maafgo/box-drop');
   final canDrop =
@@ -265,8 +265,8 @@ Future<bool> boxImport(BuildContext context, WorkshopModel m, Json box) async {
                   '导入方式',
                   mode,
                   const {
-                    'import-preview': '补充 BOX 练度',
                     'snapshot-preview': '导入完整账号快照',
+                    'import-preview': '补充 BOX 练度',
                     'inventory': '仅更新持有与羁绊库存',
                   },
                   (v) => update(() {
@@ -274,6 +274,11 @@ Future<bool> boxImport(BuildContext context, WorkshopModel m, Json box) async {
                     preview = null;
                   }),
                 ),
+                if (mode == 'snapshot-preview')
+                  Text(
+                    '确认导入后，将按登录抓包重建持有清单，保留手动修正。要保留原清单，请选「补充 BOX 练度」。',
+                    style: caption,
+                  ),
                 flow([
                   action(
                     '选择文件',

@@ -48,7 +48,11 @@ def fingerprint(value):
 
 
 def _account(root, group=None):
-    box = load_box(root, "CN")
+    return with_default_supports(load_box(root, "CN"), group)
+
+
+def with_default_supports(box, group=None):
+    """Complete a normalized account BOX with the default support search pool."""
     if not box["supports"]:
         # Search requirements for the real support picker, not claims about
         # the contents of the player's friend list.
@@ -248,15 +252,61 @@ def _party_digest(box, team, aliases):
     return fingerprint(_party_box(box, team, aliases))
 
 
-def weekly_team(root, stage, options, rotation):
-    """CN starter free quests and beginner gate only. Dynamic cards, no Laplace proof."""
-    if stage["warId"] not in (100, 101) and stage.get("daily") not in ("ember", "training"):
-        raise Rejected("原生周常仅支持冬木、奥尔良和初级日常")
+def native_unverified(root, box):
+    """Keep only copies whose level and ascension can be checked on the formation screen."""
+    from ..ai_team.planner_data import planner_data
+    if __package__.endswith(".battle_editor.farm"):
+        from ...battle.perception.formation_training import level_proves_ascension
+    else:
+        from battle.perception.formation_training import level_proves_ascension
+    servants = planner_data()["servants"]
+    public = None
+    for sid, row in box["servants"].items():
+        if sid == 800100 or {"lv", "limitCount", "tdLv", "skillLvs"}.intersection(row["uncertain"]):
+            yield sid
+            continue
+        limits = {"lvMax": servants.get(str(sid), {}).get("lvMax")}
+        if level_proves_ascension(limits, row["lv"], row["limitCount"]):
+            continue
+        # A locally cached ascension table may also prove intermediate levels.
+        try:
+            public = public or PublicData(root, offline=True)
+            limits = public.get("servant", sid).get("limits")
+        except (OSError, ValueError, EditorError):
+            limits = None
+        if not level_proves_ascension(limits, row["lv"], row["limitCount"]):
+            yield sid
+
+
+def weekly_team(root, stage, options, rotation, *, box=None):
+    """Native battle with a verified formation, without a simulated turn plan."""
+    farming = rotation.get("autoStrategy") == "native"
     opts = settings("cn", stage["questId"], stage["phase"], options)
-    box, catalog = _account(root), build_catalog(root)
+    if "grandClass" in opts or "grandClass" in stage:
+        raise Rejected("冠位关卡须先验证专用编队和打法，不能使用通用挂机")
+    if farming:
+        from .routes import CHAPTERS
+        daily = stage["warId"] == 1002 and stage.get("daily") in ("ember", "training", "qp")
+        if stage["warId"] not in CHAPTERS and not daily:
+            raise Rejected("通用挂机仅支持可导航的常驻自由本和日常本")
+    elif stage["warId"] not in (100, 101) and stage.get("daily") not in ("ember", "training"):
+        raise Rejected("原生周常仅支持冬木、奥尔良和初级日常")
+    label = "通用挂机" if farming else "原生周常"
+    # Android passes a verified in-memory projection instead of replacing
+    # the device's inventory files. Both paths use the same formation checks.
+    box = _account(root) if box is None else box
+    if box.get("region") != "CN" or not box.get("supports"):
+        raise Rejected("请核对国服 BOX 和助战候选")
+    if len(box["servants"]) < 5 or not box["mysticCodes"]:
+        raise Rejected("请登记至少五名自有从者及御主礼装")
+    catalog = build_catalog(root)
     planner = BondPlanner(root, catalog)
     _profile(planner, box)
     _exclude_caps(planner, box, opts)
+    if farming:
+        opts["exclude"] = sorted(set(opts["exclude"]).union(native_unverified(root, box)))
+        if len(box["servants"].keys() - set(opts["exclude"])) < 5:
+            raise Rejected("通用挂机需要五名可核验的未满绊从者，请核对等级、再临、技能和宝具")
     opts["_party"] = rotation.get("party")
     pinned = rotation.get("pinned")
     if pinned and any(m["svtId"] in opts["exclude"] and m["supportType"] != "friend" for m in pinned["team"]):
@@ -270,7 +320,7 @@ def weekly_team(root, stage, options, rotation):
                  and s["lv"] >= 60 and s["svtId"] in planner.servants]
         units.sort(key=lambda s: (s["svtId"] != opts.get("attacker"), -s["lv"], -s["atkFou"], s["svtId"]))
         if len(units) < 2 or ("attacker" in opts and opts["attacker"] != units[0]["svtId"]):
-            raise Rejected("原生周常需要两名未满绊且至少 60 级的自有前排，请检查指定打手")
+            raise Rejected(f"{label}需要两名未满绊且至少 60 级的自有前排，请检查指定打手")
         support = max(box["supports"], key=lambda s: s["lv"])
         core = [_bind(box, {"svtId": s["svtId"]}) for s in units[:2]]
         core.append(_bind(box, dict(support, supportType="friend")))
@@ -280,13 +330,16 @@ def weekly_team(root, stage, options, rotation):
     team, _, _ = _optimize(planner, box, _party_member(planner, box, core, opts), 1, opts)
     _verify_identity(team, opts)
     data = _data(team)
-    data["team"].update(name="自动周常 · " + stage["name"], mysticCode=dict(mysticCodeId=mc, level=box["mysticCodes"][mc]))
+    title = "通用挂机" if farming else "自动周常"
+    data["team"].update(name=title + " · " + stage["name"], mysticCode=dict(mysticCodeId=mc, level=box["mysticCodes"][mc]))
     data["actions"] = []
     report = validate_battle(data, catalog)
     if not report["valid"]:
         raise Rejected(str(report["issues"][:1]))
     data["_maaWeekly"] = dict(questId=stage["questId"], phase=stage["phase"],
                               boxDigest=fingerprint({k: v for k, v in box.items() if k != "warnings"}))
+    if farming:
+        data["_maaWeekly"].update(region="CN", autoStrategy="native")
     return dict(data=data, pinned={"team": team[:3]})
 
 
@@ -408,7 +461,8 @@ def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None, rot
         elif grand and reasons:
             message += "最常见的原因是" + reasons.most_common(1)[0][0]
         raise EditorError("farm_no_solution", message, details=stats)
-    passed.sort(key=_rank)
+    speed = rotation is not None and rotation.get("autoStrategy") == "speed"
+    passed.sort(key=lambda item: _rank(item, speed=speed))
     best = passed[0]
     data = best["data"]
     data["team"]["name"] = f"CN {quest['name']} · {best['label']}"[:96]
@@ -453,7 +507,7 @@ def unique_login_card(root, meta, kind, identity):
     if kind not in ("servants", "equips") or meta.get("region") != "CN" or not meta.get("boxDigest"):
         return None
     home, account = current(root)
-    if not account or (home / "config/Farm/CN/box.json").exists():
+    if not account:
         return None
     details = read_details(home) or {}
     key = str(identity)

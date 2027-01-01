@@ -139,7 +139,8 @@ def build_snapshot(home, doc, catalog, summary, notices):
         raise EditorError("box_snapshot_old", "所选快照早于已导入的快照，请使用较新的文件。", 409)
     farm = home / "config/Farm/CN"
     if within(farm / "box.json", home).exists():
-        raise EditorError("box_snapshot_custom", "此账号启用了独立的 Farm/CN/box.json。请先备份并移走该文件，或改用仅补缺。", 409)
+        notices.append("确认后配队优先使用本次完整抓包。独立的 Farm/CN/box.json 会原样保留，不参与配队。"
+                       "如需沿用其中的助战池，请在 overrides.json 中设置。")
     for row in summary["servants"]:
         _require(all(row[k] is None or box_scan.valid("servants", k, row[k]) for k in ("bond_level", "bond_limit")))
     copies, partial = {}, {}

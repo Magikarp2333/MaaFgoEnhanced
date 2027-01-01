@@ -179,3 +179,20 @@ class AndroidGrand(CustomAction):
         except Exception as exc:
             mfaalog.progress("冠位固定队已停止。" + html.escape(str(exc)[:180]))
             return self.RunResult(success=False)
+
+
+@AgentServer.custom_action("android_auto_farm")
+class AndroidAutoFarm(CustomAction):
+    def run(self, context, argv):
+        try:
+            entry = "国服全自动周回"
+            if (not is_android() or argv.node_name != entry or context.tasker.stopping
+                    or resolve_resource_package(context, caller=entry) != "cn"):
+                raise ValueError("请从安卓国服终端首页单独启动全自动周回")
+            from battle_editor.farm.android_auto import run
+            settings = context.get_node_data(entry)["attach"]
+            count = context.get_node_data(_NODE_REPEAT)["attach"]["battle_count"]
+            return self.RunResult(success=run(context, settings, count, instance_root()))
+        except Exception as exc:
+            mfaalog.progress("全自动周回已停止。" + html.escape(str(exc)[:180]))
+            return self.RunResult(success=False)

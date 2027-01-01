@@ -413,7 +413,7 @@ class RunTile extends StatelessWidget {
           () => showDialog<void>(
             context: context,
             builder: (context) => AlertDialog(
-              title: Text(kindName(item['kind'])),
+              title: Text(runKind(item)),
               scrollable: true,
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

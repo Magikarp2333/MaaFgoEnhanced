@@ -63,7 +63,8 @@ TOOLS = {
     "preview_job": ("预检原生任务，不执行。kind=project 按 options.tasks 列表执行本机项目或内置任务，无需 MXU。"
                     "同关超大目标用 target 字符串，每批最多 999 场。用 batch_remainder 核对后再传 afterRunId。"
                     "普通周回可选 吃苹果=limited，设置本次苹果使用上限。任务草稿使用 draftId 和 draftRevision。"
-                    "国服终端 weekly 自动周常和 farm_rotate 满绊轮换都需 count 和 maxAP 上限，后者还需 questId。"
+                    "国服终端 weekly 自动周常和 farm_rotate 同关周回都需 count 和 maxAP 上限，后者还需 questId。"
+                    "全自动周回设 autoStrategy 为 native 通用挂机、speed 效率优先或 bond 羁绊优先。"
                     "用 inspect_mxu_task(instance_id='native') 查名称与选项。先看 validation.steps 和 requiredConfirmations，"
                     "获得对应授权后才用 options.confirmRisks 重新预检。battle 和 formation 必须提供 name、hash，tower 和 ooku 可选作业。"
                     "国服 story、strengthening 只用自然 AP，默认按 Box 换下满绊成员并保存当前游戏队伍，可设 bondHandling=check 只查。"
@@ -122,7 +123,7 @@ def job_forms():
         "weekly": {"title": "御主周常", "cn": True, "required": ["count", "maxAP"],
                    "fields": [*farm, "weeklyStrategy", "maxWarId", "questIds"]},
         "farm_rotate": {"title": "满绊轮换", "cn": True, "required": ["count", "maxAP", "questId"],
-                        "fields": ["questId", "phase", "maxStormPods", *farm]},
+                        "fields": ["questId", "phase", "maxStormPods", "autoStrategy", *farm]},
         "story": {"title": "推进主线", "cn": True, "fields": ["count", "bondHandling"]},
         "strengthening": {"title": "强化关卡", "cn": True, "fields": ["count", "bondHandling"]},
         "inventory": {"title": "扫描 BOX", "fields": ["importScope", "boxStage", "pageLimit",
@@ -155,6 +156,8 @@ def job_options_schema(draft):
                            "description": "默认 reserve 保留战斗核心，replan 允许核心满绊时重搜。"},
                  weeklyStrategy={"type": "string", "enum": ["native", "laplace"],
                                  "description": "weekly 默认在冬木、奥尔良和初级日常使用原生战斗。laplace 使用固定回放验证自由本，初级日常仍用原生战斗。"},
+                 autoStrategy={"type": "string", "enum": ["native", "speed", "bond"],
+                               "description": "全自动周回专用。native 通用挂机无需模拟，speed 优先减少操作，bond 优先有效羁绊。后两项需要 Laplace。"},
                  offline={"type": "boolean"},
                  jpEnemyHashes={"type": "object", "additionalProperties": {"type": "string"},
                                 "description": "仅使用逐关明确核对过的敌方样本，键为关卡 ID。"})

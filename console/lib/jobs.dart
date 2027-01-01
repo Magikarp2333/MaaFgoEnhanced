@@ -15,7 +15,7 @@ const _quickKeys = {
   'battle': {'count', 'automatic', 'useCurrentTeam'},
   'inventory': {'importScope'},
   'weekly': {'count', 'maxAP', 'rotation'},
-  'farm_rotate': {'count', 'questId', 'maxAP', 'rotation'},
+  'farm_rotate': {'count', 'questId', 'maxAP', 'rotation', 'autoStrategy'},
   'story': {'count', 'bondHandling'},
   'strengthening': {'count', 'bondHandling'},
 };
@@ -695,9 +695,7 @@ class _QueuePanelState extends State<QueuePanel> {
               for (final t in rows(data[e.key]))
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    '${nameFor(t['instance'])}    ${kindName(t['kind'])}',
-                  ),
+                  title: Text('${nameFor(t['instance'])}    ${runKind(t)}'),
                   subtitle: Text(labelOf(t['status']), style: caption),
                   onTap: () => reportDialog(ctx, '调度详情', t),
                   trailing: e.key == 'queued'
@@ -705,7 +703,7 @@ class _QueuePanelState extends State<QueuePanel> {
                           if (!await ask(
                                 ctx,
                                 '取消排队？',
-                                '${nameFor(t['instance'])} · ${kindName(t['kind'])}',
+                                '${nameFor(t['instance'])} · ${runKind(t)}',
                                 '确认取消',
                               ) ||
                               !mounted) {

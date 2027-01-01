@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:maafgo_enhanced/collection.dart';
@@ -5,11 +6,13 @@ import 'package:maafgo_enhanced/library.dart';
 import 'package:maafgo_enhanced/session.dart';
 import 'package:maafgo_enhanced/tasks.dart';
 import 'package:maafgo_enhanced/widgets.dart';
+import 'package:maafgo_enhanced/workshop/box.dart';
 import 'package:maafgo_enhanced/workshop/model.dart';
 
 class _Box implements Gateway, WorkshopGateway {
   _Box([this.delay = Duration.zero]);
   final Duration delay;
+  final routes = <String>[];
   int reads = 0, level = 70;
 
   @override
@@ -46,6 +49,8 @@ class _Box implements Gateway, WorkshopGateway {
   @override
   Future<Json> workshop(Json device, String method, Json args) async {
     expect(method, 'box');
+    routes.add(args['route']);
+    if (routes.last.endsWith('-preview')) return {'previewId': 'temporary'};
     if (args['route'] == 'edit') level = args['body']['fields']['lv'];
     return {
       'revision': '$level',
@@ -70,6 +75,47 @@ class _Box implements Gateway, WorkshopGateway {
 }
 
 void main() {
+  testWidgets(
+    'BOX previews a full login by default and lets users keep the roster',
+    (t) async {
+      final api = _Box();
+      final book = WorkshopModel(Workspace(api, true, {'layer': 'cn'}));
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') return {'text': '{}'};
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await t.pumpWidget(
+        MaterialApp(theme: consoleTheme(), home: const Scaffold()),
+      );
+      final result = boxImport(t.element(find.byType(Scaffold)), book, {
+        'dataImport': {'scopes': []},
+      });
+      await t.pumpAndSettle();
+      Future<void> tap(String label) async {
+        await t.tap(find.text(label).last);
+        await t.pumpAndSettle();
+      }
+
+      expect(find.textContaining('保留手动修正'), findsOneWidget);
+      await tap('粘贴 JSON');
+      expect(api.routes, ['snapshot-preview']);
+      expect(find.text('确认导入当前实例'), findsOneWidget);
+      await tap('导入完整账号快照');
+      await tap('补充 BOX 练度');
+      expect(find.text('确认导入当前实例'), findsNothing);
+      expect(find.textContaining('保留手动修正'), findsNothing);
+      await tap('粘贴 JSON');
+      await t.tap(find.byType(CloseButton));
+      await t.pumpAndSettle();
+      expect(await result, isFalse);
+      expect(api.routes, ['snapshot-preview', 'import-preview']);
+    },
+  );
+
   test(
     'Changing a servant removes personal criteria and is fully undoable',
     () async {

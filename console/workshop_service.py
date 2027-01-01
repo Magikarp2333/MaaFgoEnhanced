@@ -91,6 +91,11 @@ class NativeWorkshop(EditorServices):
         super().close_services()
 
     def handle(self, op, args):
+        if op == "farmStages":
+            if self.layer != "cn":
+                raise ValueError("全自动周回目前仅支持国服")
+            from battle_editor.farm.routes import auto_catalog
+            return auto_catalog(self.root)
         if op == "updateBusy":
             search = self._box_panel.search
             component = getattr(getattr(self, "components", None), "thread", None)

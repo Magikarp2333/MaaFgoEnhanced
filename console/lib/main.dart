@@ -1117,7 +1117,7 @@ class _ConsoleState extends State<Console> {
         children: [
           Text(
             queue
-                ? '等待调度  ·  ${kindName(w.device['ticket']['kind'])}'
+                ? '等待调度  ·  ${runKind(w.device['ticket'])}'
                 : data.isEmpty
                 ? '当前任务'
                 : titleOf(data),

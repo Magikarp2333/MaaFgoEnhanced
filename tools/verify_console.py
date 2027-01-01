@@ -127,10 +127,14 @@ def verify(root: Path, *, check_bridge=False) -> None:
             {"id": 1, "method": "projectMetadata", "params": {"task": "截图"}},
             {"id": 2, "method": "components", "params": {"action": "status"}},
             {"id": 3, "method": "growth", "params": {"action": "read"}},
+            {"id": 4, "method": "farmStages", "params": {}},
         ]
         reply = run(root / "console/workshop_service.py", data, "cn", cwd=data,
                     input="".join(json.dumps(item) + "\n" for item in requests), stdout=subprocess.PIPE)
-        catalog, components, growth = (json.loads(line).get("result", {}) for line in reply.stdout.splitlines())
+        catalog, components, growth, farm = (json.loads(line).get("result", {}) for line in reply.stdout.splitlines())
+        routes = {row["questId"]: row["kind"] for row in farm.get("stages", [])}
+        if routes.get(93000002) != "free" or routes.get(94061640) != "daily":
+            raise RuntimeError("The installed CN auto-farm catalogue is missing map or daily routes")
         if not growth.get("servants") or not growth.get("items") or growth.get("profile") != "box":
             raise RuntimeError("The offline growth planner is missing its CN data")
         if catalog.get("task") != "截图":

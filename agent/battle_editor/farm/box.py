@@ -172,11 +172,11 @@ def normalize_box(raw, region="CN", *, allow_empty=False):
 def _captured_rows(details, kind, status, rows):
     # The standalone inventory scanner may replace player_*.json without
     # seeing duplicate copies. Never promote scanned or storage-only IDs.
+    roster = details["roster"]
+    _check(isinstance(roster, dict) and isinstance(roster.get(kind), dict), "登录快照持有清单无效。")
     if status.get("source") == "capture":
         _check(status.get("capturedAt") == details["capturedAt"], "登录快照与库存时间不一致，请重新导入完整快照。")
         return rows
-    roster = details["roster"]
-    _check(isinstance(roster, dict) and isinstance(roster.get(kind), dict), "登录快照持有清单无效。")
     held = {}
     for key, copies in roster[kind].items():
         identity = _number(key, "持有编号")
@@ -205,7 +205,7 @@ def _legacy_caps(root, details, status, snapshot):
                 row["bondValue"] = item["bondValue"]
 
 
-def _inventory_box(root, region, snapshot):
+def _inventory_box(root, region, snapshot, details):
     tables = read_inventory(root)
     status, own = tables["servants"]
     ce_status, ces = tables["equips"]
@@ -213,16 +213,13 @@ def _inventory_box(root, region, snapshot):
     for info in (status, ce_status):
         _check(info.get("region", region) == region, "库存来源的区服与当前实例不符。")
     training = {r["svtId"]: r for r in list_training(root)}
-    warnings = ["使用本工程库存及已登记练度，请核对账号、当前等级、灵基和强化版本。"]
-    details = None
-    if region == "CN":
-        from ..stat_import import read_details
-        details = read_details(root)
-        if details and "roster" in details:
-            own = _captured_rows(details, "servants", status, own)
-            ces = _captured_rows(details, "equips", ce_status, ces)
-            warnings.append("按本账号完整登录快照确认持有与练度，扫描结果仅补充缺项。")
-        elif details:
+    if details and "roster" in details:
+        own = _captured_rows(details, "servants", status, own)
+        ces = _captured_rows(details, "equips", ce_status, ces)
+        warnings = ["按本账号完整登录快照确认持有与练度，扫描结果仅补充缺项。"]
+    else:
+        warnings = ["使用本工程库存及已登记练度，请核对账号、当前等级、灵基和强化版本。"]
+        if details:
             _legacy_caps(root, details, status, snapshot)
     if not ce_status["available"] and not ces:
         warnings.append("礼装库不可用，仅尝试无需自有战斗礼装的队伍。")
@@ -308,20 +305,29 @@ def load_box(root, region="CN", *, allow_empty=False):
     from ..box_accounts import current
     from .. import box_scan
     from ..ai_team.training import _declared
+    from ..stat_import import read_details
     root, binding = current(root)
     region = _region(region)
     base = root / "config/Farm" / region
     path = within(base / "box.json", root)
     overrides = within(base / "overrides.json", root)
     snapshot = box_scan.load(root)
-    if path.exists():
+    # Only a confirmed full import supplies a roster. A fill-only import must
+    # not switch the account's ownership source or merge unrelated lists.
+    details = read_details(root) if region == "CN" else None
+    captured = details is not None and "roster" in details
+    standalone = path.exists()
+    if standalone and not captured:
         raw, warnings = read_snapshot(path), []
         _check(_region(raw.get("region")) == region, "BOX 区服与当前实例不符。")
     else:
-        raw, warnings = _inventory_box(root, region, snapshot)
+        raw, warnings = _inventory_box(root, region, snapshot, details)
+        if standalone:
+            warnings.append("独立的 Farm/CN/box.json 已保留，本次配队未使用。")
     if snapshot.get("lastScan"):
         box_scan.overlay(raw, snapshot, _declared(root))
-        warnings.append("已合并国服 Box 练度，请核对未确认的字段。")
+        if not captured:
+            warnings.append("已合并国服 Box 练度，请核对未确认的字段。")
     if overrides.exists():
         raw = _apply_overrides(raw, read_snapshot(overrides), region)
     result = normalize_box(raw, region, allow_empty=allow_empty)

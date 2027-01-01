@@ -39,6 +39,7 @@ const fieldLabels = <String, String>{
   'maxTrials': '试算次数上限',
   'maxWarId': '最大章节 ID',
   'rotation': '满绊处理',
+  'autoStrategy': '周回策略',
   'weeklyStrategy': '周常战斗方式',
   'questIds': '候选关卡 ID',
   'attacker': '主攻手 ID',
@@ -192,6 +193,9 @@ const boxStageLabels = {
   'repair': '修复缺失项',
   'resume': '继续扫描',
   'levels': '等级与再临',
+  'np_list': '宝具等级',
+  'atkFou': '攻击芙芙',
+  'hpFou': '生命芙芙',
   'skills': '主动技能',
   'append': '追加技能',
   'np': '宝具等级',
@@ -205,6 +209,7 @@ String valueLabel(String key, dynamic v) {
   if (key == 'importScope') return scopes[v] ?? '$v';
   if (key == 'boxStage') return boxStageLabels[v] ?? '$v';
   if (key == 'rotation') return rotations[v] ?? '$v';
+  if (key == 'autoStrategy') return farmStrategies[v] ?? '$v';
   if (key == 'bondHandling') return bonds[v] ?? '$v';
   if (v is bool) return v ? '开启' : '关闭';
   return enumLabels[v] ?? '$v';

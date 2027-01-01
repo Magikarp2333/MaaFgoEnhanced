@@ -6,10 +6,12 @@ import com.aliothmoon.maafw.i18n.uiTextFromProject
 import com.aliothmoon.maafw.project.MAX_BATTLE_PLAN_BYTES
 import com.aliothmoon.maafw.project.BattlePlanImport.Companion.readLimited
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -17,6 +19,7 @@ import kotlinx.serialization.json.*
 
 private const val GRANT = "PI_MAAFGO_STORM_GRANT"
 private const val BATCH_ID = "PI_MAAFGO_BATCH_ID"
+internal const val AUTO_FARM = "国服全自动周回"
 private const val REFILL = "全局-苹果接续-执行"
 private const val TOKEN = "maafgo-task/"
 private val appleNames = linkedMapOf("copper" to "铜", "blue" to "蓝", "silver" to "银", "gold" to "金")
@@ -83,22 +86,48 @@ internal class TaskAdmission(private val piRoot: () -> File) {
         val saved = config.configuration(plan.runConfigurationId)?.tasks.orEmpty()
         val selected = (if (startFrom == null) saved else saved.dropWhile { it.instanceId != startFrom }).filter { it.enabled }
         val fixed = plan.tasks.any { it.taskName == GRAND }
+        val autoFarm = plan.tasks.any { it.taskName == AUTO_FARM }
         val big = selected.any { it.largeGoal() != null }
-        if (!fixed && !big) {
+        if (!fixed && !big && !autoFarm) {
             return if (returning) reject("任务已变更，请重新核对。") else Admission(plan)
         }
         val task = plan.tasks.singleOrNull()
         val entry = selected.singleOrNull()
         if (task == null || entry == null || entry.taskName != task.taskName) {
-            return reject("冠位固定队和分批周回需要单独运行，请只启用一个任务。")
+            return reject("全自动周回、冠位固定队和分批周回需要单独运行，请只启用一个任务。")
         }
-        val options = task.attach(GRAND)
+        val options = task.attach(if (autoFarm) AUTO_FARM else GRAND)
+        if (autoFarm && (task.entry != AUTO_FARM || plan.resource.name != "B服(小米/应用宝服)" || big)) {
+            return reject("请在国服单独启动全自动周回，每批 1 至 999 场。")
+        }
         val exchange = fixed && options["grand_mode"] == JsonPrimitive("exchange")
-        if ((big || exchange) && trigger is RunTrigger.Schedule) {
+        if ((big || exchange || autoFarm) && trigger is RunTrigger.Schedule) {
             return reject("请通过应用或悬浮窗手动启动，逐批确认场次与物品上限。")
         }
         var payload: String? = null
         var digest: String? = null
+        if (autoFarm && options["capture_ref"] != JsonPrimitive("local")) {
+            val key = (options["capture_ref"] as? JsonPrimitive)?.content.orEmpty()
+            if (!key.matches(Regex("[a-f0-9]{64}"))) return reject("请导入国服登录抓包 JSON。")
+            try {
+                payload = withContext(Dispatchers.IO) {
+                    val path = File(piRoot().canonicalFile, "config/Farm/Android/$key.json")
+                    require(path.canonicalFile == path.absoluteFile)
+                    val raw = path.inputStream().use { it.readLimited(MAX_BATTLE_PLAN_BYTES) }
+                    require(MessageDigest.getInstance("SHA-256").digest(raw).joinToString("") { "%02x".format(it) } == key)
+                    val output = ByteArrayOutputStream()
+                    GZIPOutputStream(output).use { it.write(raw) }
+                    val encoded = "data=G" + Base64.getUrlEncoder().withoutPadding().encodeToString(output.toByteArray())
+                    require(encoded.length <= 256 * 1024)
+                    encoded
+                }
+                digest = key
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                return reject("所选快照不存在、已变化或压缩后超过 256 KiB。请在应用内重新导入登录 JSON。")
+            }
+        }
         val name = (options["grand_plan"] as? JsonPrimitive)?.content.orEmpty()
         if (fixed) {
             if (plan.resource.name != "B服(小米/应用宝服)" || task.entry != GRAND ||
@@ -144,7 +173,7 @@ internal class TaskAdmission(private val piRoot: () -> File) {
             }
             Batch(config.taskKey(plan.runConfigurationId, entry.instanceId), entry, UUID.randomUUID().toString())
         } else null
-        if (batch != null || grant != null || returning) {
+        if (batch != null || grant != null || returning || autoFarm) {
             val review = Review(plan, entry, digest, trigger)
             if (returning) {
                 if (old == null || old.token !in acknowledged || old.review != review ||
@@ -159,7 +188,13 @@ internal class TaskAdmission(private val piRoot: () -> File) {
                         appendLine("本次最多兑换 $limit 个风暴罐，将消耗最多 ${limit * 10} 个绿方块。")
                         appendLine("最多 ${9 + limit} 场。先使用已有库存（最多 9 个），清零后每批最多兑换 9 个。")
                     }
-                    appendLine(task.refillSummary(refill, apples))
+                    if (autoFarm) {
+                        val count = task.attach("原生自动战斗_多次入口")[COUNT]?.jsonPrimitive?.content
+                        val source = if (options["capture_ref"] == JsonPrimitive("local")) "同账号本机 BOX" else "登录抓包"
+                        appendLine("${options["stage_label"]?.jsonPrimitive?.content}，共 $count 场。")
+                        appendLine("只用自然 AP，本批最多 ${options["max_ap"]} AP。")
+                        appendLine("按${source}自动配队并替换游戏当前队伍。满绊或无法核验时停止。")
+                    } else appendLine(task.refillSummary(refill, apples))
                     if (batch != null) {
                         appendLine("本批最多 999 场，总目标 ${entry.largeGoal()} 场。")
                         appendLine("全部完成后可带入剩余 ${batch.remaining} 场，下一批需要重新确认。")
@@ -172,7 +207,9 @@ internal class TaskAdmission(private val piRoot: () -> File) {
         }
         val tasks = if (payload == null) plan.tasks else {
             val addition = buildJsonObject {
-                putJsonObject(GRAND) { putJsonObject("attach") { put("grand_payload", payload) } }
+                putJsonObject(if (autoFarm) AUTO_FARM else GRAND) {
+                    putJsonObject("attach") { put(if (autoFarm) "capture_payload" else "grand_payload", payload) }
+                }
             }
             listOf(task.copy(pipelineOverrides = task.pipelineOverrides + addition))
         }

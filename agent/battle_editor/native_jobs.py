@@ -120,7 +120,7 @@ def _battle(plan, project, runner, opts, members):
         _strict_farm(plan, project["data"], runner.layer, members)
     if "_maaWeekly" in project["data"]:
         require(runner.layer == "cn" and opts.get("automatic") is True and opts.get("stopOnBondMax") is True
-                and plan.count == 1 and not project["data"].get("actions"), "周常原生编队仅支持逐场核验")
+                and plan.count == 1 and not project["data"].get("actions"), "原生自动编队仅支持逐场核验")
         _verified_formation(plan, weekly=True)
     if "_maaFarm" in project["data"] or "_maaWeekly" in project["data"]:
         # Validate the request before narrowing it. A verified Grand repeat may
@@ -174,7 +174,7 @@ def build_job(runner, args, project=None, *, weekly_native=False):
         plan.name, plan.hash = project["name"], project["hash"]
         if "_maaWeekly" in project["data"]:
             require(weekly_native and kind == "battle" and "_maaFarm" not in project["data"],
-                    "自动周常的动态队伍仅支持周常调度")
+                    "动态队伍仅支持自动周常或全自动周回调度")
         if "_maaFarm" in project["data"]:
             require(kind == "battle", "已验证的自动配队作业仅支持同关周回入口")
         team = project["data"].get("team")

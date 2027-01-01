@@ -148,7 +148,16 @@ def verify_identity(core, options):
             raise Rejected("同一自有从者或礼装被重复使用")
 
 
-def rank(result):
+def rank(result, *, speed=False):
     score = result["forecast"]["summary"]
-    return (-score["effective"], score["overflow"], len(result["turns"]),
-            sum(len(t["actions"]) for t in result["turns"]), -result["margin"], result["cost"])
+    bond = (-score["effective"], score["overflow"])
+    turns = result["turns"]
+    operations = sum(len(t["actions"]) for t in turns)
+    if speed:
+        # Both replays already require one turn per wave. A swap adds a
+        # formation animation even if the two scripts use equal action counts.
+        swaps = sum(a["kind"] == "swap" for t in turns for a in t["actions"])
+        priority = (len(turns), swaps, operations, *bond)
+    else:
+        priority = (*bond, len(turns), operations)
+    return (*priority, -result["margin"], result["cost"])

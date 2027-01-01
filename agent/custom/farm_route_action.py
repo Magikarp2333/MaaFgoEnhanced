@@ -298,7 +298,8 @@ class FarmCheckpoint(ScanBox):
                 select = cmd["select"]
                 if isinstance(select, dict):
                     response["grandStage"] = tour.grand_select(select, cmd["day"])
-                elif select not in ("关卡选择", "迦门-选择种火副本", "迦门-选择修炼场副本") or context.get_hit_count(select) != 1:
+                elif (select not in ("关卡选择", "迦门-选择种火副本", "迦门-选择修炼场副本", "迦门-QP本识别等级")
+                      or context.get_hit_count(select) != 1):
                     raise ValueError("未确认唯一目标副本点击")
                 else:
                     tour.wait(lambda im: self._marker("关卡选择-确认进入助战界面", im), "未确认助战选择页")

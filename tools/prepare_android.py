@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "agent/chaldea"), str(ROOT / "tools")]
 import build_support_extension as support_ce
 import android_fixed_party
+import android_auto_farm
 import android_refills
 from android_build_common import PYTHON_OCR_FILES, android_build_lock
 from battle.data.servant_identity import UNTARGETED_SKILLS_FILE, collect_untargeted_servant_skills
@@ -457,6 +458,7 @@ def adapt_interface(data: dict, assets: Path) -> dict:
     promote_farm_controls(data)
     android_refills.add_refill_limits(data)
     android_fixed_party.add_task(data, cn)
+    android_auto_farm.add_task(data, cn, assets)
 
     # 只保留可从任务、资源和全局选项到达的选项，去掉 BBC / 模拟器路径配置。
     pending = list(option_refs({key: value for key, value in data.items() if key != "option"}))
@@ -620,6 +622,8 @@ def prepare_locked(root: Path, output: Path, *, abi: str) -> dict:
         from android_grand import prepare_grand_runtime
         prepare_grand_runtime(root, output)
         write_json(output / f"resource/cn/pipeline/{android_fixed_party.ENTRY}.json", android_fixed_party.PIPELINE)
+    if any(task.get("entry") == android_auto_farm.ENTRY for task in interface["task"]):
+        write_json(output / f"resource/cn/pipeline/{android_auto_farm.ENTRY}.json", android_auto_farm.PIPELINE)
     if any(task.get("entry") == QUEST_LOOKUP for task in interface["task"]):
         prepare_quest_lookup(output)
     if (output / "agent/custom/support_action.py").is_file():

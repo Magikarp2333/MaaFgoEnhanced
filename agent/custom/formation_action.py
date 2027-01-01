@@ -542,7 +542,9 @@ class AutoFormationFromChaldea(CustomAction):
             if self.farm_strict and (not self.auto_equip or self.use_support_substitution
                                      or not (share_data or {}).get(proof)):
                 raise ValueError("自动配队作业已变更或未开启严格换装")
-            if self.farm_strict and proof == "_maaFarm":
+            self._native_farm = (self.farm_strict and proof == "_maaWeekly"
+                                 and share_data[proof].get("autoStrategy") == "native")
+            if self.farm_strict and (proof == "_maaFarm" or (self._native_farm and not is_android())):
                 self._farm_meta = share_data[proof]
             expected = self._build_expected(share_data)
             if expected is None:
@@ -738,7 +740,7 @@ class AutoFormationFromChaldea(CustomAction):
         for name in (
             "_tpl_scale_cache", "_equip_view_cache", "_selected_copies", "local_templates", "support_templates",
             "_suspect_ids", "_grand_templates", "_grand_effects", "_overview_members", "_overview_pair",
-            "_farm_meta", "_android_limits", "_pending_mlb_check", "_grand_badges",
+            "_farm_meta", "_native_farm", "_android_limits", "_pending_mlb_check", "_grand_badges",
             "identity_templates", "equip_team_templates", "equip_list_templates", "equip_database",
             "support_marker", "grand_empty_marker", "edit_marker", "config_marker", "select_page_markers",
             "formation_confirm_marker", "equip_confirm_marker", "grand_equip_popup_marker",
@@ -1264,7 +1266,7 @@ class AutoFormationFromChaldea(CustomAction):
         try:
             return PublicData(_PROJECT_DIR, offline=True).get("servant", sid).get("limits")
         except (OSError, ValueError, EditorError):
-            if self.farm_strict or str(sid) == MASH_ID:
+            if (self.farm_strict and not getattr(self, "_native_farm", False)) or str(sid) == MASH_ID:
                 return None
         from battle_editor.ai_team.planner_data import planner_data
         try:

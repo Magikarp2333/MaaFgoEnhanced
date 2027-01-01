@@ -309,6 +309,8 @@ class NativeRunner:
                 self.info = {"status": "starting", "runId": uuid.uuid4().hex, "kind": plan.kind,
                              "project": plan.name, "hash": plan.hash, "startedAt": time.time(),
                              "requested": plan.count}
+                if plan.kind == "farm_rotate" and plan.validation.get("autoStrategy"):
+                    self.info["autoStrategy"] = plan.validation["autoStrategy"]
                 if plan.policy.get("stormPodExchange"):
                     self.info["stormPodExchange"] = plan.policy["stormPodExchange"]
                 if plan.recovery_from:

@@ -360,7 +360,7 @@ class _ArchiveState extends State<Archive> {
   Widget build(BuildContext context) {
     final filtered = widget.items
         .where(
-          (e) => '${titleOf(e)} ${kindName(e['kind'])} ${labelOf(e['status'])}'
+          (e) => '${titleOf(e)} ${runKind(e)} ${labelOf(e['status'])}'
               .toLowerCase()
               .contains(query),
         )

@@ -17,6 +17,7 @@ from battle_editor import box_accounts, box_scan
 from battle_editor.ai_team.training import update_training
 from battle_editor.bond_optimizer import read_inventory
 from battle_editor.box_management import BoxManagement
+from battle_editor.farm import planner, repair
 from battle_editor.farm.box import load_box
 from battle_editor.server import create_server
 from battle_editor.storage import EditorError
@@ -178,7 +179,7 @@ class StatImportTests(unittest.TestCase):
             self.commit(preview)
         self.assertIsNone(self.panel.dispatch("GET", "snapshot", None)["details"])
 
-    def test_duplicate_json_keys_missing_timestamp_and_custom_roster(self):
+    def test_duplicate_json_keys_and_missing_timestamp(self):
         data = json.dumps(fixture()).replace('"qp":', '"qp": 1, "qp":')
         with self.assertRaises(EditorError):
             self.panel.dispatch("POST", "snapshot-preview", data.encode())
@@ -186,13 +187,61 @@ class StatImportTests(unittest.TestCase):
         del doc["cache"]["serverTime"]
         with self.assertRaisesRegex(EditorError, "服务器时间"):
             self.preview(doc)
+        self.assertFalse(list(self.directory.iterdir()))
+
+    def test_confirmed_capture_takes_priority_without_overwriting_standalone_box(self):
+        roster = self.home / "config/Farm/CN/box.json"
+        roster.parent.mkdir(parents=True)
+        original = json.dumps({"region": "CN", "servants": {"100100": {"lv": 45}, "123": {}},
+                               "equips": {"456": {}}, "mysticCodes": {"1": 10}}).encode()
+        roster.write_bytes(original)
+        preview = self.preview()
+        self.assertIn("box.json", " ".join(preview["notes"]))
+        self.assertEqual(load_box(self.root)["servants"][100100]["lv"], 45)
+        self.assertFalse(list(self.directory.iterdir()))
+        self.commit(preview)
+        self.assertEqual(roster.read_bytes(), original)
+        box = planner._account(self.root)
+        self.assertEqual(set(box["servants"]), {100100, 800100})
+        self.assertEqual(box["servants"][100100]["lv"], 90)
+        self.assertEqual(set(box["equips"]), {9400340})
+        self.assertEqual(box["mysticCodes"], {210: 8})
+        self.assertEqual(load_box(self.home)["servants"], box["servants"])
+        self.assertEqual(self.panel.dispatch("GET", "", None)["coverage"]["servants"]["lv"], 2)
+        meta = {"region": "CN", "boxDigest": planner.fingerprint({k: v for k, v in box.items() if k != "warnings"})}
+        self.assertEqual(planner.unique_login_card(self.root, meta, "servants", 100100), box["servants"][100100])
+
+    def test_standalone_box_cannot_hide_capture_gaps_or_add_held_cards(self):
+        doc = fixture()
+        del doc["cache"]["replaced"]["userEquip"]
+        del doc["cache"]["replaced"]["userSvt"][0]["adjustHp"]
+        self.commit(self.preview(doc))
+        roster = self.home / "config/Farm/CN/box.json"
+        roster.parent.mkdir(parents=True)
+        roster.write_bytes(b'{"region":"CN","servants":{"100100":{"hpFou":999},"123":{}},"mysticCodes":{"210":10}}')
+        box = load_box(self.root)
+        self.assertEqual(box["mysticCodes"], {})
+        self.assertNotIn(123, box["servants"])
+        self.assertEqual(repair.requests(self.root, box, {}), {
+            "hpFou": {"100100": ["hpFou"]}, "mystic": {"*": ["lv"]}})
+        scan = box_scan.Observations("farm_ocr")
+        fields = {"lv": 99, "hpFou": 500}
+        scan.pair("servants", 100100, fields, fields)
+        scan.save(self.root, 1)
+        hero = load_box(self.root)["servants"][100100]
+        self.assertEqual((hero["lv"], hero["hpFou"]), (90, 500))
+
+    def test_fill_only_keeps_standalone_roster_and_its_known_fields(self):
         roster = self.home / "config/Farm/CN/box.json"
         roster.parent.mkdir(parents=True)
         roster.write_bytes(b'{"region":"CN","servants":{"100100":{"lv":45}}}')
-        with self.assertRaisesRegex(EditorError, "box.json"):
-            self.preview()
-        self.assertEqual(load_box(self.root)["servants"][100100]["lv"], 45)
-        self.assertFalse(list(self.directory.iterdir()))
+        preview = self.panel.dispatch("POST", "import-preview", json.dumps(fixture()).encode())
+        self.commit(preview)
+        box = load_box(self.root)
+        self.assertEqual(set(box["servants"]), {100100})
+        self.assertEqual(box["servants"][100100]["lv"], 45)
+        self.assertEqual(box["servants"][100100]["tdLv"], 2)
+        self.assertEqual(repair.requests(self.root, box, {}), {})
 
     def test_only_duplicate_servants_are_visible_but_not_autoselected(self):
         doc = fixture()

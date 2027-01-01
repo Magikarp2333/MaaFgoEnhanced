@@ -22,6 +22,7 @@ from battle_editor.native_jobs import build_job
 from battle_editor.storage import BattleStorage
 from mission_solver import live
 from mission_solver.data_loader import weekly_entry
+from modules.farm import quest_match
 from project_mcp import Backend
 
 
@@ -53,8 +54,16 @@ class Readings(unittest.TestCase):
                 live.validate_reading(GOALS, invalid, left(0, 1, 1, 0, 0, 0))
 
     def test_navigation_templates_all_week_and_restrictions(self):
+        index = {r["questId"]: r for r in quest_match.read_index(quest_match.BUNDLED)["quests"]}
         for day in ("2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31",
                     "2027-01-01", "2027-01-02", "2027-01-03"):
+            stages = routes.daily_stages(ROOT, day)
+            self.assertEqual(len(stages), 11)
+            for qid, stage in stages.items():
+                self.assertEqual(stage["ap"], index[qid]["ap"])
+                self.assertEqual(stage["name"][-2:], index[qid]["name"][-2:])
+                _, overrides, select = routes.navigation(ROOT, stage)
+                self.assertEqual(overrides[-1][select]["next"], ["迦门-副本选择完毕"])
             for kind in ("ember", "training"):
                 stage = live.daily(day, kind)
                 _, overrides, select = routes.navigation(ROOT, stage)
@@ -65,6 +74,16 @@ class Readings(unittest.TestCase):
             live.next_battle(DAY, GOALS, left(0, 0, 0, 0, 5, 7), stages)
         self.assertEqual(live.daily(DAY, "ember")["questId"], 94061606)
         self.assertEqual(live.daily(DAY, "training")["questId"], 94006809)
+
+    def test_auto_catalog_only_lists_known_routes(self):
+        with patch.object(routes, "cn_day", return_value=DAY):
+            catalog = routes.auto_catalog(ROOT)
+        self.assertEqual(catalog["day"], DAY)
+        stages = {r["questId"]: r for r in catalog["stages"]}
+        self.assertEqual(len(stages), len(catalog["stages"]))
+        self.assertEqual(stages[93000002]["kind"], "free")
+        self.assertEqual(stages[94061640]["kind"], "daily")
+        self.assertTrue(all(r["ap"] > 0 for r in stages.values()))
 
     def test_all_free_routes_have_a_single_selection_exit(self):
         stages = routes.available(ROOT, DAY)
@@ -260,6 +279,21 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(len(device.lineups), 1)
         self.assertEqual(status["progress"]["stormPodsReserved"], 1)
 
+    def test_auto_qp_checks_budget_and_only_runs_requested_battles(self):
+        opts = dict(autoStrategy="native", questId=94061640, count=2, maxAP=80)
+        def preview(**changes):
+            return self.api.call("preview_job", dict(kind="farm_rotate", options={**opts, **changes}))
+        self.assertFalse(preview(maxAP=79)["canStart"])
+        self.assertEqual(preview()["validation"]["boxSource"], "standalone")
+        for changes in [dict(autoStrategy="bond"), dict(autoStrategy="bad"), dict(phase=2), dict(questId=1)]:
+            with self.assertRaises(ValueError):
+                preview(**changes)
+        device, status = self.simulate([], [{}, {}], kind="farm_rotate", **opts)
+        self.assertEqual(status["status"], "completed", status)
+        self.assertFalse(device.mission_requests)
+        self.assertEqual(device.entries.count("迦勒底之门-开始"), 2)
+        self.assertEqual(status["progress"]["apReserved"], 80)
+
     def test_daily_to_free_then_replan_and_finish(self):
         readings = [left(4, 3, 8, 12, 5, 8), left(4, 3, 0, 3, 0, 0),
                     left(0, 3, 0, 0, 0, 0), left(0, 0, 0, 0, 0, 0)]
@@ -365,7 +399,7 @@ class AutomationTests(unittest.TestCase):
         public = planner.PublicData(ROOT, offline=True)
         with patch.object(planner, "PublicData", return_value=public):
             device, status = self.simulate([], [dict(stopReason="bond_max", bondSlots=[6], bondColumns=[5]), {}],
-                kind="farm_rotate", questId=93000002, jpEnemyHashes={"93000002": "1_0501_b174478"},
+                kind="farm_rotate", autoStrategy="speed", questId=93000002, jpEnemyHashes={"93000002": "1_0501_b174478"},
                 attacker=2300500, count=2, maxAP=8, offline=True, maxTrials=1)
         self.assertEqual(status["status"], "completed", status)
         a, b = device.lineups

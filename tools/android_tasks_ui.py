@@ -89,6 +89,11 @@ import com.aliothmoon.maafw.runner.validForSave""")
             } else if (valid) {""")
         edit(editor, "if (validateInputCandidate(field.pipelineType, field.verify, candidate)) {",
              "if (drafting || validateInputCandidate(field.pipelineType, field.verify, candidate)) {")
+    edit("ui/options/OptionEditor.kt", "            OutlinedTextField(\n                value = text,",
+         """            if (field.name == "capture_ref") {
+                FarmCaptureButton(value = text, enabled = !locked, onImported = setInput)
+            } else OutlinedTextField(
+                value = text,""")
     edit("runner/RunPlanBuilder.kt", "val raw = inputValues[field.name] ?: field.default",
          "val raw = batchInput(name, field.name, inputValues[field.name] ?: field.default)")
 
@@ -96,7 +101,7 @@ import com.aliothmoon.maafw.runner.validForSave""")
     # preflight step. The receipt and the frozen bytes never touch DataStore.
     edit("runner/BattlePlanTransfer.kt", "private fun readBattlePlan(", "internal fun readBattlePlan(")
     edit("runner/MaaFrameworkRunnerPort.kt", "if (battlePlans.isNotEmpty() && wire.length > MAX_BATTLE_RUN_CHARS)",
-         "if ((battlePlans.isNotEmpty() || plan.tasks.any { it.taskName == GRAND }) && wire.length > MAX_BATTLE_RUN_CHARS)")
+         "if ((battlePlans.isNotEmpty() || plan.tasks.any { it.taskName == GRAND || it.taskName == AUTO_FARM }) && wire.length > MAX_BATTLE_RUN_CHARS)")
     edit("di/RunnerModule.kt", "        RunLauncher(\n            projectRepository = get(),", """        RunLauncher(
             installedDir = get<com.aliothmoon.maafw.project.PiInstaller>()::installedDir,
             projectRepository = get(),""")
@@ -167,6 +172,7 @@ import androidx.compose.foundation.verticalScroll""")
     edit(bar, marker, marker + "\n                FgoStatusRow(state, selected.value)")
 
     copies = [
+        "project/FarmCapture.kt", "ui/options/FarmCaptureButton.kt",
         "runner/TaskDrafts.kt", "runner/TaskAdmission.kt", "ui/tasks/TaskDraftBar.kt", "overlay/TaskOverlayReview.kt",
         "domain/FgoStatus.kt", "remote/internal/FgoStatusProbe.kt", "ui/tasks/FgoStatusRow.kt",
     ]

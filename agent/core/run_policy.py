@@ -109,7 +109,7 @@ def load_policy(param, root=ROOT, *, policy_type=RunPolicy):
         if data is not None:
             parse_policy(data, file, policy_type=policy_type)
         from .device import is_android
-        if is_android() and param.get("farm_strict") is True:
+        if is_android() and (param.get("farm_strict") is True or param.get("weekly_native") is True):
             from .android_session import verify_snapshot
             verify_snapshot(file, snapshot)
             if data is None:
@@ -120,7 +120,7 @@ def load_policy(param, root=ROOT, *, policy_type=RunPolicy):
         else:
             _require("androidApples" not in snapshot, "不能跨平台复用手机授权")
         data = restrict_policy(data, snapshot["limits"], snapshot["hash"])
-    elif param.get("farm_strict") is True:
+    elif param.get("farm_strict") is True or param.get("weekly_native") is True:
         # A saved local cap alone is never permission to use apples in a farm job.
         raise ValueError("自动配队缺少本次任务额度，请重新预览")
     if data is None:

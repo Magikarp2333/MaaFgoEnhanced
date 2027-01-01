@@ -11,7 +11,7 @@ from ..native_jobs import build_job, configure_storm_budget
 from ..project_runner import _checkpoint, _resume, _session
 from ..storage import BattleStorage, EditorError
 from . import planner, repair
-from .routes import available, cn_day, grand_stage, navigation
+from .routes import available, cn_day, daily_stages, grand_stage, navigation
 
 if __package__.endswith(".battle_editor.farm"):
     from ...mission_solver.data_loader import weekly_entry
@@ -42,7 +42,8 @@ def _digest(root, *, box=None, repair_mystic=False, group=None):
 def configure(plan, runner, opts):
     weekly = plan.kind == "weekly"
     allowed = SEARCH | {"count", "maxAP", "rotation", "jpEnemyHashes"}
-    allowed |= {"questIds", "maxWarId", "weeklyStrategy"} if weekly else {"questId", "phase", "maxStormPods"}
+    allowed |= {"questIds", "maxWarId", "weeklyStrategy"} if weekly else {
+        "questId", "phase", "maxStormPods", "autoStrategy"}
     if runner.layer != "cn" or not isinstance(opts, dict) or opts.keys() - allowed:
         raise ValueError("自动周回仅支持国服，请检查任务参数")
     for key, low, high in (("count", 1, 999), ("maxAP", 1, 99999)):
@@ -60,7 +61,10 @@ def configure(plan, runner, opts):
     search = {k: v for k, v in opts.items() if k in SEARCH}
     planner.settings("cn", 1, 1, search)
     day = cn_day()
-    strategy = opts.get("weeklyStrategy", "native" if weekly else "laplace")
+    auto = opts.get("autoStrategy")
+    if "autoStrategy" in opts and auto not in ("native", "speed", "bond"):
+        raise ValueError("请选择通用挂机、效率优先或羁绊优先")
+    strategy = opts.get("weeklyStrategy", "native" if weekly or auto == "native" else "laplace")
     if strategy not in ("native", "laplace"):
         raise ValueError("周常战斗方式无效")
     hashes = opts.get("jpEnemyHashes", {})
@@ -72,14 +76,24 @@ def configure(plan, runner, opts):
         raise ValueError("小节编号无效")
     group = None if weekly else planner.grand_quest_class(ids[0], phase)
     if group:
+        if auto == "native":
+            raise ValueError("冠位钻研战需要验证本人冠位和回放，请选择效率优先或羁绊优先")
         public = planner.PublicData(runner.root, offline=search.get("offline", False))
         quest, source = public.quest(ids[0], phase, hashes.get(str(ids[0])), allow_preview=True)
         stages = {ids[0]: grand_stage(quest, day)}
     else:
-        stages = available(runner.root, day, ids, min(limit or 101, 101) if strategy == "native" else limit)
+        stages = available(runner.root, day, ids, min(limit or 101, 101) if weekly and strategy == "native" else limit)
         if not weekly:
             stages = {k: s for k, s in stages.items() if "daily" not in s}
+            if auto and not stages:
+                gate = daily_stages(runner.root, day).get(ids[0])
+                if gate:
+                    if auto != "native":
+                        raise ValueError("日常本全自动周回请选择通用挂机")
+                    stages[ids[0]] = gate
     if not stages or (ids and set(ids) - stages.keys()):
+        if auto:
+            raise ValueError("当前关卡不在今日国服全自动导航目录内。活动本可从「普通周回 → 当前关卡」接手。")
         raise ValueError("指定关卡不在今日国服可导航的重复副本范围内")
     if hashes.keys() - {str(i) for i in stages if "daily" not in stages[i]}:
         raise ValueError("敌方样本必须逐关指定")
@@ -102,6 +116,9 @@ def configure(plan, runner, opts):
             raise ValueError("只允许导航到本关可重复的小节")
         plan.validation["stage"] = stage
         configure_storm_budget(plan, stage if group else None, opts)
+        if auto:
+            plan.validation["autoStrategy"] = auto
+            plan.policy["apRequired"] = stage["ap"] * plan.count
         if group:
             plan.validation.update(enemySource=source, enemyHash=quest.get("enemyHash"))
         if stage["ap"] * plan.count > opts["maxAP"]:
@@ -109,6 +126,15 @@ def configure(plan, runner, opts):
     if not account:
         plan.blockers.append("须先从国服终端核验好友 ID 并导入 BOX")
         return
+    if auto:
+        from ..stat_import import read_details
+        details = read_details(home) or {}
+        if "roster" in details:
+            plan.validation.update(boxSource="capture", capturedAt=details["capturedAt"])
+        elif (home / "config/Farm/CN/box.json").exists():
+            plan.validation["boxSource"] = "standalone"
+        else:
+            plan.validation["boxSource"] = "inventory"
     box = planner._account(runner.root, group)
     caps = sorted(weekly_progress.live_caps(runner.root))
     scope = dict(exclude=sorted(set(caps).union(search.get("exclude", ()))),
@@ -273,7 +299,11 @@ class Route:
             opts["jpEnemyHash"] = self.cfg["hashes"][str(qid)]
         rotation = dict(party=stage.get("party"), mode=self.preview["rotation"], stage=stage,
                         pinned=previous and previous["pinned"])
-        native = self.weekly and ("daily" in stage or self.preview["strategy"] == "native")
+        if "autoStrategy" in self.preview:
+            rotation["autoStrategy"] = self.preview["autoStrategy"]
+            # Forecast usable bond across all remaining runs, including after a replacement.
+            opts["count"] = self.plan.count - self.done
+        native = self.preview["strategy"] == "native" or "daily" in stage
         if native:
             result = planner.weekly_team(self.root, stage, opts, rotation)
         else:
@@ -303,7 +333,7 @@ class Route:
         if stage.get("grandClass"):
             args["options"]["maxStormPods"] = pods
             planner.check_saved(self.root, "cn", data, 1)
-        native = self.weekly and "_maaWeekly" in data
+        native = "_maaWeekly" in data and (self.weekly or self.preview.get("autoStrategy") == "native")
         child = build_job(self.runner, args, project, weekly_native=native)
         if child.blockers:
             raise ValueError("，".join(child.blockers))

@@ -171,14 +171,16 @@ class Scheduler:
                         plans.pop(next(iter(plans)))
                     exclusive = any(r["code"] == "power" for r in result.get("risks", []))
                     direct = bool(result.get("policy", {}).get("stormPodExchange"))
-                    plans[result["planId"]] = (result["kind"], before + result["expiresInSeconds"], exclusive, direct)
+                    strategy = (result.get("validation") or {}).get("autoStrategy")
+                    plans[result["planId"]] = (result["kind"], before + result["expiresInSeconds"],
+                                                exclusive, direct, strategy)
                 return {**result, "instance": alias}
             if name == "start":
                 return self.queue.submit(Ticket(alias, "battle", None, 0), legacy=args)
             token = args.get("planId")
             if set(args) != {"planId"} or not isinstance(token, str) or token not in plans:
                 raise ValueError("计划不属于本实例、已使用或已取消")
-            kind, expires, exclusive, direct = plans[token]
+            kind, expires, exclusive, direct, strategy = plans[token]
             if direct and name == "enqueue_job":
                 raise ValueError("自动清罐仅限本次立即启动，不能排队")
 
@@ -191,7 +193,7 @@ class Scheduler:
                     self.receipts[key] = stamp, ticket
                 del plans[token]
 
-            ticket = Ticket(alias, kind, token, expires, request_id=key, exclusive=exclusive)
+            ticket = Ticket(alias, kind, token, expires, request_id=key, exclusive=exclusive, auto_strategy=strategy)
             try:
                 return self.queue.submit(ticket, queued=name == "enqueue_job", consume=consume)
             except PlanExpired:

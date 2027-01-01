@@ -99,6 +99,17 @@ def install(plan, stage):
     _JOB.update(snapshot=encoded, stage=stage)
 
 
+def install_native(plan, stage):
+    """Bind one newly generated, natural-AP-only team after checking the game account."""
+    if (not _JOB or _JOB["digest"] is not None or _JOB["limit"] is not None or _JOB["apples"]
+            or plan.snapshot.get("policy") is not None or plan.count != 1 or not plan.hash
+            or "grandClass" in stage or "stormExchange" in plan.snapshot
+            or plan.snapshot.get("limits") != {"refills": {}, "flameLimits": {}, "seals": 0, "disableRecovery": True}):
+        raise ValueError("全自动周回仅允许逐场核验和自然 AP")
+    _JOB["digest"] = plan.hash
+    install(plan, stage)
+
+
 def verify_snapshot(file, snapshot):
     if (not _JOB or _JOB.get("snapshot") != json.dumps(snapshot).encode()
             or file != _JOB["root"] / "config/Battle" / _JOB["name"]

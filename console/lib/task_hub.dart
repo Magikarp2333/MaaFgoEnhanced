@@ -189,6 +189,7 @@ class _TaskHubState extends State<TaskHub> {
       _daily.forEach(native);
     } else {
       quick(Task.battle, modes.isEmpty ? null : '普通周回');
+      if (w.device['layer'] == 'cn') quick(Task.autoFarm);
       if (jp) {
         native(_guarded[Task.strengthen]!, taskIcons[Task.strengthen]!.$1);
       } else {
@@ -361,6 +362,10 @@ class _TaskHubState extends State<TaskHub> {
           Configure(
             w,
             widget.disabled ? null : widget.preview,
+            onPlanQuest: widget.planQuest,
+            onCurrentQuest: available.containsKey(_current)
+                ? () => select(_current)
+                : null,
             onResources: widget.resources,
             onGuardedChange: (field, value) {
               final saved = w.taskInputs[guarded];

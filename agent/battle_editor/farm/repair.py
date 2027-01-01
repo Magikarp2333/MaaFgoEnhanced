@@ -11,10 +11,10 @@ STAGES = {
 
 def requests(root, box, options):
     home, account = current(root)
-    if not account or (home / "config/Farm/CN/box.json").exists():
+    if not account:
         return {}
     details = read_details(home)
-    if not details:
+    if not details or ("roster" not in details and (home / "config/Farm/CN/box.json").exists()):
         return {}
     return targets(box, details.get("roster", {}), options)
 

@@ -180,6 +180,16 @@ class FarmOverviewTests(unittest.TestCase):
         self.assertFalse(a._replace_local_servants())
         a._enter_servant_select.assert_called_once_with(5)
 
+    def test_only_native_farm_can_use_bundled_level_without_atlas(self):
+        self.public.side_effect = ValueError("offline")
+        self.a.farm_grand = False
+        self.assertIsNone(self.a._ascension_limits(2300500))
+        self.a._native_farm = True
+        limits = self.a._ascension_limits(2300500)
+        self.assertTrue(level_proves_ascension(limits, 90, 4))
+        self.assertFalse(level_proves_ascension(limits, 80, 4))
+        self.assertIsNone(self.a._ascension_limits(800100))
+
     def test_missing_limits_or_unproven_ascension_fall_back(self):
         self.assertFalse(level_proves_ascension(LIMITS, 80, 4))
         self.assertTrue(level_proves_ascension(LIMITS, 81, 4))

@@ -10,19 +10,20 @@ enum Task {
   story('推进主线', '从主线地图或队伍页开始'),
   strengthen('强化关卡', '从强化列表、助战或队伍页开始'),
   scan('扫描 BOX', '从国服终端首页开始'),
-  formation('自动编队', '从游戏编队页开始');
+  formation('自动编队', '从游戏编队页开始'),
+  autoFarm('全自动周回', '选好关卡后，请回到国服终端首页再启动。');
 
   const Task(this.label, this.hint);
   final String label, hint;
   String get kind => switch (this) {
-    Task.rotate => 'farm_rotate',
+    Task.rotate || Task.autoFarm => 'farm_rotate',
     Task.strengthen => 'strengthening',
     Task.scan => 'inventory',
     _ => name,
   };
   bool get usesProject => this == battle || this == formation;
   bool get hasCount => this != scan && this != formation;
-  bool get hasBudget => this == weekly || this == rotate;
+  bool get hasBudget => this == weekly || this == rotate || this == autoFarm;
   bool get guarded => this == story || this == strengthen;
 }
 
@@ -38,6 +39,15 @@ String kindName(dynamic kind) {
         'chocolate': '巧克力兑换',
       }[kind] ??
       '原生任务';
+}
+
+String runKind(Json row) {
+  if (row['kind'] == 'farm_rotate') {
+    final strategy = row['autoStrategy'] ?? row['options']?['autoStrategy'];
+    if (farmStrategies.containsKey(strategy)) return Task.autoFarm.label;
+    if (row['ticketId'] != null && row['options'] == null) return '同关自动周回';
+  }
+  return kindName(row['kind']);
 }
 
 const scopes = {
@@ -58,6 +68,63 @@ const bonds = {
   'box': '从 BOX 选择替补',
 };
 const rotations = {'reserve': '优先调整后排', 'replan': '重新搜索队伍'};
+const farmStrategies = {'native': '通用挂机', 'speed': '效率优先', 'bond': '羁绊优先'};
+
+/// A selection belongs to this instance only. Typing a new ID discards
+/// everything inferred from the old card, including its storm pod allowance.
+class AutoFarmDraft {
+  String _strategy = 'native', quest = '', pods = '0';
+  String cost = '117', trials = '24', phaseText = '';
+  String? enemyHash;
+  String get strategy => _strategy;
+  set strategy(String value) {
+    if (value != _strategy) enemyHash = null;
+    _strategy = value;
+  }
+
+  Json? stage;
+  bool recognize = true;
+  int? get phase => stage?['phase'] ?? int.tryParse(phaseText, radix: 10);
+
+  void clearApprovals() {
+    pods = '0';
+    enemyHash = null;
+  }
+
+  void select(Json? value, {String? typed}) {
+    stage = value;
+    quest = typed ?? value?['questId']?.toString() ?? '';
+    phaseText = '';
+    clearApprovals();
+  }
+
+  bool get grand => stage?['kind'] == 'grand' || stage?['grandClass'] != null;
+  bool get daily => stage?['kind'] == 'daily' || stage?['daily'] != null;
+  bool get canUsePods => stage == null || grand && stage?['stormPods'] != 0;
+  int get podLimit => int.tryParse(pods, radix: 10) ?? -1;
+  String? get issue {
+    if ((int.tryParse(quest, radix: 10) ?? 0) < 1) return '请先选择关卡或输入关卡 ID。';
+    if (stage?['kind'] == 'event') {
+      return '此活动本无法自动导航。请在游戏内进入助战页，再用「普通周回 → 当前关卡」接手。';
+    }
+    if (!farmStrategies.containsKey(strategy)) return '请选择周回策略。';
+    if (grand && strategy == 'native') return '冠位本请选择效率优先或羁绊优先。';
+    if (daily && strategy != 'native') return '日常本请选择通用挂机。';
+    if (canUsePods && (podLimit < 0 || podLimit > 999)) {
+      return '风暴罐上限应在 0 到 999 之间。';
+    }
+    final limit = int.tryParse(cost, radix: 10) ?? 0;
+    if (limit < 1 || limit > 300) return 'COST 上限应在 1 到 300 之间。';
+    if (phaseText.isNotEmpty && (phase == null || phase! < 1 || phase! > 999)) {
+      return '关卡小节应在 1 到 999 之间。';
+    }
+    if (strategy != 'native') {
+      final n = int.tryParse(trials, radix: 10) ?? 0;
+      if (n < 1 || n > 100) return '试算上限应在 1 到 100 之间。';
+    }
+    return null;
+  }
+}
 
 Json safeLimits() => {
   'refills': <String, int>{},
@@ -123,6 +190,7 @@ class Draft {
   Task get task => _task;
   set task(Task value) {
     if (value != _task) onSwitch?.call();
+    if (value != _task && _task == Task.autoFarm) autoFarm.clearApprovals();
     _task = value;
   }
 
@@ -133,6 +201,7 @@ class Draft {
   }
 
   String quest = '', scope = 'main';
+  final autoFarm = AutoFarmDraft();
   // Reopening a task should restore its own settings, never the previous
   // task's large run count or the formation mode of a different project.
   final _options = <(Task, String?), _TaskOptions>{};
@@ -185,6 +254,9 @@ class Draft {
     if (task == Task.rotate && id < 1) {
       throw const FormatException('请输入要周回的关卡 ID');
     }
+    if (task == Task.autoFarm && autoFarm.issue != null) {
+      throw FormatException(autoFarm.issue!);
+    }
     return {
       'kind': task.kind,
       if (task.usesProject) ...{
@@ -196,6 +268,23 @@ class Draft {
         if (task.guarded) 'bondHandling': bond,
         if (task.hasBudget) ...{'maxAP': ap, 'rotation': rotation},
         if (task == Task.rotate) 'questId': id,
+        if (task == Task.autoFarm) ...{
+          'questId': int.parse(autoFarm.quest, radix: 10),
+          'autoStrategy': autoFarm.strategy,
+          if (autoFarm.phase case final int phase when phase > 0)
+            'phase': phase,
+          if (autoFarm.cost != '117') 'costLimit': int.parse(autoFarm.cost),
+          if (autoFarm.strategy != 'native') ...{
+            if (autoFarm.trials != '24')
+              'maxTrials': int.parse(autoFarm.trials),
+            if (autoFarm.enemyHash != null)
+              'jpEnemyHashes': {
+                '${int.parse(autoFarm.quest)}': autoFarm.enemyHash,
+              },
+          },
+          if (autoFarm.canUsePods && autoFarm.podLimit > 0)
+            'maxStormPods': autoFarm.podLimit,
+        },
         if (task == Task.scan) 'importScope': scope,
         if (task == Task.battle) ...{
           'automatic':
@@ -212,10 +301,9 @@ class Draft {
 String nameFor(String alias) =>
     alias.replaceFirstMapped(RegExp(r'^mumu(\d+)$'), (m) => 'MuMu-${m[1]}');
 String region(Json d) => d['layer'] == 'jp' ? '日服' : '国服';
-String titleOf(Json item) =>
-    (item['name'] ?? item['project'] ?? kindName(item['kind']))
-        .toString()
-        .replaceFirst(RegExp(r'\.json$', caseSensitive: false), '');
+String titleOf(Json item) => (item['name'] ?? item['project'] ?? runKind(item))
+    .toString()
+    .replaceFirst(RegExp(r'\.json$', caseSensitive: false), '');
 String message(Object e) => e.toString().replaceFirst(
   RegExp(r'^(FormatException|Bad state|Exception|TimeoutException): '),
   '',
@@ -431,6 +519,11 @@ class Workspace {
   }
 
   Json quickRequest() {
+    if (draft.task == Task.autoFarm) {
+      if (device['layer'] != 'cn') throw const FormatException('全自动周回仅支持国服。');
+      // Never merge a saved farm_rotate form, battle file or refill budget.
+      return draft.request(null);
+    }
     final current = exchange;
     if (current != null && !current.valid) {
       throw const FormatException(
@@ -440,6 +533,7 @@ class Workspace {
     final req = draft.request(selected, exchangeRuns: current?.runs);
     final options = req['options'] as Json;
     options.addAll(forms[formKey(draft.task.kind, quick: true)] ?? {});
+    options.remove('autoStrategy');
     options.remove('stormPodExchange');
     if (draft.task == Task.battle) {
       options['limits'] = limitsFor(selected) ?? safeLimits();
@@ -581,6 +675,7 @@ class Workspace {
       throw const FormatException('风暴罐兑换授权已变化，请重新预检');
     }
     clearExchange();
+    if (kind == 'farm_rotate') draft.autoFarm.clearApprovals();
     if (!exchanging &&
         (kind == 'battle' || kind == 'farm_rotate') &&
         preview['policy']?['maxStormPods'] != null) {

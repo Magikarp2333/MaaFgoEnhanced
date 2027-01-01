@@ -164,7 +164,12 @@ class AutoBattleRepeatAction(CustomAction):
         policy = run_policy.load_policy(inner_param) if same_quest else None
         exchange_requested = "storm_exchange" in attach or bool(getattr(policy, "storm_exchange", None))
         mobile_stage = None
-        if is_android() and (exchange_requested or inner_param.get("farm_strict") is True):
+        if is_android() and inner_param.get("weekly_native") is True:
+            from core.android_session import verify_repeat
+            if (exchange_requested or battle_count != 1 or not policy or policy.apples
+                    or "grandClass" in verify_repeat(root, policy, battle_count, None)):
+                raise ValueError("全自动周回任务和本批次核验不一致")
+        elif is_android() and (exchange_requested or inner_param.get("farm_strict") is True):
             from core.android_session import verify_repeat
             mobile_stage = verify_repeat(root, policy, battle_count, attach.get("storm_exchange"))
         raid_guard = same_quest and attach.get("raid_qp_guard") is True

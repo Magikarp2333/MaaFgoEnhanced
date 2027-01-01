@@ -192,7 +192,7 @@ def available(root, day, allow=None, max_war=0):
             continue
         cases = json.loads(path.read_text("utf-8-sig"))["option"][chapter]["cases"]
         for row in rows:
-            if allow is not None and row["id"] not in allow:
+            if type(row["ap"]) is not int or row["ap"] <= 0 or (allow is not None and row["id"] not in allow):
                 continue
             if sum(q["name"] == row["name"] for q in rows) != 1:
                 continue
@@ -226,6 +226,53 @@ def available(root, day, allow=None, max_war=0):
     return result
 
 
+def daily_stages(root, day):
+    """Pair today's class icon with the exact shipped difficulty selector."""
+    if not (resources(Path(root)) / "options" / (GATE + ".json")).is_file():
+        return {}
+    result = {}
+    for kind, levels in (("ember", (5, 10, 25, 40, 60)), ("training", (10, 25, 40, 60, 80))):
+        first = daily(day, kind)
+        for offset, (level, name, ap) in enumerate(zip(levels, ("初级", "中级", "上级", "超级", "极级"),
+                                                       (10, 20, 30, 40, 40), strict=True)):
+            # The seven extreme training quests use a different, Monday-first ID range.
+            qid = (94066101 + datetime.fromisoformat(day).weekday()
+                   if kind == "training" and offset == 4 else first["questId"] + offset)
+            result[qid] = dict(first, questId=qid, name=first["name"][:-2] + name,
+                               ap=ap, level=str(level))
+    result[94061640] = dict(questId=94061640, name="打开宝物库之门 极级", phase=1,
+                            warId=1002, ap=40, daily="qp", icon="QP", level="60")
+    return result
+
+
+def auto_catalog(root):
+    """Local navigation choices only. Rebuild and verify the selected route on preview."""
+    if __package__.endswith(".battle_editor.farm"):
+        from ...modules.farm import quest_match
+    else:
+        from modules.farm import quest_match
+    day = cn_day()
+    rows = []
+    for stage in daily_stages(root, day).values():
+        rows.append(dict(stage, detail="迦勒底之门 · " + stage["icon"], kind="daily"))
+    index = quest_match.available_quests(quest_match.read_index(quest_match.BUNDLED))
+    spots = {r["questId"]: r["spot"] for r in index}
+    for stage in available(root, day).values():
+        if "daily" not in stage:
+            detail = " · ".join(filter(None, (stage["chapter"], spots.get(stage["questId"]))))
+            rows.append(dict(stage, detail=detail, kind="free"))
+    for row in index:
+        if row["kind"] != "grand":
+            continue
+        try:
+            stage = _grand_identity(row["questId"], row["phase"])
+        except ValueError:
+            continue
+        if row["ap"] == 40 and row["warId"] == stage["warId"] and row["name"] == stage["name"]:
+            rows.append(dict(stage, ap=40, detail="冠位戴冠战 · 推荐 Lv." + str(stage["difficulty"]), kind="grand"))
+    return {"day": day, "stages": rows}
+
+
 def navigation(root, stage):
     """Keep the chapter and quest overrides ordered, just like MXU. Never loop a click."""
     if "grandClass" in stage:
@@ -249,6 +296,12 @@ def navigation(root, stage):
             "戴冠战-先下滑到最下面": {"action": {"type": "DoNothing"}, "repeat": 1,
                                 "pre_delay": 0, "post_delay": 0, "next": [], "on_error": []},
         }], target
+    if stage.get("daily") == "qp":
+        select = "迦门-QP本识别等级"
+        return "迦勒底之门-开始", [
+            options(root, GATE, "chaldea_gate_quest_subtype_qp", "LV60"),
+            {select: {"max_hit": 1, "next": ["迦门-副本选择完毕"], "on_error": []}},
+        ], select
     if "daily" in stage:
         ember = stage["daily"] == "ember"
         name = "种火" if ember else "修炼场"
@@ -257,7 +310,7 @@ def navigation(root, stage):
         overrides = [] if ember else [options(root, GATE, "chaldea_gate_quest_type", name)]
         overrides.extend([
             options(root, GATE, "chaldea_gate_quest_subtype_" + subtype, stage["icon"] + ("60" if ember else "80")),
-            options(root, GATE, "chaldea_gate_quest_" + subtype + "_level", "5" if ember else "10"),
+            options(root, GATE, "chaldea_gate_quest_" + subtype + "_level", stage.get("level", "5" if ember else "10")),
             {select: {"next": ["迦门-副本选择完毕"], "on_error": []}},
         ])
         return "迦勒底之门-开始", overrides, select

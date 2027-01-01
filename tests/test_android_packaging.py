@@ -982,6 +982,8 @@ class AndroidInterfaceTests(unittest.TestCase):
         self.assertEqual(converted["option"].keys() - source["option"].keys(), {
             "联网更新活动关卡", "冠位固定队补体", "本次苹果使用上限", "冠位固定队方案",
             "冠位固定队模式", "清罐兑换上限", "冠位库存用量上限",
+            "全自动周回章节", "全自动周回上限", "全自动周回抓包",
+            *("全自动周回选关-" + case["name"] for case in converted["option"]["全自动周回章节"]["cases"]),
         })
         for name, option in converted["option"].items():
             self.assertIn(option.get("type", "select"), android.ANDROID_OPTION_TYPES)

@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'auto_farm.dart';
 import 'library.dart';
 import 'jobs.dart';
 import 'schema_form.dart';
@@ -13,6 +14,7 @@ import 'widgets.dart';
 
 Map<Task, (IconData, Color)> get taskIcons => {
   Task.battle: (Icons.repeat_rounded, sea),
+  Task.autoFarm: (Icons.auto_awesome_rounded, sea),
   Task.weekly: (Icons.calendar_month_outlined, Color(0xff3677d4)),
   Task.rotate: (Icons.favorite_border_rounded, Color(0xffd3587c)),
   Task.story: (Icons.auto_stories_outlined, Color(0xff8461ce)),
@@ -34,10 +36,14 @@ class Configure extends StatefulWidget {
     this.workspace,
     this.preview, {
     this.onResources,
+    this.onPlanQuest,
+    this.onCurrentQuest,
     this.onGuardedChange,
     super.key,
   });
   final VoidCallback? onResources;
+  final ValueChanged<Json>? onPlanQuest;
+  final VoidCallback? onCurrentQuest;
   final void Function(String, Object)? onGuardedChange;
   final Workspace workspace;
   final VoidCallback? preview;
@@ -188,6 +194,14 @@ class _ConfigureState extends State<Configure> {
   @override
   Widget build(BuildContext context) {
     final task = draft.task;
+    if (task == Task.autoFarm) {
+      return AutoFarm(
+        w,
+        widget.preview,
+        onPlan: widget.onPlanQuest,
+        onCurrent: widget.onCurrentQuest,
+      );
+    }
     final project = w.selected;
     final Json? stage = task == Task.battle && project != null
         ? project['grandStage']
@@ -458,7 +472,10 @@ Future<Decision?> confirmPreview(
   Json request,
 ) {
   final kind = plan['kind'] ?? request['kind'];
-  final task = Task.values.where((t) => t.kind == kind).firstOrNull;
+  final task =
+      kind == 'farm_rotate' && request['options']?['autoStrategy'] != null
+      ? Task.autoFarm
+      : Task.values.where((t) => t.kind == kind).firstOrNull;
   final blockers = List<String>.from(plan['blockers'] ?? []);
   final labels = List<String>.from(plan['riskLabels'] ?? []);
   final steps = rows(plan['validation']?['steps']);
@@ -597,6 +614,8 @@ Future<Decision?> confirmPreview(
                 Text(
                   '关卡 ${options['questId']}  ${plan['validation']?['stage']?['name'] ?? ''}',
                 ),
+              if (task == Task.autoFarm)
+                autoFarmSummary(plan['validation'] ?? {}, options),
               if (exchanging && policy['stormPodExchange'] is int) ...[
                 Text(
                   '自动清空风暴罐 · 本批最多消耗 ${policy['maxStormPods']} 个风暴罐'

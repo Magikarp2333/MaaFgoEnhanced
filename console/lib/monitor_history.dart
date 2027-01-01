@@ -166,7 +166,7 @@ class _HistoryState extends State<_History> {
     final items = (showTickets ? tickets : w.history)
         .where(
           (e) =>
-              '${titleOf(e)} ${kindName(e['kind'])} ${labelOf(e['status'])} ${e['runId'] ?? ''} ${e['ticketId'] ?? ''} ${e['request_id'] ?? ''} ${e['stepName'] ?? ''} ${StormProgress.applies(e) ? '自动清罐 自动清空风暴罐' : ''}'
+              '${titleOf(e)} ${runKind(e)} ${labelOf(e['status'])} ${e['runId'] ?? ''} ${e['ticketId'] ?? ''} ${e['request_id'] ?? ''} ${e['stepName'] ?? ''} ${StormProgress.applies(e) ? '自动清罐 自动清空风暴罐' : ''}'
                   .toLowerCase()
                   .contains(query),
         )
@@ -276,7 +276,7 @@ Future<void> showRun(
     final canPreview = latest && _canRecoverHere(w, detail);
     final showRecovery = await sheet<bool>(
       context,
-      kindName(detail['kind']),
+      runKind(detail),
       (ctx, _) => stack([
         _section(
           titleOf(detail),

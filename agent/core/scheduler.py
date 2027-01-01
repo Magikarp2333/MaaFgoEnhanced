@@ -24,9 +24,11 @@ class Ticket:
     reason: str | None = None
     request_id: str | None = None
     exclusive: bool = False
+    auto_strategy: str | None = None
 
     def public(self):
         return {"ticketId": self.ticket_id, "instance": self.instance, "kind": self.kind,
+                **({"autoStrategy": self.auto_strategy} if self.auto_strategy else {}),
                 "submittedAt": self.submitted, "status": self.state, "runId": self.run_id,
                 "reason": self.reason, **({"request_id": self.request_id} if self.request_id else {})}
 

@@ -58,6 +58,38 @@ class MaaFgoTaskAdmissionTest {
         ),
     )
 
+    @Test fun autoFarmUsesOnlyTheSelectedCaptureAndRequiresANewConfirmation() = runBlocking {
+        val assets = File(requireNotNull(System.getenv("MAAFGO_COMPAT_ASSETS")))
+        val definition = (ProjectLoader(DirectoryProjectSource(assets)).load() as ProjectLoadResult.Ready).definition
+        val bytes = """{"version":1,"owner":"test"}""".toByteArray()
+        val key = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val file = File(temp.root, "config/Farm/Android/$key.json")
+        file.parentFile!!.mkdirs()
+        file.writeBytes(bytes)
+        val config = source(ConfiguredTask(AUTO_FARM, optionValues = mapOf(
+            "全自动周回抓包" to OptionValue.Inputs(mapOf("capture_ref" to key)),
+            "全自动周回章节" to OptionValue.SingleCase("冬木"),
+            "全自动周回选关-冬木" to OptionValue.SingleCase("93000002"),
+            GOAL to OptionValue.Inputs(mapOf(COUNT to "2")),
+        )))
+        val plan = (RunPlanBuilder.build(definition, config) as RunPlanResult.Success).plan
+        val guard = TaskAdmission { temp.root }
+        val first = guard.prepare(plan, config, null, RunTrigger.Overlay, emptySet())
+        val confirmation = first.stop as RunLaunchResult.NeedsConfirmation
+        val accepted = guard.prepare(plan, config, null, RunTrigger.Overlay, setOf(confirmation.token))
+        assertNull(accepted.stop)
+        val attached = accepted.plan.tasks.single().pipelineOverrides.mapNotNull {
+            it[AUTO_FARM]?.jsonObject?.get("attach")?.jsonObject
+        }.flatMap { it.entries }.associate { it.key to it.value }
+        assertEquals(JsonPrimitive("93000002"), attached["target"])
+        assertEquals(JsonPrimitive(40), attached["max_ap"])
+        assertEquals(JsonPrimitive(117), attached["cost_limit"])
+        assertTrue(attached.getValue("capture_payload").jsonPrimitive.content.startsWith("data=G"))
+        assertFalse(accepted.plan.piEnv.containsKey("PI_MAAFGO_STORM_GRANT"))
+        file.writeText("{}")
+        assertTrue(guard.prepare(plan, config, null, RunTrigger.Overlay, emptySet()).stop is RunLaunchResult.Rejected)
+    }
+
     @Test fun scheduleReadsSavedSettingsWhileManualConfirmationIsPending() = runBlocking {
         val assets = File(requireNotNull(System.getenv("MAAFGO_COMPAT_ASSETS")))
         val definition = (ProjectLoader(DirectoryProjectSource(assets)).load() as ProjectLoadResult.Ready).definition

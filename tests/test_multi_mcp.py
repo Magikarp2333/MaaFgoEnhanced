@@ -57,6 +57,17 @@ class QueueTests(unittest.TestCase):
         row = self.call("preview_job", {"instance": alias, "kind": "inventory"})
         return {"instance": alias, "planId": row["planId"]}
 
+    def test_auto_farm_strategy_follows_the_preview_to_the_queue(self):
+        self.server()
+        self.call("start_job", self.plan("a"))
+        with patch.object(self.b, "call", return_value=dict(kind="farm_rotate", planId="farm",
+                validation=dict(autoStrategy="native"), canStart=True, expiresInSeconds=300)):
+            args = self.plan("b")
+        self.assertEqual(self.call("enqueue_job", args)["autoStrategy"], "native")
+        view = self.call("queue_status", {})
+        self.assertNotIn("autoStrategy", view["active"][0])
+        self.assertEqual(view["queued"][0]["autoStrategy"], "native")
+
     def test_exchange_cannot_be_queued(self):
         self.server()
         with patch.object(self.a, "call", return_value=dict(
