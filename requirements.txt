@@ -5,3 +5,4 @@ psutil
 highspy
 onnxruntime
 Pillow
+cryptography==51.0.1

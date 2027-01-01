@@ -111,29 +111,39 @@ def compile_setup(work: Path, release: Release) -> Path:
         compiler, "/Qp", f"/DArch={release.arch}", f"/DVersion={release.version}", f"/DSourceRoot={work / 'stage'}",
         f"/O{output}", f"/F{installer.stem}", Path(__file__).with_name("installer.iss").resolve(),
     ], check=True)
-    with installer.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    (output / (installer.name + ".sha256")).write_text(
-        f"{digest}  {installer.name}\n", encoding="ascii", newline="\n",
-    )
     return installer
 
 
-def build(work: Path, arch: str) -> None:
+def write_checksum(installer: Path) -> None:
+    # Authenticode adds a certificate table to the completed Setup binary.
+    with installer.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    (installer.parent / (installer.name + ".sha256")).write_text(
+        f"{digest}  {installer.name}\n", encoding="ascii", newline="\n",
+    )
+
+
+def build(work: Path, arch: str, phase: str = "all") -> None:
     if sysconfig.get_platform() != f"win-{EMBED[arch][0]}" or sys.version.split()[0] != PYTHON:
         raise RuntimeError(f"Build with native Windows {arch} Python {PYTHON}")
     stage, installed = work / "stage", work / "installed"
     if installed.exists() or not (stage / "console/stdio_host.py").is_file():
         raise ValueError("Use a fresh work directory populated by tools/stage_console.py")
-    for name in ("打开增强控制台.cmd", "打开编队编辑器.cmd"):
-        shutil.copyfile(ROOT / name, stage / name)
     release = release_version("windows", arch)
-    release.write(stage)
-    shutil.copytree(ROOT / "console/build/windows" / arch / "runner/Release", stage / UI)
-    add_python(stage, arch)
-    add_runtime(stage, arch)
-    verify_install(stage, arch)
-    installer = compile_setup(work, release)
+    if phase != "install":
+        for name in ("打开增强控制台.cmd", "打开编队编辑器.cmd"):
+            shutil.copyfile(ROOT / name, stage / name)
+        release.write(stage)
+        shutil.copytree(ROOT / "console/build/windows" / arch / "runner/Release", stage / UI)
+        add_python(stage, arch)
+        add_runtime(stage, arch)
+        verify_install(stage, arch)
+        compile_setup(work, release)
+    if phase == "assemble":
+        return
+    release.verify(stage)
+    installer = work / "output" / release.filename
+    write_checksum(installer)
     subprocess.run([
         installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f"/DIR={installed}",
     ], check=True, timeout=600)
@@ -145,5 +155,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=EMBED, required=True)
     parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--phase", choices=("all", "assemble", "install"), default="all",
+                        help="CI signs Setup between assembly and installation")
     options = parser.parse_args()
-    build(options.work.resolve(), options.arch)
+    build(options.work.resolve(), options.arch, options.phase)

@@ -65,6 +65,32 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(updater.launch_args(self.parent),
                          ["--workshop", "--instances", str(self.root / "custom.json")])
 
+    def test_detached_windows_runtime_includes_only_update_dependencies(self):
+        install = self.root / "installed"
+        source = install / "python"
+        site = "Lib/site-packages/"
+        expected = ["python.exe", "python312._pth", "python312.zip",
+                    site + "psutil/__init__.py", site + "cryptography/hazmat/bindings/_rust.pyd",
+                    site + "_cffi_backend.cp312-win_arm64.pyd", site + "cffi/__init__.py",
+                    site + "pycparser/__init__.py", site + "typing_extensions.py"]
+        for name in [*expected, site + "maa/bin/MaaFramework.dll"]:
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"test")
+        with patch.object(updater, "ROOT", install):
+            runtime = updater.windows_runtime().parent
+        self.assertFalse(runtime.is_relative_to(install))
+        self.assertEqual({p.relative_to(runtime).as_posix() for p in runtime.rglob("*") if p.is_file()},
+                         set(expected))
+
+    def test_failed_signature_does_not_prepare_or_execute_an_installer(self):
+        with patch.object(updater.update_feed, "download", side_effect=updater.update_feed.UpdateError("签名验证失败")), \
+                patch.object(updater.update_install, "prepare") as stage:
+            with self.assertRaisesRegex(updater.update_feed.UpdateError, "签名验证失败"):
+                updater.stage_and_install({}, self.parent, lambda: self.fail("should not exit"))
+        stage.assert_not_called()
+        self.emit.assert_not_called()
+
     def test_retry_after_external_task_finishes(self):
         marker = updater.leases.desktop_markers(self.root / "second", "localhost:5555", None)[0]
         marker.parent.mkdir()

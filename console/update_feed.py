@@ -28,10 +28,32 @@ _SUFFIX = {
 }
 _PAGE_SIZE = 100
 _MAX_PACKAGE = 2 * 1024**3
+_SIGNATURE_SIZE = 64  # A detached Ed25519 signature in binary form.
 
 
 class UpdateError(ValueError):
     """Only these messages may be displayed by the updater."""
+
+
+def _signatures():
+    # The source checkout can inspect releases without a bundled desktop runtime.
+    try:
+        if __package__:
+            from . import update_signatures
+        else:
+            import update_signatures
+        return update_signatures
+    except (ImportError, OSError):
+        raise UpdateError("无法加载更新验签组件，请重新安装桌面版。") from None
+
+
+def verify_runtime():
+    """Exercise the packaged verifier, including the standalone Windows worker."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        Ed25519PublicKey.from_public_bytes(_signatures().PUBLIC_KEY)
+    except (ImportError, OSError, ValueError, TypeError, AttributeError):
+        raise UpdateError("无法加载更新验签组件或公钥，请重新安装桌面版。") from None
 
 
 class _Redirect(request.HTTPRedirectHandler):
@@ -151,9 +173,11 @@ def _candidates(release, preview, pattern, installed):
             continue
         version = tuple(map(int, match[1].split(".")))
         sidecar = assets.get(name + ".sha256", {})
+        signature = assets.get(name + ".sig", {})
         if (version > installed and version[2] > 0 and max(version) <= 65535
-                and _asset(file, tag, _MAX_PACKAGE) and _asset(sidecar, tag, 512)):
-            yield version, match[2], release, file, sidecar
+                and _asset(file, tag, _MAX_PACKAGE) and _asset(sidecar, tag, 512)
+                and _asset(signature, tag, _SIGNATURE_SIZE) and signature["size"] == _SIGNATURE_SIZE):
+            yield version, match[2], release, file, sidecar, signature
 
 
 def latest(current: dict, channel: str) -> dict | None:
@@ -176,7 +200,7 @@ def latest(current: dict, channel: str) -> dict | None:
     else:
         raise UpdateError("GitHub 更新列表过长，未能完成版本核对。")
 
-    for version, short, release, file, sidecar in sorted(choices, key=lambda c: c[0], reverse=True):
+    for version, short, release, file, sidecar, signature in sorted(choices, key=lambda c: c[0], reverse=True):
         commit = _commit(release, deadline)
         if not commit.startswith(short):
             continue
@@ -188,7 +212,7 @@ def latest(current: dict, channel: str) -> dict | None:
         return {"meta": meta, "notes": notes.strip(), "tag": release["tag_name"],
                 "prerelease": release["prerelease"], "filename": file["name"], "size": file["size"],
                 "sha256": file["digest"][7:], "checksumSha256": sidecar["digest"][7:],
-                "checksumSize": sidecar["size"]}
+                "checksumSize": sidecar["size"], "signatureSha256": signature["digest"][7:]}
     return None
 
 
@@ -202,11 +226,27 @@ def download(release: dict, directory: Path, progress) -> Path:
             or type(total) is not int or not 0 < total <= _MAX_PACKAGE
             or not 0 < release["checksumSize"] <= 512 or directory.is_symlink()):
         raise UpdateError("更新文件信息无效。")
+    signature_digest = release.get("signatureSha256")
+    if not isinstance(signature_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", signature_digest):
+        raise UpdateError("更新包缺少有效的签名信息，已停止下载。")
     url = _ASSETS + tag + "/" + name
     checksum = b"".join(_chunks(url + ".sha256", release["checksumSize"], time.monotonic() + 30))
     if (len(checksum) != release["checksumSize"] or hashlib.sha256(checksum).hexdigest() != release["checksumSha256"]
             or checksum.rstrip(b"\r\n") != f"{expected}  {name}".encode("ascii")):
         raise UpdateError("发布校验文件与 GitHub 记录不一致，已停止下载。")
+
+    # Authenticate the expected digest and release identity before fetching
+    # the installer. Recompute that digest from the actual download below.
+    signature = b"".join(_chunks(url + ".sig", _SIGNATURE_SIZE, time.monotonic() + 30))
+    if len(signature) != _SIGNATURE_SIZE or hashlib.sha256(signature).hexdigest() != signature_digest:
+        raise UpdateError("更新包签名文件与发布记录不一致，已停止下载。")
+    verifier = _signatures()
+    try:
+        verifier.verify(meta, name, total, expected, signature)
+    except (ImportError, OSError):
+        raise UpdateError("无法加载更新验签组件，请重新安装桌面版。") from None
+    except ValueError:
+        raise UpdateError("更新包签名验证失败，已停止下载。") from None
 
     path = directory.absolute() / name
     digest = hashlib.sha256()

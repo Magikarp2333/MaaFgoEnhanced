@@ -49,7 +49,9 @@ MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化�
 | Android ARM64 | `MaaFGO-android-arm64-v8a-release` | 仅从 `main` 下载，解压后安装同名 `.apk`。首次换签请先备份，详见 [Android 指南](Android/README.md#下载与设备要求) |
 | Apple Silicon Mac，macOS 15 及以上 | `MaaFgoEnhanced-macOS-arm64` | 打开 DMG，将 `MaaFgo Enhanced.app` 拖到「应用程序」。更新时退出并替换 App，配置和存档独立保存。旧版迁移详见 [Mac 使用指南](docs/macos.md) |
 
-桌面包内含 Flutter 控制台、Python 和 MaaFramework。连接模拟器需另备 ADB，[Laplace 回放引擎](docs/farm.md)按需安装。升级前请备份配置和存档。Windows 安装程序没有发行者签名，Mac 使用临时签名，未经 Apple 公证。桌面包附 SHA-256 校验文件。自动构建不会创建 GitHub Release。
+桌面包内含 Flutter 控制台、Python 和 MaaFramework。连接模拟器需另备 ADB，[Laplace 回放引擎](docs/farm.md)按需安装。升级前请备份配置和存档。
+
+本仓库 `main` 使用固定的自签名证书签署 macOS App、Flutter 框架和 DMG，以及 Windows 主程序和安装程序（Authenticode）。Mac 版未经 Apple 公证，两端首次打开时都可能出现系统提示。桌面更新器使用内置的 Ed25519 公钥验证随包的 `.sig`，再核对安装包的 SHA-256。旧版客户端不会验证 `.sig`，首次升级请参照[桌面版更新与离线验签](docs/desktop-updates.md)。其他分支的开发包不提供更新签名。自动构建不会创建 GitHub Release。
 
 Android 主分支使用 Enhanced 固定签名。后续更新也请从本仓库 `main` 的 **Enhanced installers** 下载同一附件，勿安装中间产物。PR 和其他分支的调试包、上游标签版与 Enhanced 主分支版使用不同证书，不能互相覆盖安装。
 

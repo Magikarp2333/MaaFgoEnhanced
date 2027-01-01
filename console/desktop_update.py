@@ -30,8 +30,19 @@ def windows_runtime():
         for path in source.iterdir():
             if path.is_file():
                 shutil.copyfile(path, runtime / path.name)
-        package = Path("Lib/site-packages/psutil")
-        shutil.copytree(source / package, runtime / package)
+        # Ed25519 verification must also run from the detached interpreter.
+        # Copy only its dependencies, never the entire application runtime.
+        packages = Path("Lib/site-packages")
+        for name in ("psutil", "cryptography"):
+            package = packages / name
+            shutil.copytree(source / package, runtime / package)
+        for name in ("cffi", "pycparser", "cffi.libs", "cryptography.libs"):
+            package = packages / name
+            if (source / package).is_dir():
+                shutil.copytree(source / package, runtime / package)
+        for pattern in ("_cffi_backend*.pyd", "typing_extensions.py"):
+            for file in (source / packages).glob(pattern):
+                shutil.copyfile(file, runtime / packages / file.name)
         return runtime / "python.exe"
     except Exception:
         shutil.rmtree(runtime, ignore_errors=True)
@@ -203,6 +214,7 @@ def main(command, *args):
         # CI runs this from the actual packaged interpreter, without network.
         import ctypes
         import psutil
+        update_feed.verify_runtime()
         if not executable().is_file() or not psutil.Process().is_running():
             raise ValueError("缺少更新组件。")
         emit("verified", meta=current)

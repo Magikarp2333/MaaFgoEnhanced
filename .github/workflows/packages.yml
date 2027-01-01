@@ -33,6 +33,26 @@ jobs:
     if: github.ref_type == 'branch' && (github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos')
     uses: ./.github/workflows/macos-console.yml
 
+  windows-updates:
+    needs: windows
+    if: github.repository == 'Magikarp2333/MaaFgoEnhanced' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    uses: ./.github/workflows/desktop-signature.yml
+    with:
+      platform: windows
+      arch: ${{ matrix.arch }}
+
+  macos-updates:
+    needs: macos
+    if: github.repository == 'Magikarp2333/MaaFgoEnhanced' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/desktop-signature.yml
+    with:
+      platform: macos
+      arch: arm64
+
   android:
     if: github.ref_type == 'branch' && (github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'android')
     uses: ./.github/workflows/android.yml

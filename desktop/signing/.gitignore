@@ -1,0 +1,5 @@
+*
+!.gitignore
+!macos.cer
+!windows.cer
+!update.pem

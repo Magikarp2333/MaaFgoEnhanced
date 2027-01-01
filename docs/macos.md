@@ -4,10 +4,10 @@
 
 ## 安装与打开
 
-**使用自动构建包**　Apple Silicon 和 macOS 15 及以上可在 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 下载 `MaaFgoEnhanced-macOS-arm64`。解压并核对随附的 SHA-256，再打开 DMG。
+**使用自动构建包**　Apple Silicon 和 macOS 15 及以上可在 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 选择本仓库 `main` 的构建，下载 `MaaFgoEnhanced-macOS-arm64`。解压后保留 DMG、`.sha256` 和 `.sig`，按[离线验签说明](desktop-updates.md#离线验签)核对签名和 SHA-256，再打开 DMG。
 
 1. 将左侧的 **MaaFgo Enhanced** 拖到右侧「应用程序」文件夹，等复制完成后推出 DMG。
-2. 从「应用程序」打开 **MaaFgo Enhanced**。App 已内置 Flutter、Python、MaaFramework、后台和资源。连接模拟器还需要 ADB。当前构建使用临时签名，未经 Apple 公证，首次打开可能出现系统提示。
+2. 从「应用程序」打开 **MaaFgo Enhanced**。App 已内置 Flutter、Python、MaaFramework、后台和资源。连接模拟器还需要 ADB。主分支使用固定的自签名证书签署 App、Flutter 框架和 DMG，未经 Apple 公证，首次打开可能出现系统提示。无需将证书设为「始终信任」。
 3. 更新时先结束任务并退出 App，再拖入新版，选择「替换」。配置、编队、BOX、截图、历史和多实例数据保存在 `~/Library/Application Support/MaaFgo Enhanced/`，替换 App 时会保留。可用菜单「MaaFgo Enhanced → 在访达中打开用户数据文件夹」定位，退出 App 后备份整个目录。
 
 ### 从旧版文件夹迁移

@@ -13,6 +13,7 @@ from console import update_feed as feed
 
 MAC = {"platform": "macos", "arch": "arm64", "version": "0.1.8", "build": 8, "commit": "a" * 40}
 PACKAGE = b"sample installer"
+SIGNATURE = bytes(range(64))
 SHA = "1234abcd" * 5
 
 
@@ -30,7 +31,8 @@ def sample(build=9, *, suffix="macOS-arm64.dmg", preview=False, tag=None):
 
     check = f"{digest(PACKAGE)}  {name}\n".encode()
     return {"tag_name": tag, "target_commitish": SHA, "draft": False, "prerelease": preview,
-            "body": "新功能 [说明](https://example.org)", "assets": [asset(name, PACKAGE), asset(name + ".sha256", check)]}
+            "body": "新功能 [说明](https://example.org)",
+            "assets": [asset(name, PACKAGE), asset(name + ".sha256", check), asset(name + ".sig", SIGNATURE)]}
 
 
 class Response(io.BytesIO):
@@ -45,6 +47,7 @@ class Response(io.BytesIO):
 class FeedTests(unittest.TestCase):
     def setUp(self):
         self.http = self.enterContext(patch.object(feed, "_connect"))
+        self.verifier = self.enterContext(patch.object(feed, "_signatures")).return_value
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
     def get(self, releases, channel="stable", current=MAC):
@@ -82,7 +85,7 @@ class FeedTests(unittest.TestCase):
         self.http.assert_not_called()
 
     def test_assets_must_be_complete_unique_and_from_this_repository(self):
-        for index in (0, 1):
+        for index in (0, 1, 2):
             for change in [{"state": "new"}, {"digest": None}, {"size": 0},
                            {"browser_download_url": "https://github.com/other/project/releases/download/fake"},
                            {"name": "MaaFgoEnhanced-macOS-arm64.dmg"}]:
@@ -92,6 +95,22 @@ class FeedTests(unittest.TestCase):
         row = sample()
         row["assets"].append(row["assets"][0])
         self.assertIsNone(self.get([row, dict(sample(), target_commitish="b" * 40), sample(tag="../../other")]))
+
+    def test_no_unsigned_update_or_wrong_sized_signature(self):
+        for size in (None, 63, 65):
+            row = sample()
+            if size is None:
+                row["assets"].pop()
+            else:
+                row["assets"][2]["size"] = size
+            with self.subTest(size=size):
+                self.assertIsNone(self.get([row]))
+        release = self.get([sample()])
+        self.assertEqual(release.pop("signatureSha256"), digest(SIGNATURE))
+        self.http.reset_mock()
+        with self.assertRaisesRegex(feed.UpdateError, "签名信息"):
+            feed.download(release, self.root, None)
+        self.http.assert_not_called()
 
     def test_branch_release_uses_annotated_tag_not_moving_branch(self):
         release = dict(sample(), target_commitish="main")
@@ -140,17 +159,59 @@ class FeedTests(unittest.TestCase):
         release = self.get([sample()])
         checksum = f"{digest(PACKAGE)}  {release['filename']}\n".encode()
         for blob in (PACKAGE[1:], PACKAGE + b"x", PACKAGE.upper()):
-            self.http.side_effect = [Response(checksum), Response(blob)]
+            self.http.side_effect = [Response(checksum), Response(SIGNATURE), Response(blob)]
             with self.assertRaises(feed.UpdateError):
                 feed.download(release, self.root, lambda *_: None)
             self.assertEqual(list(self.root.iterdir()), [])
         calls = []
-        self.http.side_effect = [Response(checksum), Response(PACKAGE)]
+        self.verifier.reset_mock()
+        self.http.side_effect = [Response(checksum), Response(SIGNATURE), Response(PACKAGE)]
         target = feed.download(release, self.root, lambda n, size: calls.append((n, size)))
+        self.verifier.verify.assert_called_once_with(release["meta"], release["filename"], len(PACKAGE),
+                                                    digest(PACKAGE), SIGNATURE)
+        url = feed._ASSETS + release["tag"] + "/" + release["filename"]
+        self.assertEqual([c.args[0] for c in self.http.call_args_list[-3:]],
+                         [url + ".sha256", url + ".sig", url])
         self.assertEqual(calls, [(0, len(PACKAGE)), (len(PACKAGE), len(PACKAGE))])
         self.assertEqual(target, self.root / release["filename"])
         self.assertEqual(target.read_bytes(), PACKAGE)
-        self.http.side_effect = [Response(checksum)]
+        self.http.side_effect = [Response(checksum), Response(SIGNATURE)]
         with self.assertRaises(FileExistsError):
             feed.download(release, self.root, lambda *_: None)
         self.assertEqual(target.read_bytes(), PACKAGE)
+
+    def test_reject_signature_download_errors_before_fetching_the_package(self):
+        release = self.get([sample()])
+        checksum = f"{digest(PACKAGE)}  {release['filename']}\n".encode()
+        for signature in (SIGNATURE[:-1], SIGNATURE + b"x", SIGNATURE[::-1], error.URLError("private")):
+            with self.subTest(signature=signature):
+                reply = Response(signature) if isinstance(signature, bytes) else signature
+                self.http.side_effect = [Response(checksum), reply]
+                with self.assertRaises(feed.UpdateError) as exc:
+                    feed.download(release, self.root, lambda *_: self.fail("invalid signature"))
+                self.assertNotIn("private", str(exc.exception))
+        self.verifier.verify.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_valid_github_hashes_cannot_replace_the_publisher_signature(self):
+        release = self.get([sample(suffix="Windows-arm64-Setup.exe")],
+                           current={**MAC, "platform": "windows"})
+        checksum = f"{digest(PACKAGE)}  {release['filename']}\n".encode()
+        self.http.side_effect = [Response(checksum), Response(SIGNATURE)]
+        self.verifier.verify.side_effect = ValueError("private")
+        with self.assertRaisesRegex(feed.UpdateError, "签名验证失败") as exc:
+            feed.download(release, self.root, lambda *_: self.fail("unverified publisher"))
+        self.assertNotIn("private", str(exc.exception))
+        self.verifier.verify.assert_called_once_with(release["meta"], release["filename"], len(PACKAGE),
+                                                    digest(PACKAGE), SIGNATURE)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_missing_verification_dependency_cannot_disable_signing(self):
+        release = self.get([sample()])
+        checksum = f"{digest(PACKAGE)}  {release['filename']}\n".encode()
+        self.http.side_effect = [Response(checksum), Response(SIGNATURE)]
+        self.verifier.verify.side_effect = ImportError("private")
+        with self.assertRaisesRegex(feed.UpdateError, "验签组件") as exc:
+            feed.download(release, self.root, lambda *_: self.fail("no signature verifier"))
+        self.assertNotIn("private", str(exc.exception))
+        self.assertEqual(list(self.root.iterdir()), [])

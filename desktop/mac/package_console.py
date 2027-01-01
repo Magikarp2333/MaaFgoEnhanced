@@ -1,6 +1,7 @@
 """Build a signed, drag-installable Apple Silicon app and verify it off the DMG."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import platform
 import plistlib
@@ -8,7 +9,8 @@ import subprocess
 import sys
 import tarfile
 
-from desktop.mac import build_console, opencv
+from desktop.mac import build_console, opencv, signing
+from desktop.release_version import release_version
 
 APP = f"{build_console.RELEASE_NAME}.app"
 PAYLOAD = build_console.PAYLOAD
@@ -125,29 +127,71 @@ def install_image(dmg, work):
     verify_installation(installed / APP)
 
 
-def build(work, *, offline=False):
+def build(work, *, offline=False, prepare_only=False):
     if sys.platform != "darwin" or platform.machine() != "arm64":
         raise RuntimeError("Use an Apple Silicon macOS runner and native Python")
+    config = None if prepare_only else signing.credentials()
     root = work / "stage"
     build_console.assemble(offline=offline)
     bundle_python(root, work / "python.tar.gz")
-    create_image(work)
+    prepare_image(work)
+    if not prepare_only:
+        seal_image(work, config)
+        check_image(work, signed=config is not None)
 
 
 def create_image(work):
+    """Build locally from an already assembled console and staged runtime."""
+    config = signing.credentials()
+    prepare_image(work)
+    seal_image(work, config)
+    check_image(work, signed=config is not None)
+
+
+def prepare_image(work):
     source = work / "image"
     source.mkdir()
-    release = build_console.package(destination=source, minimum_macos="15.0", payload=work / "stage")
+    build_console.package(destination=source, minimum_macos="15.0", payload=work / "stage")
     arrange_icons(source)
+
+
+def seal_image(work, config):
+    source = work / "image"
+    app = source / APP
+    release = release_version("macos", "arm64")
+    release.verify(app / PAYLOAD)
     output = work / "output"
     output.mkdir()
     dmg = output / release.filename
-    # HFS+ adds FinderInfo to Flutter's .otf files and breaks strict signature checks.
-    run("hdiutil", "create", "-volname", f"安装 {build_console.RELEASE_NAME}", "-fs", "APFS", "-format", "UDZO",
-        "-srcfolder", source, dmg)
-    run("codesign", "--sign", "-", "--timestamp=none", dmg)
+    with signing.identity(config) as keychain:
+        if keychain is not None:
+            for framework in (app / "Contents/Frameworks").glob("*.framework"):
+                signing.sign(framework, keychain)
+            signing.sign(app, keychain)
+            run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
+        # HFS+ adds FinderInfo to Flutter's .otf files and breaks strict signature checks.
+        run("/usr/bin/hdiutil", "create", "-volname", f"安装 {build_console.RELEASE_NAME}", "-fs", "APFS",
+            "-format", "UDZO", "-srcfolder", source, dmg)
+        if keychain is not None:
+            signing.sign(dmg, keychain)
+        else:
+            run("codesign", "--sign", "-", "--timestamp=none", dmg)
+
+
+def check_image(work, *, signed):
+    # No private key is needed for verification or for executing packaged code.
+    release = release_version("macos", "arm64")
+    output = work / "output"
+    dmg = output / release.filename
+    if signed:
+        signing.verify_leaf(dmg)
     install_image(dmg, work)
     installed = work / "installed" / APP
+    if signed:
+        signing.verify_leaf(installed)
+        for framework in (installed / "Contents/Frameworks").glob("*.framework"):
+            signing.verify_leaf(framework)
+        print("macOS certificate SHA-256:", sha256(signing.CERTIFICATE))
     release.verify(installed / PAYLOAD)
     info = plistlib.loads((installed / "Contents/Info.plist").read_bytes())
     if (info["CFBundleVersion"], info["CFBundleShortVersionString"]) != (str(release.build), release.version):
@@ -160,5 +204,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--offline", action="store_true", help="Only use cached Flutter packages")
+    parser.add_argument("--phase", choices=("prepare", "sign", "check"))
     args = parser.parse_args()
-    build(args.work.resolve(strict=True), offline=args.offline)
+    work = args.work.resolve(strict=True)
+    if args.phase == "sign":
+        seal_image(work, signing.credentials())
+    elif args.phase == "check":
+        check_image(work, signed=os.environ.get("MAAFGO_MAC_REQUIRE_SIGNING") == "1")
+    else:
+        build(work, offline=args.offline, prepare_only=args.phase == "prepare")

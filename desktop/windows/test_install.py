@@ -66,5 +66,8 @@ class WindowsBundleTests(unittest.TestCase):
               patch.object(build.subprocess, "run", side_effect=compile_fake)):
             installer = build.compile_setup(self.root, release)
         self.assertEqual(installer.name, name)
-        digest = build.hashlib.sha256(b"installer").hexdigest()
+        self.assertFalse((installer.parent / (name + ".sha256")).exists())
+        installer.write_bytes(installer.read_bytes() + b"-signed")
+        build.write_checksum(installer)
+        digest = build.hashlib.sha256(b"installer-signed").hexdigest()
         self.assertEqual((installer.parent / (name + ".sha256")).read_bytes(), f"{digest}  {name}\n".encode())

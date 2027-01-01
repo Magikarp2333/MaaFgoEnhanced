@@ -35,7 +35,7 @@ REQUIRED = (
     "agent/battle_editor/farm/bridge.py", "agent/battle_editor/farm/bridge_data.py",
     "tools/build_laplace_bridge.py", "tools/laplace_bridge/main.dart", "tools/laplace_bridge/replay.dart",
     "tools/laplace_bridge/pubspec.yaml", "tools/laplace_bridge/pubspec.lock",
-    "console/desktop_update.py", "console/update_feed.py", "console/update_install.py",
+    "console/desktop_update.py", "console/update_feed.py", "console/update_install.py", "console/update_signatures.py",
     "console/workshop_service.py", "agent/battle_editor/data/catalog.json",
     "assets/interface.json", "assets/resource/model/ocr/det.onnx",
     "assets/resource/model/ocr/rec.onnx", "assets/resource/model/ocr/keys.txt",
