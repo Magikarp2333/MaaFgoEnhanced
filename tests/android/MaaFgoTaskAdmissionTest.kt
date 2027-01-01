@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.config.InMemoryUserConfigurationStore
+import com.aliothmoon.maafw.config.ConfigurationResolver
 import com.aliothmoon.maafw.domain.*
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextFromProject
@@ -76,6 +77,10 @@ class MaaFgoTaskAdmissionTest {
         val guard = TaskAdmission { temp.root }
         val first = guard.prepare(plan, config, null, RunTrigger.Overlay, emptySet())
         val confirmation = first.stop as RunLaunchResult.NeedsConfirmation
+        val text = (confirmation.prompt as UiText.Verbatim).value
+        assertTrue("4 AP × 2 场 = 8 AP" in text && "预算剩余 32 AP" in text)
+        assertTrue("登录快照" in text && "首次导入" in text)
+        assertFalse(key.take(8) in text || "owner" in text || ".json" in text)
         val accepted = guard.prepare(plan, config, null, RunTrigger.Overlay, setOf(confirmation.token))
         assertNull(accepted.stop)
         val attached = accepted.plan.tasks.single().pipelineOverrides.mapNotNull {
@@ -88,6 +93,124 @@ class MaaFgoTaskAdmissionTest {
         assertFalse(accepted.plan.piEnv.containsKey("PI_MAAFGO_STORM_GRANT"))
         file.writeText("{}")
         assertTrue(guard.prepare(plan, config, null, RunTrigger.Overlay, emptySet()).stop is RunLaunchResult.Rejected)
+    }
+
+    @Test fun autoFarmBudgetMatchesEditorCompilerAndPreflight() = runBlocking {
+        val assets = File(requireNotNull(System.getenv("MAAFGO_COMPAT_ASSETS")))
+        val definition = (ProjectLoader(DirectoryProjectSource(assets)).load() as ProjectLoadResult.Ready).definition
+        fun configured(count: String, limit: String) = source(ConfiguredTask(AUTO_FARM, optionValues = mapOf(
+            "全自动周回章节" to OptionValue.SingleCase("冬木"),
+            "全自动周回选关-冬木" to OptionValue.SingleCase("93000002"),
+            "全自动周回上限" to OptionValue.Inputs(mapOf("max_ap" to limit)),
+            GOAL to OptionValue.Inputs(mapOf(COUNT to count)),
+        ))).copy(initialized = true)
+        fun options(value: UserConfiguration) =
+            ConfigurationResolver.resolve(definition, value).activeConfiguration!!.tasks.single().options
+        val guard = TaskAdmission { temp.root }
+        for (count in listOf("0", "1000", "001", "99999999999999")) {
+            val value = configured(count, "99999")
+            assertFalse(options(value).validForSave())
+            assertTrue(RunPlanBuilder.build(definition, value) is RunPlanResult.Invalid)
+        }
+        val short = configured("2", "7")
+        assertFalse(options(short).validForSave())
+        val budget = requireNotNull(options(short).farmBudget())
+        assertTrue("还差 1 AP" in budget.message)
+        assertEquals(8, budget.suggestedLimit)
+        assertNull(FarmBudget("测试 · 150 AP", "999", "99999").suggestedLimit)
+        val limit = options(short).single { it.name == "全自动周回上限" }
+        val edited = limit.inputs.associate {
+            it.name to if (it.name == "max_ap") budget.suggestedLimit.toString() else it.value
+        }
+        assertEquals(mapOf("max_ap" to "8", "cost_limit" to "117"), edited)
+        assertEquals("7", limit.inputs.single { it.name == "max_ap" }.value)
+        val small = (RunPlanBuilder.build(definition, short) as RunPlanResult.Success).plan
+        assertTrue(guard.prepare(small, short, null, RunTrigger.Manual, emptySet()).stop is RunLaunchResult.Rejected)
+        val exact = configured("999", "3996")
+        assertTrue(options(exact).validForSave())
+        assertNull(options(exact).farmBudget()?.suggestedLimit)
+        val full = (RunPlanBuilder.build(definition, exact) as RunPlanResult.Success).plan
+        val prompt = guard.prepare(full, exact, null, RunTrigger.Overlay, emptySet()).stop as RunLaunchResult.NeedsConfirmation
+        val text = (prompt.prompt as UiText.Verbatim).value
+        assertTrue("4 AP × 999 场 = 3996 AP" in text && "预算剩余 0 AP" in text && "本机 BOX" in text)
+        assertFalse("下一批" in text)
+    }
+
+    @Test fun refillEditsKeepProgressAndTheLastBatchStillRequiresApproval() = runBlocking {
+        val assets = File(requireNotNull(System.getenv("MAAFGO_COMPAT_ASSETS")))
+        val definition = (ProjectLoader(DirectoryProjectSource(assets)).load() as ProjectLoadResult.Ready).definition
+        val original = ConfiguredTask("日常战斗", optionValues = mapOf(
+            GOAL to OptionValue.Inputs(mapOf(COUNT to "1200")),
+            "吃苹果" to OptionValue.SingleCase("none"),
+        ))
+        val stored = source(original).copy(initialized = true)
+        val key = stored.taskKey(id, original.instanceId)
+        val drafts = TaskDrafts()
+        val guard = TaskAdmission(drafts) { temp.root }
+        fun preview() = drafts.changes.value.preview(stored)
+        suspend fun admit(token: ConfirmToken? = null): Admission {
+            val current = preview().config
+            val plan = (RunPlanBuilder.build(definition, current) as RunPlanResult.Success).plan
+            return guard.prepare(plan, current, null, RunTrigger.Overlay, setOfNotNull(token))
+        }
+        drafts.completed(Batch(key, original, "receipt"))
+        drafts.edit(stored, key, "吃苹果", OptionValue.SingleCase("limited"))
+        drafts.edit(stored, key, "本次苹果使用上限", OptionValue.Inputs(mapOf("limit_gold" to "2")))
+        assertEquals("201", preview().remaining[original.instanceId])
+        assertTrue(admit().stop is RunLaunchResult.Rejected)
+        assertTrue(drafts.changes.value.preview(stored.copy(activeResourceName = "日服")).remaining.isEmpty())
+        drafts.fillRemaining(stored, key.copy(controller = "other"))
+        assertEquals("201", preview().remaining[original.instanceId])
+        drafts.edit(stored, key, "队伍", OptionValue.SingleCase("other"))
+        assertTrue(preview().remaining.isEmpty())
+        assertTrue("暂停" in preview().notices.getValue(original.instanceId))
+        drafts.clear(key)
+        assertEquals("201", preview().remaining[original.instanceId])
+        drafts.fillRemaining(stored, key)
+        drafts.edit(stored, key, "吃苹果", OptionValue.SingleCase("limited"))
+        drafts.edit(stored, key, "本次苹果使用上限", OptionValue.Inputs(mapOf("limit_gold" to "2")))
+        val confirm = admit().stop as RunLaunchResult.NeedsConfirmation
+        val text = (confirm.prompt as UiText.Verbatim).value
+        for (expected in listOf("总目标 1200 场", "已完成 999 场", "本批最多 201 场", "剩余 0 场", "金苹果 2 次"))
+            assertTrue(expected, expected in text)
+        drafts.edit(stored, key, "本次苹果使用上限", OptionValue.Inputs(mapOf("limit_gold" to "3")))
+        assertTrue(admit(confirm.token).stop is RunLaunchResult.Rejected)
+        val fresh = admit().stop as RunLaunchResult.NeedsConfirmation
+        val run = admit(fresh.token)
+        assertNull(run.stop)
+        assertNull(run.batch)
+        assertFalse("PI_MAAFGO_BATCH_ID" in run.plan.piEnv)
+        assertEquals(setOf(key), run.clearProgress)
+        drafts.clearProgress(run.clearProgress)
+        assertTrue(preview().notices.isEmpty())
+    }
+
+    @Test fun multipleBatchesKeepTheInitialTotalAndNeverCarryOverToADifferentTarget() {
+        val task = ConfiguredTask("日常战斗", optionValues = mapOf(
+            GOAL to OptionValue.Inputs(mapOf(COUNT to "2200")),
+        ))
+        val initial = source(task)
+        val key = initial.taskKey(id, task.instanceId)
+        val drafts = TaskDrafts()
+        val first = Batch(key, task, "first")
+        drafts.completed(first)
+        drafts.fillRemaining(initial, key)
+        val next = drafts.changes.value.preview(initial).config
+        drafts.clear(key)
+        val second = Batch(key, next.configuration(id)!!.tasks.single(), "second", first.total)
+        assertEquals("1201", first.remaining)
+        assertEquals("1998", second.completed)
+        assertEquals("202", second.remaining)
+        drafts.completed(second)
+        drafts.edit(next, key, "苹果优先级1", OptionValue.SingleCase("silver"))
+        val changed = drafts.changes.value.preview(next).config
+        drafts.clear(key)
+        assertEquals("202", drafts.changes.value.preview(changed).remaining[task.instanceId])
+        drafts.edit(changed, key, GOAL, OptionValue.Inputs(mapOf(COUNT to "3")))
+        val different = drafts.changes.value.preview(changed)
+        assertTrue(different.remaining.isEmpty())
+        assertTrue("暂停" in different.notices.getValue(task.instanceId))
+        assertTrue(drafts.changes.value.preview(changed.copy(activeControllerName = "other")).notices.isEmpty())
     }
 
     @Test fun scheduleReadsSavedSettingsWhileManualConfirmationIsPending() = runBlocking {

@@ -8,6 +8,8 @@ import 'project_schema.dart';
 import 'session.dart';
 import 'tasks.dart';
 import 'widgets.dart';
+import 'workshop/fields.dart' show sheet;
+import 'workshop/panels.dart' show stack;
 
 /// Only the presentation is fixed. Read availability, options and their
 /// dependencies from the current instance, just like the sequence editor.
@@ -123,6 +125,7 @@ class _TaskHubState extends State<TaskHub> {
           '主线-战斗方式': 'native',
           'Free-战斗方式': 'native',
           '吃苹果': 'none',
+          if (id == _current) '原生自动战斗次数': 1,
           '铜苹果一次拉满': 'No',
           '消耗完后吃其他苹果': 'No',
           '原生自动战斗是否使用茶壶': 'No',
@@ -151,6 +154,60 @@ class _TaskHubState extends State<TaskHub> {
     } else if (key == '关前满绊处理' && bonds.containsKey(value)) {
       draft.bond = value;
     }
+  }
+
+  // Moving from the natural-AP-only task is not a normal tab switch.
+  // Let the player see the old spending choices before restoring them.
+  Future<void> handoff() async {
+    final source = w, scope = w.draftScope;
+    final previous = w.taskInputs[_current];
+    final stage = w.draft.autoFarm.stage;
+    if (stage?['kind'] != 'event') return;
+    bool fresh = true;
+    if (previous != null) {
+      final summary = repeatSummary({
+        'name': _current,
+        'options': <String, dynamic>{'原生自动战斗次数': 1, ...previous},
+      });
+      final choice = await sheet<bool>(
+        context,
+        '切换到普通周回',
+        (ctx, _) => stack([
+          Text(stage!['name'], style: strong),
+          const Text('普通周回将从游戏里的助战页接手。请核对关卡，选择本次设置。'),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('重新设置 · 1 场 · 仅自然 AP'),
+          ),
+          const Divider(),
+          Text('之前的普通周回暂存', style: caption),
+          Text(summary ?? '请重新核对场数和补体设置', style: strong.copyWith(color: amber)),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('沿用暂存并核对'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+        ]),
+      );
+      if (!mounted ||
+          choice == null ||
+          w != source ||
+          scope != w.draftScope ||
+          stage != w.draft.autoFarm.stage ||
+          widget.disabled ||
+          w.taskInputs[_current] != previous) {
+        return;
+      }
+      fresh = choice;
+    }
+    if (fresh) {
+      w.taskInputs.remove(_current);
+      w.forgetBatch(_current);
+    }
+    select(_current);
   }
 
   void select(Object entry) {
@@ -363,9 +420,7 @@ class _TaskHubState extends State<TaskHub> {
             w,
             widget.disabled ? null : widget.preview,
             onPlanQuest: widget.planQuest,
-            onCurrentQuest: available.containsKey(_current)
-                ? () => select(_current)
-                : null,
+            onCurrentQuest: available.containsKey(_current) ? handoff : null,
             onResources: widget.resources,
             onGuardedChange: (field, value) {
               final saved = w.taskInputs[guarded];

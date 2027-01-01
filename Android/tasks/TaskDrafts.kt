@@ -20,10 +20,42 @@ private val positive = Regex("[1-9][0-9]*")
 internal fun batchInput(option: String, field: String, value: String): String =
     if (option == GOAL && field == COUNT && value.length > 3 && positive.matches(value)) "999" else value
 
-internal fun List<OptionEditorState>.validForSave(): Boolean = all { option ->
-    !option.belowMinCount && option.inputs.all { field ->
-        validateInputCandidate(field.pipelineType, field.verify, batchInput(option.name, field.name, field.value))
-    } && option.activeCases.all { it.children.validForSave() }
+/** The PI uses the same stage label ("… · 4 AP") in the editor and the final task patch. */
+internal class FarmBudget(stage: String?, rawCount: String?, rawLimit: String?) {
+    private val ap = stage?.let { Regex(" · ([1-9][0-9]{0,4}) AP$").find(it)?.groupValues?.get(1)?.toInt() }
+    val count = rawCount?.toIntOrNull()?.takeIf { it in 1..999 && it.toString() == rawCount }
+    private val limit = rawLimit?.toIntOrNull()?.takeIf { it in 1..99999 && it.toString() == rawLimit }
+    private val required = if (count != null && ap != null) count * ap else null
+    val suggestedLimit = required?.takeIf { it <= 99999 && it != limit }
+    val ready = required != null && limit != null && required <= limit
+    val message = when {
+        count == null -> "全自动周回每批只能运行 1～999 场，请修改次数。"
+        required == null -> "无法确认单场 AP，请重新选关。"
+        required > 99999 -> "本批需要 $required AP，超过上限 99999 AP，请减少场数。"
+        limit == null -> "本批需要 $required AP，请填写 1～99999 的自然 AP 上限。"
+        else -> "$ap AP × $count 场 = $required AP，上限 $limit AP。" +
+            if (ready) "预算剩余 " + (limit - required) + " AP。"
+            else "还差 " + (required - limit) + " AP，请减少场数或核对上限。"
+    }
+}
+
+internal fun List<OptionEditorState>.farmBudget(): FarmBudget? {
+    val chapter = firstOrNull { it.name == "全自动周回章节" } ?: return null
+    val stage = chapter.activeCases.singleOrNull()?.children?.singleOrNull()?.activeCases?.singleOrNull()
+    fun field(option: String, name: String) =
+        firstOrNull { it.name == option }?.inputs?.firstOrNull { it.name == name }?.value
+    return FarmBudget(stage?.label, field(GOAL, COUNT), field("全自动周回上限", "max_ap"))
+}
+
+internal fun List<OptionEditorState>.validForSave(): Boolean {
+    val budget = farmBudget()
+    if (budget?.ready == false) return false
+    return all { option ->
+        !option.belowMinCount && option.inputs.all { field ->
+            val raw = if (budget != null) field.value else batchInput(option.name, field.name, field.value)
+            validateInputCandidate(field.pipelineType, field.verify, raw)
+        } && option.activeCases.all { it.children.validForSave() }
+    }
 }
 
 internal data class TaskKey(
@@ -40,6 +72,7 @@ internal data class TaskPreview(
     val config: UserConfiguration,
     val drafts: Set<String> = emptySet(),
     val remaining: Map<String, String> = emptyMap(),
+    val notices: Map<String, String> = emptyMap(),
 )
 
 internal fun ConfiguredTask.largeGoal(): String? {
@@ -54,19 +87,37 @@ internal data class Batch(
     val key: TaskKey,
     val task: ConfiguredTask,
     val receipt: String,
+    val total: String = requireNotNull(task.largeGoal()),
 ) {
     val remaining: String = (BigInteger(requireNotNull(task.largeGoal())) - BigInteger.valueOf(999)).toString()
+    val completed: String = (BigInteger(total) - BigInteger(remaining)).toString()
+    val progress: String get() = "总目标 $total 场，已完成 $completed 场，剩余 $remaining 场。"
+
+    // Only refill controls may change between batches. Never reuse approvals or spending limits.
+    private fun ConfiguredTask.target() = copy(optionValues = optionValues - refillOptions)
+
+    fun matches(candidate: ConfiguredTask): Boolean = task.target() == candidate.target()
+    fun continued(candidate: ConfiguredTask): Boolean =
+        task.target().copy(optionValues = task.target().optionValues +
+            (GOAL to OptionValue.Inputs(mapOf(COUNT to remaining)))) == candidate.target()
+
+    private companion object {
+        val refillOptions = setOf("吃苹果", "冠位固定队补体", "本次苹果使用上限", "苹果优先级1",
+            "苹果优先级2", "苹果优先级3", "苹果优先级4", "铜苹果一次拉满", "消耗完后吃其他苹果")
+    }
 }
 
 internal data class DraftState(
     val edits: Map<TaskKey, Map<String, OptionValue>> = emptyMap(),
     val batches: Map<TaskKey, Batch> = emptyMap(),
+    val filled: Set<TaskKey> = emptySet(),
 ) {
     fun preview(source: UserConfiguration): TaskPreview {
         val active = source.configuration(source.activeConfigurationId) ?: return TaskPreview(source)
         if (edits.isEmpty() && batches.isEmpty()) return TaskPreview(source)
         val unsaved = mutableSetOf<String>()
         val remaining = mutableMapOf<String, String>()
+        val notices = mutableMapOf<String, String>()
         val tasks = active.tasks.map { saved ->
             val key = source.taskKey(active.id, saved.instanceId)
             val patch = edits[key].orEmpty()
@@ -75,13 +126,22 @@ internal data class DraftState(
                 saved.copy(optionValues = saved.optionValues + patch)
             }
             val batch = batches[key]
-            if (batch != null && batch.task == edited) remaining[saved.instanceId] = batch.remaining
+            if (batch != null) {
+                notices[saved.instanceId] = batch.progress + when {
+                    batch.matches(edited) -> {
+                        remaining[saved.instanceId] = batch.remaining
+                        "请先填入剩余场数。"
+                    }
+                    key in filled && batch.continued(edited) -> "已填入剩余场数，启动前请核对补体额度。"
+                    else -> "目标或任务设置已改变，原进度暂停。恢复原设置可继续，启动新任务将清除原进度。"
+                }
+            }
             edited
         }
         val merged = if (unsaved.isEmpty()) source else source.copy(
             configurations = source.configurations.map { if (it.id == active.id) it.copy(tasks = tasks) else it },
         )
-        return TaskPreview(merged, unsaved, remaining)
+        return TaskPreview(merged, unsaved, remaining, notices)
     }
 }
 
@@ -96,27 +156,28 @@ internal class TaskDrafts {
             val patch = if (task.optionValues[name] == value) previous - name else previous + (name to value)
             state.copy(
                 edits = if (patch.isEmpty()) state.edits - key else state.edits + (key to patch),
-                batches = state.batches - key,
             )
         }
     }
 
-    fun clear(key: TaskKey, saved: Boolean = false) {
-        changes.update { it.copy(edits = it.edits - key, batches = if (saved) it.batches else it.batches - key) }
+    fun clear(key: TaskKey) {
+        changes.update { it.copy(edits = it.edits - key) }
     }
 
-    fun submitted(batch: Batch) {
-        changes.update { it.copy(batches = it.batches - batch.key) }
+    fun clearProgress(keys: Set<TaskKey>) {
+        if (keys.isNotEmpty()) changes.update { it.copy(batches = it.batches - keys, filled = it.filled - keys) }
     }
 
     fun completed(batch: Batch) {
-        changes.update { it.copy(batches = it.batches + (batch.key to batch)) }
+        changes.update { it.copy(batches = it.batches + (batch.key to batch), filled = it.filled - batch.key) }
     }
 
     fun fillRemaining(source: UserConfiguration, key: TaskKey) {
-        val preview = changes.value.preview(source)
-        val remaining = preview.remaining[key.instance] ?: return
-        if (source.activeConfigurationId != key.config) return
-        edit(source, key, GOAL, OptionValue.Inputs(mapOf(COUNT to remaining)))
+        if (source.activeConfigurationId != key.config || source.taskKey(key.config, key.instance) != key) return
+        changes.update { state ->
+            val remaining = state.preview(source).remaining[key.instance] ?: return@update state
+            val patch = state.edits[key].orEmpty() + (GOAL to OptionValue.Inputs(mapOf(COUNT to remaining)))
+            state.copy(edits = state.edits + (key to patch), filled = state.filled + key)
+        }
     }
 }

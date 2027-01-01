@@ -78,7 +78,7 @@ def snapshot(root):
                 train = owned_servants.get(item["id"], {})
                 row["training"] = select(train, "level tdLv skillLvs appendLvs atkFou hpFou limitCount")
             if group != "equips":
-                for key in ("skills", "skillVariants"):
+                for key in ("skills", "skillVariants", "appendSkills"):
                     row[key] = [skill(s) for s in item.get(key, [])]
                 row["tdId"] = (item.get("np") or {}).get("id")
                 row["np"] = (item.get("np") or {}).get("name")

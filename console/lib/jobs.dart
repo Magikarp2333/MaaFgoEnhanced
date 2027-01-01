@@ -79,6 +79,11 @@ class JobDirectory {
     }..removeAll(['tasks', 'confirmRisks', 'limits', 'stormPodExchange']);
     if (quick) names.removeAll(_quickKeys[kind] ?? {});
     if (quick &&
+        kind == 'farm_rotate' &&
+        workspace.draft.selectedStage != null) {
+      names.remove('phase');
+    }
+    if (quick &&
         kind == 'battle' &&
         workspace.selected?['grandStage'] != null) {
       names.removeAll(['spectrumAlpha', 'stopOnBondMax']);
@@ -198,6 +203,25 @@ bool hasQuickDraft(Workspace w, String kind) {
       ? w.selected
       : null;
   return w.transientForms.containsKey(_jobDraftKey(kind, true, project));
+}
+
+/// A change of map invalidates only map-specific parameters. Keep unrelated
+/// team constraints, including unapplied edits in the More Options dialog.
+void setRotationStage(Workspace w, Json? stage, {String typed = ''}) {
+  final id = stage?['questId']?.toString() ?? typed;
+  final d = w.draft;
+  if (id != d.quest || stage != d.rotationStage) {
+    const kind = 'farm_rotate';
+    final key = w.formKey(kind, quick: true);
+    final pending = w.transientForms[_jobDraftKey(kind, true, null)];
+    for (final k in ['phase', 'maxStormPods', 'jpEnemyHashes']) {
+      w.forms[key]?.remove(k);
+      pending?['values']?.remove(k);
+    }
+    if (w.forms[key]?.isEmpty == true) w.forms.remove(key);
+  }
+  d.quest = id;
+  d.rotationStage = stage;
 }
 
 /// This explicit action updates only the current project's pod allowance.

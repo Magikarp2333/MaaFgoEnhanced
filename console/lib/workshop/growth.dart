@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../session.dart';
+import '../stage_picker.dart';
 import '../tasks.dart';
 import '../widgets.dart';
 import 'fields.dart';
@@ -13,17 +14,23 @@ import 'panels.dart';
 List<Widget> growthActions(
   BuildContext context,
   WorkshopModel m,
-  Future<void> Function() refresh,
-) {
+  Future<void> Function() refresh, {
+  ValueChanged<FarmSuggestion>? onFarm,
+}) {
   Future<void> open(bool importFirst) async {
     try {
       final imported = importFirst ? await _importBox(context, m) : null;
       if (!context.mounted || importFirst && imported == null) return;
-      await showDialog<void>(
+      final selected = await showDialog<FarmSuggestion>(
         context: context,
-        builder: (_) => _Planner(m, imported),
+        builder: (_) => _Planner(m, imported, canDraft: onFarm != null),
       );
       if (context.mounted) await refresh();
+      if (context.mounted &&
+          selected != null &&
+          selected.scope == m.workspace.draftScope) {
+        onFarm?.call(selected);
+      }
     } catch (e) {
       if (context.mounted) toast(context, message(e));
     }
@@ -181,7 +188,8 @@ String _number(int n) => n.toString().replaceAllMapped(
 );
 
 class _Planner extends StatefulWidget {
-  const _Planner(this.model, this.initial);
+  const _Planner(this.model, this.initial, {required this.canDraft});
+  final bool canDraft;
   final WorkshopModel model;
   final Json? initial;
   @override
@@ -523,6 +531,8 @@ class _PlannerState extends State<_Planner> {
 
   Widget servantTile(Json row) {
     final owned = row['owned'] == true;
+    final current = _summary(row['current']);
+    final target = row['planned'] == true ? _summary(row['target']) : null;
     return Tile(
       tap: () => editServant(row),
       child: Row(
@@ -546,12 +556,17 @@ class _PlannerState extends State<_Planner> {
                     ),
                   if (row['planned'] == true) const Pill('已规划'),
                 ]),
-                Text('当前   ${_summary(row['current'])}', style: caption),
-                if (row['planned'] == true)
-                  Text(
-                    '目标   ${_summary(row['target'])}',
-                    style: caption.copyWith(color: sea),
-                  ),
+                Text('当前   $current', style: caption),
+                if (target != null) ...[
+                  if (current != target)
+                    Text('目标   $target', style: caption.copyWith(color: sea)),
+                  for (final change in _extraChanges(
+                    rows(row['extras']),
+                    row['current'],
+                    row['target'],
+                  ))
+                    Text(change, style: caption.copyWith(color: sea)),
+                ],
               ],
             ),
           ),
@@ -599,6 +614,58 @@ class _PlannerState extends State<_Planner> {
     ]);
   }
 
+  Future<void> suggest(Json row) async {
+    final w = m.workspace;
+    final scope = w.draftScope;
+    final revision = state['revision'];
+    final runs = row['runs'] as int;
+    final count = runs.clamp(1, 999);
+    Future<List<Json>>? load;
+    final stage = await sheet<Json>(
+      context,
+      '带入全自动周回',
+      (ctx, update) => FutureBuilder<List<Json>>(
+        future: load ??= readFarmStages(w),
+        builder: (_, reply) {
+          if (reply.hasError) {
+            return stack([
+              Text(message(reply.error!)),
+              action('重新加载', () => update(() => load = readFarmStages(w))),
+            ]);
+          }
+          if (!reply.hasData) return const LinearProgressIndicator();
+          final match = reply.data!
+              .where((s) => s['questId'] == row['questId'])
+              .singleOrNull;
+          if (match == null) {
+            return const Text('这条建议不在当前国服导航目录中，请核对开放情况。原任务未更改。');
+          }
+          return stack([
+            Text(match['name'], style: heading),
+            Text(stageLine(match), style: caption),
+            Text('${w.name} · ${row['itemName']} · 预计 $runs 场'),
+            Text('本批 $count 场，预计 ${match['ap'] * count} AP', style: strong),
+            if (runs > 999) Text('每批最多 999 场，余下的场次需另行规划。', style: caption),
+            const Text(
+              '只将关卡和场数带入当前国服实例，替换原全自动周回草稿。使用当前实例的 BOX，须重新设置自然 AP 上限并预检。',
+            ),
+            footer(ctx, '确认带入草稿', () => Navigator.pop(ctx, match)),
+          ]);
+        },
+      ),
+    );
+    if (!mounted || stage == null || ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    if (w != m.workspace ||
+        scope != w.draftScope ||
+        revision != data?['revision']) {
+      toast(context, '账号或规划已变化，请重新核对。');
+      return;
+    }
+    Navigator.pop(context, (stage: stage, count: count, scope: scope));
+  }
+
   Widget routeTile(Json row) => Padding(
     padding: const EdgeInsets.all(12),
     child: Column(
@@ -611,6 +678,18 @@ class _PlannerState extends State<_Planner> {
           '关卡 ${row['questId']}   ·   ${row['ap']} AP / 次   ·   约 ${row['runs']} 次',
           style: caption,
         ),
+        flow([
+          if (widget.canDraft && row['questId'] is int && row['runs'] > 0)
+            action(
+              '带入全自动周回',
+              busy ? null : () => suggest(row),
+              icon: Icons.repeat,
+            ),
+          TextButton(
+            onPressed: () => copyText(context, "${row['questId']}"),
+            child: const Text('复制关卡 ID'),
+          ),
+        ]),
       ],
     ),
   );
@@ -755,6 +834,23 @@ Widget _materials(Json row) => flow([
 String _summary(Json record) =>
     '再临 ${record['ascension']} · 技能 ${record['skills'].join('/')} · 追加 ${record['appendSkills'].join('/')}';
 
+Iterable<String> _extraChanges(
+  List<Json> extras,
+  Json current,
+  Json target,
+) sync* {
+  for (final e in extras) {
+    final key = e['key'];
+    if (current[key] == target[key]) continue;
+    String value(dynamic n) {
+      if (e['max'] == 1 && e['min'] == 0) return n == 1 ? '已解锁' : '未解锁';
+      return '$n';
+    }
+
+    yield '${e['label']}   ${value(current[key])} → ${value(target[key])}';
+  }
+}
+
 Future<Json?> _editGrowth(BuildContext context, Json row) {
   final current = copyJson(row['current']);
   final target = copyJson(row['target']);
@@ -842,12 +938,8 @@ Future<Json?> _editGrowth(BuildContext context, Json row) {
       _band([
         Text('当前   ${_summary(current)}', style: caption),
         Text('目标   ${_summary(target)}', style: strong.copyWith(color: sea)),
-        for (final e in extras)
-          if (current[e['key']] != target[e['key']])
-            Text(
-              '${e['label']}   ${current[e['key']]} → ${target[e['key']]}',
-              style: caption,
-            ),
+        for (final change in _extraChanges(extras, current, target))
+          Text(change, style: caption),
       ]),
       flow([
         for (final active in [false, true])

@@ -8,6 +8,8 @@ import 'package:maafgo_enhanced/widgets.dart';
 class _Api implements Gateway {
   final calls = <(String, Json)>[];
   bool mismatch = false;
+  bool failedRead = false;
+  Json state = {};
   final Json frame = {
     'observedAt': 1768800450,
     'samplingMs': 38,
@@ -97,12 +99,14 @@ class _Api implements Gateway {
     calls.add((method, args));
     switch (method) {
       case 'battle_state':
+        if (failedRead) throw const FormatException('模拟读取失败');
         return {
           'available': true,
           'stale': true,
           'status': 'stopped',
           'sample': frame,
           'runId': 'run-1',
+          ...state,
         };
       case 'capture_battle':
         return {
@@ -309,7 +313,87 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets(
+    'A failed poll keeps the last sample as history until a fresh read',
+    (t) async {
+      workspace.device.addAll({'status': 'running', 'runId': 'run-1'});
+      api.state = {
+        'status': 'running',
+        'stale': false,
+        'latest': true,
+        'ageSeconds': 1,
+      };
+      await start(t);
+      api.failedRead = true;
+      await t.pump(const Duration(seconds: 3));
+      await t.pump();
+      expect(find.textContaining('刷新失败'), findsOneWidget);
+      expect(find.text('历史采样'), findsOneWidget);
+      expect(find.text('HP  12345'), findsOneWidget);
+      api.failedRead = false;
+      await t.pump(const Duration(seconds: 3));
+      await t.pump();
+      expect(find.text('最新采样'), findsOneWidget);
+      await _click(t, '任务中自动刷新');
+      workspace.progress = {
+        'runId': 'run-1',
+        'progress': {'observedAt': 1768800451},
+      };
+      await t.pump(const Duration(seconds: 1));
+      expect(find.textContaining('任务已有更新的采样'), findsOneWidget);
+      expect(find.text('历史采样'), findsOneWidget);
+      expect(api.calls.every((call) => call.$1 == 'battle_state'), isTrue);
+    },
+  );
+
   for (final width in [360.0, 1080.0]) {
+    testWidgets('Paused sampling ages locally and tracks the task at $width', (
+      t,
+    ) async {
+      workspace.device.addAll({'status': 'running', 'runId': 'run-1'});
+      api.state = {
+        'status': 'running',
+        'stale': false,
+        'latest': true,
+        'ageSeconds': 8.5,
+      };
+      await start(t, width: width);
+      expect(find.text('最新采样'), findsOneWidget);
+      await _click(t, '任务中自动刷新');
+      expect(find.text('已暂停刷新'), findsOneWidget);
+      expect(find.text('最新采样'), findsNothing);
+      await t.pump(const Duration(seconds: 4));
+      expect(find.text('历史采样'), findsOneWidget);
+      expect(find.textContaining('已超过有效期'), findsOneWidget);
+      expect(find.text('12.5 秒'), findsOneWidget);
+      expect(api.calls, hasLength(1));
+      api.state['ageSeconds'] = 0;
+      await t.ensureVisible(find.byTooltip('刷新任务采样'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('刷新任务采样'));
+      await t.pumpAndSettle();
+      expect(find.text('已暂停刷新'), findsOneWidget);
+      expect(find.textContaining('已超过有效期'), findsNothing);
+      workspace.device['status'] = 'completed';
+      await t.pump(const Duration(seconds: 1));
+      expect(find.textContaining('任务已结束'), findsOneWidget);
+      workspace.device.addAll({'status': 'running', 'runId': 'run-2'});
+      await t.pump(const Duration(seconds: 2));
+      expect(find.textContaining('任务已切换'), findsOneWidget);
+      expect(find.text('历史采样'), findsOneWidget);
+      expect(find.text('HP  12345'), findsOneWidget);
+      expect(api.calls, hasLength(2));
+      api.state['runId'] = 'run-2';
+      await _click(t, '任务中自动刷新');
+      expect(find.text('最新采样'), findsOneWidget);
+      expect(find.textContaining('已暂停刷新'), findsNothing);
+      api.state['stale'] = true;
+      await t.pump(const Duration(seconds: 3));
+      await t.pump();
+      expect(find.text('历史采样'), findsOneWidget);
+      expect(api.calls.every((call) => call.$1 == 'battle_state'), isTrue);
+      expect(t.takeException(), isNull);
+    });
     testWidgets(
       'Existing samples keep slot numbers and zero values at $width',
       (t) async {

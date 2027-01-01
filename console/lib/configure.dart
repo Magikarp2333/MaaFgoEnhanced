@@ -10,6 +10,7 @@ import 'workshop/panels.dart';
 import 'resources.dart';
 import 'run_counter.dart';
 import 'session.dart';
+import 'stage_picker.dart';
 import 'tasks.dart';
 import 'widgets.dart';
 
@@ -55,6 +56,19 @@ class Configure extends StatefulWidget {
 class _ConfigureState extends State<Configure> {
   Workspace get w => widget.workspace;
   Draft get draft => w.draft;
+
+  Future<void> chooseRotation() async {
+    final source = w;
+    final chosen = await chooseFarmStage(context, w, daily: false);
+    if (!mounted ||
+        chosen == null ||
+        source != w ||
+        draft.task != Task.rotate ||
+        widget.preview == null) {
+      return;
+    }
+    setState(() => setRotationStage(w, chosen));
+  }
 
   @override
   void dispose() {
@@ -283,23 +297,43 @@ class _ConfigureState extends State<Configure> {
         ],
         if (task.hasBudget) ...[
           gap,
-          Row(
-            children: [
-              if (task == Task.rotate) ...[
-                Expanded(
-                  child: number('关卡 ID', draft.quest, (v) => draft.quest = v),
+          if (task == Task.rotate) ...[
+            if (w.api is WorkshopGateway)
+              flow([
+                action(
+                  '手动选关',
+                  widget.preview == null ? null : chooseRotation,
+                  icon: Icons.search,
                 ),
-                space,
-              ],
-              Expanded(
-                child: number(
-                  '自然 AP 上限',
-                  draft.budget,
-                  (v) => draft.budget = v,
-                ),
+                if (draft.selectedStage != null)
+                  TextButton(
+                    onPressed: widget.preview == null
+                        ? null
+                        : () => setState(() => setRotationStage(w, null)),
+                    child: const Text('输入 ID'),
+                  ),
+              ]),
+            if (draft.selectedStage case final Json stage)
+              ListTile(
+                title: Text(stage['name'], style: strong),
+                subtitle: Text(stageLine(stage), style: caption),
+                trailing: const Icon(Icons.expand_more),
+                onTap: widget.preview == null ? null : chooseRotation,
+              )
+            else
+              number(
+                '关卡 ID',
+                draft.quest,
+                (v) => setState(() => setRotationStage(w, null, typed: v)),
               ),
-            ],
-          ),
+            gap,
+            FarmBudget(
+              draft,
+              enabled: widget.preview != null,
+              onEdit: () => setState(() {}),
+            ),
+          ] else
+            number('自然 AP 上限', draft.budget, (v) => draft.budget = v),
           gap,
           selector(
             '满绊处理',
@@ -374,6 +408,7 @@ class _ConfigureState extends State<Configure> {
           child: FilledButton.icon(
             onPressed:
                 widget.preview == null ||
+                    (task == Task.rotate && draft.budgetIssue != null) ||
                     !picking &&
                         task.hasCount &&
                         !(exchange?.valid ?? draft.target.valid)
@@ -434,8 +469,9 @@ String? repeatSummary(Json step) {
       final key = o['苹果优先级$i'];
       if (key == 'none' || !fruit.containsKey(key)) continue;
       if (apple == 'limited') {
-        final n = o['本次苹果使用上限']?['limit_$key'];
-        if (n is int && n > 0) ordered.add('${fruit[key]}最多 $n 个');
+        final raw = o['本次苹果使用上限']?['limit_$key'];
+        final n = int.tryParse('$raw') ?? 0;
+        if (n > 0) ordered.add('${fruit[key]}最多 $n 个');
       } else {
         ordered.add(fruit[key]!);
       }

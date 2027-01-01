@@ -4,80 +4,11 @@ import 'current_quest.dart';
 import 'run_counter.dart';
 import 'schema_form.dart';
 import 'session.dart';
+import 'stage_picker.dart';
 import 'tasks.dart';
 import 'widgets.dart';
 import 'workshop/fields.dart';
 import 'workshop/panels.dart';
-
-String _stageLine(Json stage) => [
-  if (stage['detail'] == null && stage['chapter'] != null) stage['chapter'],
-  questSummary(stage),
-  'ID ${stage['questId']}',
-  if (stage['stormPods'] == 1) '每场 1 个风暴罐',
-].join('  ·  ');
-
-Future<Json?> _chooseStage(BuildContext context, Workspace w) {
-  final api = w.api as WorkshopGateway;
-  Future<Json> load() => api.workshop(w.device, 'farmStages', {});
-  Future<Json>? result;
-  var query = '';
-  return sheet<Json>(
-    context,
-    '选择周回关卡',
-    (ctx, update) => stack([
-      TextField(
-        autofocus: true,
-        decoration: const InputDecoration(
-          labelText: '按章节、关卡名或 ID 搜索',
-          prefixIcon: Icon(Icons.search),
-        ),
-        onChanged: (s) => update(() => query = s.trim().toLowerCase()),
-      ),
-      FutureBuilder<Json>(
-        future: result ??= load(),
-        builder: (_, snapshot) {
-          if (snapshot.hasError) {
-            return stack([
-              Text(message(snapshot.error!), style: caption),
-              action('重新加载', () => update(() => result = load())),
-            ]);
-          }
-          if (!snapshot.hasData) return const LinearProgressIndicator();
-          final matches = rows(snapshot.data!['stages']).where((s) {
-            if (s['questId'] is! int ||
-                s['questId'] <= 0 ||
-                s['phase'] is! int ||
-                s['phase'] <= 0 ||
-                s['name'] is! String) {
-              return false;
-            }
-            return '${s['name']} ${_stageLine(s)}'.toLowerCase().contains(
-              query,
-            );
-          }).toList();
-          if (matches.isEmpty) return const Text('没有找到可周回的关卡。');
-          return SizedBox(
-            height: 360,
-            child: ListView.builder(
-              key: ValueKey(query),
-              itemCount: matches.length,
-              itemBuilder: (_, i) {
-                final row = matches[i];
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(row['name'], style: strong),
-                  subtitle: Text(_stageLine(row), style: caption),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => Navigator.pop(ctx, row),
-                );
-              },
-            ),
-          );
-        },
-      ),
-    ]),
-  );
-}
 
 class AutoFarm extends StatefulWidget {
   const AutoFarm(
@@ -101,7 +32,6 @@ class _AutoFarmState extends State<AutoFarm> {
   Draft get draft => w.draft;
   AutoFarmDraft get farm => draft.autoFarm;
   bool get enabled => widget.preview != null;
-  int budgetRevision = 0;
 
   @override
   void initState() {
@@ -169,13 +99,13 @@ class _AutoFarmState extends State<AutoFarm> {
 
   Future<void> choose() async {
     final scope = w.draftScope;
-    final selected = await _chooseStage(context, w);
+    final selected = await chooseFarmStage(context, w);
     if (!mounted || selected == null || scope != w.draftScope || !enabled) {
       return;
     }
     setState(() {
       farm.recognize = false;
-      farm.select(selected);
+      farm.chooseStage(selected);
     });
   }
 
@@ -198,13 +128,7 @@ class _AutoFarmState extends State<AutoFarm> {
   Widget build(BuildContext context) {
     final stage = farm.stage;
     final byId = !farm.recognize && stage == null;
-    final ap = int.tryParse(draft.budget, radix: 10) ?? 0;
-    final total = stage?['ap'] is int && draft.target.valid
-        ? (stage!['ap'] as int) * draft.count
-        : null;
-    final issue =
-        farm.issue ??
-        (ap < 1 || ap > 99999 ? '自然 AP 上限应在 1 到 99999 之间。' : null);
+    final issue = farm.issue;
     return stack([
       Text('优先使用当前国服账号已导入的登录抓包，自动配队、选助战并连续出击。仅使用自然 AP。', style: caption),
       if (w.inventory['account'] == null ||
@@ -254,7 +178,7 @@ class _AutoFarmState extends State<AutoFarm> {
           key: ValueKey(w.draftScope),
           enabled: enabled,
           onMatch: (result) {
-            if (farm.recognize) setState(() => farm.select(result));
+            if (farm.recognize) setState(() => farm.chooseStage(result));
           },
           onPlan: widget.onPlan == null
               ? null
@@ -274,7 +198,7 @@ class _AutoFarmState extends State<AutoFarm> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(stage['name'], style: strong),
-                    Text(_stageLine(stage), style: caption),
+                    Text(stageLine(stage), style: caption),
                   ],
                 ),
               ),
@@ -297,11 +221,15 @@ class _AutoFarmState extends State<AutoFarm> {
             ChoiceChip(
               label: Text(e.value),
               selected: farm.strategy == e.key,
-              onSelected: enabled
+              onSelected: enabled && farm.supports(e.key)
                   ? (_) => setState(() => farm.strategy = e.key)
                   : null,
             ),
         ]),
+        if (farm.daily)
+          Text('日常本仅支持通用挂机。', style: caption)
+        else if (farm.grand)
+          Text('冠位本请选择效率优先或羁绊优先，需要 Laplace 回放。', style: caption),
         Text(switch (farm.strategy) {
           'speed' => '用 Laplace 试算，优先选择换人和操作少的队伍。支持自由本、冠位本。',
           'bond' => '用 Laplace 试算，优先提高本批的有效羁绊收益。支持自由本、冠位本。',
@@ -311,29 +239,7 @@ class _AutoFarmState extends State<AutoFarm> {
           target: draft.target,
           onChanged: (value) => setState(() => draft.countText = value),
         ),
-        input(
-          '自然 AP 上限',
-          draft.budget,
-          (s) => draft.budget = s,
-          key: ValueKey(('ap', budgetRevision)),
-        ),
-        if (total != null)
-          flow([
-            Text(
-              '本批预计消耗 $total AP',
-              style: strong.copyWith(color: ap < total ? amber : sea),
-            ),
-            if (ap < total && total <= 99999)
-              TextButton(
-                onPressed: !enabled
-                    ? null
-                    : () => setState(() {
-                        draft.budget = '$total';
-                        budgetRevision++;
-                      }),
-                child: Text('上限设为 $total AP'),
-              ),
-          ]),
+        FarmBudget(draft, enabled: enabled, onEdit: () => setState(() {})),
         if (farm.canUsePods && (byId || farm.grand)) ...[
           input(
             '风暴罐上限',
@@ -383,7 +289,8 @@ class _AutoFarmState extends State<AutoFarm> {
         if (issue != null) Text(issue, style: caption.copyWith(color: amber)),
         Text(Task.autoFarm.hint, style: strong),
         FilledButton.icon(
-          onPressed: issue == null && draft.target.valid
+          onPressed:
+              issue == null && draft.target.valid && draft.budgetIssue == null
               ? widget.preview
               : null,
           icon: const Icon(Icons.fact_check_outlined),
@@ -391,6 +298,69 @@ class _AutoFarmState extends State<AutoFarm> {
         ),
       ],
     ]);
+  }
+}
+
+class FarmBudget extends StatefulWidget {
+  const FarmBudget(
+    this.draft, {
+    required this.enabled,
+    required this.onEdit,
+    super.key,
+  });
+  final Draft draft;
+  final bool enabled;
+  final VoidCallback onEdit;
+
+  @override
+  State<FarmBudget> createState() => _FarmBudgetState();
+}
+
+class _FarmBudgetState extends State<FarmBudget> {
+  int revision = 0;
+
+  void change(String text) {
+    widget.draft.budget = text.trim();
+    widget.onEdit();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final draft = widget.draft;
+    final total = draft.requiredAP;
+    final issue = draft.budgetIssue;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextFormField(
+          key: ValueKey(('ap', revision)),
+          initialValue: draft.budget,
+          selectAllOnFocus: true,
+          enabled: widget.enabled,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(labelText: '自然 AP 上限'),
+          onChanged: change,
+        ),
+        if (total != null)
+          flow([
+            Text(
+              '${draft.selectedStage!['ap']} AP × ${draft.count} 场 = $total AP',
+              style: strong.copyWith(color: issue == null ? sea : amber),
+            ),
+            if (issue != null && total <= 99999)
+              TextButton(
+                onPressed: !widget.enabled
+                    ? null
+                    : () {
+                        revision++;
+                        change('$total');
+                      },
+                child: Text('上限设为 $total AP'),
+              ),
+          ]),
+        if (issue != null) Text(issue, style: caption.copyWith(color: amber)),
+      ],
+    );
   }
 }
 
@@ -410,7 +380,7 @@ Widget autoFarmSummary(Json validation, Json options) {
       Text(farmStrategies[strategy] ?? '全自动周回', style: strong),
       if (stage != null) ...[
         Text(stage['name'] ?? '关卡 ${options['questId']}', style: strong),
-        Text(_stageLine(stage), style: caption),
+        Text(stageLine(stage), style: caption),
       ] else
         Text('关卡 ID ${options['questId']}'),
       if (source != null) Text('BOX 来源 · $source'),

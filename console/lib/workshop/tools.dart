@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../components.dart';
 import '../current_quest.dart';
+import '../stage_picker.dart';
 import '../session.dart';
 import '../tasks.dart';
 import '../widgets.dart';
@@ -191,10 +192,91 @@ Future<void> rotation(
   final ids = List<int>.from(cfg['servantIds'] ?? []);
   final previous = <List<int>>[];
   void remember() => previous.add(List.of(ids));
-  final slots = List<int>.from(cfg['slots'] ?? [1, 2, 3, 4, 5, 6]);
+  final party = members(model.document);
+  final flexible = party.every((m) => !identified(m) || isSupport(m));
+  final eligible = [
+    for (final (i, m) in party.indexed)
+      if (!isSupport(m) && (flexible || identified(m))) i + 1,
+  ];
+  final slots = List<int>.from(cfg['slots'] ?? eligible)
+      .where(eligible.contains)
+      .toSet();
   final cat = model.catalog!;
   final ok = await sheet<bool>(context, '满绊换人', (ctx, update) {
     final enabled = cfg['enabled'] == true;
+    Widget slotTile(int i) {
+      final m = party[i];
+      final slot = i + 1;
+      final allowed = eligible.contains(slot);
+      final selected = slots.contains(slot);
+      final note = isSupport(m)
+          ? '助战 · 跳过'
+          : !allowed
+          ? '空位 · 跳过'
+          : identified(m)
+          ? cat.member(m)
+          : '待编队';
+      return Expanded(
+        child: Tooltip(
+          message: '$slot 号位 · ${isSupport(m) ? cat.member(m) : note}',
+          child: Tile(
+            key: ValueKey('rotation-slot-$slot'),
+            padding: 5,
+            border: true,
+            selected: selected,
+            color: !allowed ? sky : null,
+            tap: allowed
+                ? () => update(() {
+                    if (!slots.remove(slot)) slots.add(slot);
+                  })
+                : null,
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      !allowed
+                          ? Icons.block
+                          : selected
+                          ? Icons.check_circle
+                          : Icons.radio_button_unchecked,
+                      color: selected ? sea : muted,
+                      size: 16,
+                    ),
+                    Flexible(
+                      child: Text(
+                        ' $slot 号位',
+                        style: caption,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Portrait(model.workspace.api, m?['svtId'], size: 40),
+                if (isSupport(m) && identified(m))
+                  Text(
+                    cat.member(m),
+                    style: caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                Text(
+                  note,
+                  style: allowed ? strong : caption,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     final ready =
         !enabled ||
         ((cfg['replaceMax'] == true || cfg['replaceNine'] == true) &&
@@ -215,24 +297,46 @@ Future<void> rotation(
             cfg['replaceNine'] == true,
             (v) => update(() => cfg['replaceNine'] = v),
           ),
-          Text('参与轮换的位置，助战自动跳过', style: caption),
-          Wrap(
-            spacing: 6,
-            children: [
-              for (int i = 1; i <= 6; i++)
-                FilterChip(
-                  label: Text('$i'),
-                  selected: slots.contains(i),
-                  onSelected: (v) => update(() {
-                    if (v) {
-                      slots.add(i);
-                    } else {
-                      slots.remove(i);
-                    }
-                  }),
-                ),
-            ],
+          Text('参与轮换的位置', style: strong),
+          Text(
+            flexible
+                ? '尚未指定自有从者，可先选位置。实际轮换时跳过助战和空位。'
+                : '点选参与轮换的自有从者，助战和空位自动跳过。',
+            style: caption,
           ),
+          flow([
+            action(
+              '只换后排',
+              eligible.any((n) => n > 3)
+                  ? () => update(
+                      () => slots
+                        ..clear()
+                        ..addAll(eligible.where((n) => n > 3)),
+                    )
+                  : null,
+            ),
+            action(
+              '全选可换位置',
+              () => update(
+                () => slots
+                  ..clear()
+                  ..addAll(eligible),
+              ),
+            ),
+          ]),
+          for (final start in [0, 3]) ...[
+            Text(start == 0 ? '前排' : '后排', style: caption),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                slotTile(start),
+                space,
+                slotTile(start + 1),
+                space,
+                slotTile(start + 2),
+              ],
+            ),
+          ],
           gap,
           Text('按添加顺序选择替补，点名字可调整顺序。', style: strong),
           flow([
@@ -276,29 +380,43 @@ Future<void> rotation(
             spacing: 6,
             runSpacing: 4,
             children: [
-              for (final id in ids)
+              for (final (index, id) in ids.indexed)
                 InputChip(
-                  label: Text(cat.member({'svtId': id})),
+                  avatar: Portrait(model.workspace.api, id, size: 22),
+                  label: Text(
+                    '${index + 1} · ${cat.member({'svtId': id})}',
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   onPressed: () async {
-                    final i = ids.indexOf(id);
                     final dest = await sheet<int>(
                       ctx,
                       '移动至第几位',
-                      (c, _) => flow([
-                        for (int j = 0; j < ids.length; j++)
-                          action('${j + 1}', () => Navigator.pop(c, j)),
-                      ]),
+                      (c, _) => ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 440),
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: ids.length,
+                          itemBuilder: (_, i) => ListTile(
+                            leading: Portrait(model.workspace.api, ids[i]),
+                            title: Text(
+                              '${i + 1} · ${cat.member({'svtId': ids[i]})}',
+                            ),
+                            selected: i == index,
+                            onTap: () => Navigator.pop(c, i),
+                          ),
+                        ),
+                      ),
                     );
-                    if (ctx.mounted && dest != null) {
+                    if (ctx.mounted && dest != null && dest != index) {
                       update(() {
                         remember();
-                        ids.insert(dest, ids.removeAt(i));
+                        ids.insert(dest, ids.removeAt(index));
                       });
                     }
                   },
                   onDeleted: () => update(() {
                     remember();
-                    ids.remove(id);
+                    ids.removeAt(index);
                   }),
                 ),
               ActionChip(
@@ -335,7 +453,11 @@ Future<void> rotation(
   });
   if (ok == true && context.mounted) {
     apply(
-      (d) => d['maaBondRotation'] = {...cfg, 'slots': slots, 'servantIds': ids},
+      (d) => d['maaBondRotation'] = {
+        ...cfg,
+        'slots': slots.toList()..sort(),
+        'servantIds': ids,
+      },
     );
   }
 }
@@ -694,6 +816,26 @@ Future<Json?> farmTeam(
   WorkshopModel model, {
   Json? step,
 }) async {
+  while (context.mounted) {
+    var retry = false;
+    final request = await _farmAttempt(
+      context,
+      model,
+      step,
+      () => retry = true,
+    );
+    if (!retry) return request;
+  }
+  return null;
+}
+
+// Each attempt starts with fresh permission, quest recognition and enemy data.
+Future<Json?> _farmAttempt(
+  BuildContext context,
+  WorkshopModel model,
+  Json? step,
+  VoidCallback retry,
+) async {
   final grandClasses = {
     '': '按关卡自动识别',
     ...standardClassNames,
@@ -711,6 +853,8 @@ Future<Json?> farmTeam(
   Json? prepared;
   int phase = step?['phase'] ?? 1, quest = step?['questId'] ?? 0;
   final scan = step == null && canReadQuest(model.workspace);
+  Json? selectedStage;
+  int stageRevision = 0;
   Json? detected = step?['status'] == 'matched' ? step : null;
   bool manual = !scan && detected == null;
   final w = model.workspace;
@@ -741,7 +885,7 @@ Future<Json?> farmTeam(
     if (step != null && step['runs'] != draft['sourceRuns']) {
       cfg['count'] = step['runs'] ?? 1;
     }
-    if (step == null && draft['manual'] == true) {
+    if (detected == null && draft['manual'] == true) {
       manual = true;
       quest = draft['quest'];
       phase = draft['phase'];
@@ -758,6 +902,7 @@ Future<Json?> farmTeam(
   }
 
   void useDetected(Json? result) {
+    selectedStage = null;
     detected = result;
     quest = result?['questId'] ?? 0;
     phase = result?['phase'] ?? 1;
@@ -787,6 +932,25 @@ Future<Json?> farmTeam(
             label: const Text('Chaldea 与 Laplace'),
           ),
         gap,
+        if (step == null && model.native && w.device['layer'] == 'cn') ...[
+          action('手动选关', () async {
+            final row = await chooseFarmStage(ctx, w, daily: false);
+            if (!ctx.mounted || row == null || w.draftScope != scope) return;
+            update(() {
+              manual = true;
+              useDetected(null);
+              selectedStage = row;
+              quest = row['questId'];
+              phase = row['phase'];
+              stageRevision++;
+            });
+          }, icon: Icons.search),
+          if (selectedStage != null) ...[
+            Text(selectedStage!['name'], style: strong),
+            Text(stageLine(selectedStage!), style: caption),
+          ],
+          gap,
+        ],
         if (scan) ...[
           if (!manual)
             CurrentQuest(
@@ -820,8 +984,10 @@ Future<Json?> farmTeam(
                 quest == 0 ? null : quest,
                 (n) => update(() {
                   quest = n ?? 0;
+                  selectedStage = null;
                   invalidate();
                 }),
+                key: ValueKey(('farm-stage', stageRevision)),
                 width: 172,
                 length: 10,
               ),
@@ -831,8 +997,10 @@ Future<Json?> farmTeam(
                 phase,
                 (n) => update(() {
                   phase = n ?? 0;
+                  selectedStage = null;
                   invalidate();
                 }),
+                key: ValueKey(('farm-phase', stageRevision)),
               ),
             digits(
               'COST 上限',
@@ -992,22 +1160,30 @@ Future<Json?> farmTeam(
   );
   if (scope != w.draftScope) return null;
   w.transientForms.remove(draftKey);
-  if (ok == null && jsonEncode(inputs()) != initial) {
-    w.transientForms[draftKey] = {...inputs(), 'sourceRuns': step?['runs']};
+  if (ok != false && jsonEncode(inputs()) != initial) {
+    w.transientForms[draftKey] = copyJson({
+      ...inputs(),
+      'sourceRuns': step?['runs'],
+    });
   }
   if (prepared != null) return prepared;
   if (ok != true || !context.mounted) return null;
-  var result = await w.call('farm_search', {
-    'questId': quest,
-    'phase': phase,
-    'options': {
-      ...cfg,
-      if (info?['grandClass'] != null) 'grandBondMode': grandBondMode,
-    },
-  });
+  Json result;
+  try {
+    result = await w.call('farm_search', {
+      'questId': quest,
+      'phase': phase,
+      'options': {
+        ...cfg,
+        if (info?['grandClass'] != null) 'grandBondMode': grandBondMode,
+      },
+    });
+  } catch (e) {
+    result = {'status': 'failed', 'message': message(e)};
+  }
   final request = {'searchId': result['searchId']};
-  if (!context.mounted) {
-    await w.call('farm_cancel', request);
+  if (!context.mounted || scope != w.draftScope) {
+    if (result['status'] == 'running') await w.call('farm_cancel', request);
     return null;
   }
   var closed = false;
@@ -1081,8 +1257,11 @@ Future<Json?> farmTeam(
                   style: strong,
                 ),
                 Text(guidance(value), style: caption),
-              ] else
+              ] else ...[
                 Text(value['message'] ?? '未找到可用队伍'),
+                if (value['status'] == 'failed')
+                  Text('可修改条件后重新搜索。联网许可和敌方资料需重新确认。', style: caption),
+              ],
             ],
           ),
         ),
@@ -1091,6 +1270,11 @@ Future<Json?> farmTeam(
             onPressed: () => Navigator.pop(ctx),
             child: Text(value['status'] == 'running' ? '取消搜索' : '关闭'),
           ),
+          if (value['status'] == 'failed')
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'retry'),
+              child: const Text('修改条件重试'),
+            ),
           if (canSave(value) && isGrand(value))
             OutlinedButton(
               onPressed: () => Navigator.pop(ctx, 'rotate'),
@@ -1122,6 +1306,12 @@ Future<Json?> farmTeam(
       }
     }
     final choice = await answer;
+    if (!context.mounted || scope != w.draftScope) return null;
+    if (choice == 'retry') {
+      retry();
+      return null;
+    }
+    if (result['status'] == 'ready') w.transientForms.remove(draftKey);
     if (choice == 'rotate' &&
         canSave(result) &&
         isGrand(result) &&

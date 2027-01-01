@@ -4,6 +4,7 @@ import com.aliothmoon.maafw.domain.ConfiguredTask
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.i18n.uiTextFromProject
 import com.aliothmoon.maafw.project.MAX_BATTLE_PLAN_BYTES
+import com.aliothmoon.maafw.project.FarmCapture
 import com.aliothmoon.maafw.project.BattlePlanImport.Companion.readLimited
 import java.io.File
 import java.io.ByteArrayOutputStream
@@ -64,11 +65,17 @@ private fun RuntimeTask.refillSummary(settings: Map<String, JsonElement>, apples
     }
 }
 
-internal data class Admission(val plan: RunPlan, val batch: Batch? = null, val stop: RunLaunchResult? = null)
+internal data class Admission(
+    val plan: RunPlan, val batch: Batch? = null, val stop: RunLaunchResult? = null,
+    val clearProgress: Set<TaskKey> = emptySet(),
+)
 
 /** Checked inside RunLauncher's gate. A dialog response can consume only its own immutable snapshot. */
-internal class TaskAdmission(private val piRoot: () -> File) {
-    private data class Review(val plan: RunPlan, val task: ConfiguredTask, val digest: String?, val trigger: RunTrigger)
+internal class TaskAdmission(private val drafts: TaskDrafts = TaskDrafts(), private val piRoot: () -> File) {
+    private data class Review(
+        val plan: RunPlan, val task: ConfiguredTask, val digest: String?, val trigger: RunTrigger,
+        val previousReceipt: String?,
+    )
     private data class Pending(val review: Review, val token: ConfirmToken, val created: Long)
     private var pending: Pending? = null
 
@@ -88,8 +95,21 @@ internal class TaskAdmission(private val piRoot: () -> File) {
         val fixed = plan.tasks.any { it.taskName == GRAND }
         val autoFarm = plan.tasks.any { it.taskName == AUTO_FARM }
         val big = selected.any { it.largeGoal() != null }
-        if (!fixed && !big && !autoFarm) {
-            return if (returning) reject("任务已变更，请重新核对。") else Admission(plan)
+        val history = drafts.changes.value
+        val previous = if (trigger is RunTrigger.Schedule) emptyMap() else selected.mapNotNull { candidate ->
+            val key = config.taskKey(plan.runConfigurationId, candidate.instanceId)
+            history.batches[key]?.let { candidate to it }
+        }.toMap()
+        val pendingFill = previous.entries.firstOrNull { (candidate, batch) -> batch.matches(candidate) }
+        if (pendingFill != null) {
+            return reject(pendingFill.value.progress + "请在任务设置中填入剩余场数，或清除进度后重新开始。")
+        }
+        val resumed = previous.entries.firstOrNull { (candidate, batch) ->
+            batch.key in history.filled && batch.continued(candidate)
+        }?.value
+        val clear = previous.values.map { it.key }.toSet()
+        if (!fixed && !big && !autoFarm && resumed == null) {
+            return if (returning) reject("任务已变更，请重新核对。") else Admission(plan, clearProgress = clear)
         }
         val task = plan.tasks.singleOrNull()
         val entry = selected.singleOrNull()
@@ -100,27 +120,33 @@ internal class TaskAdmission(private val piRoot: () -> File) {
         if (autoFarm && (task.entry != AUTO_FARM || plan.resource.name != "B服(小米/应用宝服)" || big)) {
             return reject("请在国服单独启动全自动周回，每批 1 至 999 场。")
         }
+        val count = task.attach("原生自动战斗_多次入口")[COUNT]?.jsonPrimitive?.content
+        val budget = if (autoFarm) FarmBudget(
+            options["stage_label"]?.jsonPrimitive?.content, count, options["max_ap"]?.jsonPrimitive?.content,
+        ) else null
+        if (budget != null && !budget.ready) return reject(budget.message)
+        if (resumed != null && !big && count != resumed.remaining) return reject("未核实剩余场数，请重新检查任务。")
         val exchange = fixed && options["grand_mode"] == JsonPrimitive("exchange")
         if ((big || exchange || autoFarm) && trigger is RunTrigger.Schedule) {
             return reject("请通过应用或悬浮窗手动启动，逐批确认场次与物品上限。")
         }
         var payload: String? = null
         var digest: String? = null
+        var source = "同账号本机 BOX"
         if (autoFarm && options["capture_ref"] != JsonPrimitive("local")) {
             val key = (options["capture_ref"] as? JsonPrimitive)?.content.orEmpty()
             if (!key.matches(Regex("[a-f0-9]{64}"))) return reject("请导入国服登录抓包 JSON。")
             try {
-                payload = withContext(Dispatchers.IO) {
-                    val path = File(piRoot().canonicalFile, "config/Farm/Android/$key.json")
-                    require(path.canonicalFile == path.absoluteFile)
-                    val raw = path.inputStream().use { it.readLimited(MAX_BATTLE_PLAN_BYTES) }
-                    require(MessageDigest.getInstance("SHA-256").digest(raw).joinToString("") { "%02x".format(it) } == key)
+                val capture = withContext(Dispatchers.IO) {
+                    val snapshot = FarmCapture.readVerified(piRoot(), key)
                     val output = ByteArrayOutputStream()
-                    GZIPOutputStream(output).use { it.write(raw) }
+                    GZIPOutputStream(output).use { it.write(snapshot.bytes) }
                     val encoded = "data=G" + Base64.getUrlEncoder().withoutPadding().encodeToString(output.toByteArray())
                     require(encoded.length <= 256 * 1024)
-                    encoded
+                    encoded to snapshot.label
                 }
+                payload = capture.first
+                source = capture.second
                 digest = key
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -171,10 +197,11 @@ internal class TaskAdmission(private val piRoot: () -> File) {
             if (task.attach("原生自动战斗_多次入口")[COUNT] != JsonPrimitive(999)) {
                 return reject("没有核实本批场次，请检查周回设置。")
             }
-            Batch(config.taskKey(plan.runConfigurationId, entry.instanceId), entry, UUID.randomUUID().toString())
+            Batch(config.taskKey(plan.runConfigurationId, entry.instanceId), entry, UUID.randomUUID().toString(),
+                resumed?.total ?: requireNotNull(entry.largeGoal()))
         } else null
-        if (batch != null || grant != null || returning || autoFarm) {
-            val review = Review(plan, entry, digest, trigger)
+        if (batch != null || grant != null || returning || autoFarm || resumed != null) {
+            val review = Review(plan, entry, digest, trigger, previous[entry]?.receipt)
             if (returning) {
                 if (old == null || old.token !in acknowledged || old.review != review ||
                     System.nanoTime() - old.created !in 0L..120_000_000_000L
@@ -184,21 +211,22 @@ internal class TaskAdmission(private val piRoot: () -> File) {
                 pending = Pending(review, token, System.nanoTime())
                 val prompt = buildString {
                     appendLine(task.label)
+                    if (batch != null || resumed != null) {
+                        appendLine("本批最多 $count 场，总目标 " + (batch?.total ?: resumed?.total) + " 场。")
+                        appendLine("已完成 " + (resumed?.completed ?: "0") + " 场，本批全部完成后剩余 " +
+                            (batch?.remaining ?: "0") + " 场。")
+                        if (batch != null) appendLine("下一批需要重新确认。")
+                    }
                     if (exchange) {
                         appendLine("本次最多兑换 $limit 个风暴罐，将消耗最多 ${limit * 10} 个绿方块。")
                         appendLine("最多 ${9 + limit} 场。先使用已有库存（最多 9 个），清零后每批最多兑换 9 个。")
                     }
                     if (autoFarm) {
-                        val count = task.attach("原生自动战斗_多次入口")[COUNT]?.jsonPrimitive?.content
-                        val source = if (options["capture_ref"] == JsonPrimitive("local")) "同账号本机 BOX" else "登录抓包"
                         appendLine("${options["stage_label"]?.jsonPrimitive?.content}，共 $count 场。")
-                        appendLine("只用自然 AP，本批最多 ${options["max_ap"]} AP。")
-                        appendLine("按${source}自动配队并替换游戏当前队伍。满绊或无法核验时停止。")
+                        appendLine("只用自然 AP。" + requireNotNull(budget).message)
+                        appendLine("配队来源 · $source")
+                        appendLine("将替换游戏当前队伍。满绊或无法核验时停止。")
                     } else appendLine(task.refillSummary(refill, apples))
-                    if (batch != null) {
-                        appendLine("本批最多 999 场，总目标 ${entry.largeGoal()} 场。")
-                        appendLine("全部完成后可带入剩余 ${batch.remaining} 场，下一批需要重新确认。")
-                    }
                     if (fixed) appendLine("方案 $name")
                     append("只授权这一次，是否立即启动？")
                 }
@@ -216,7 +244,7 @@ internal class TaskAdmission(private val piRoot: () -> File) {
         val env = (plan.piEnv - GRANT - BATCH_ID).toMutableMap()
         if (grant != null) env[GRANT] = grant.toString()
         if (batch != null) env[BATCH_ID] = batch.receipt
-        return Admission(plan.copy(tasks = tasks, piEnv = env), batch)
+        return Admission(plan.copy(tasks = tasks, piEnv = env), batch, clearProgress = clear)
     }
 
     suspend fun completed(batch: Batch, result: ExecutionResult): Boolean = withContext(Dispatchers.IO) {

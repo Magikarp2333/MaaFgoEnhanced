@@ -134,7 +134,9 @@ class _MonitorState extends State<_Monitor> {
   Json? frame;
   String? error;
   bool busy = false, auto = true;
-  Timer? timer;
+  Timer? timer, ageTimer;
+  num? ageAtRead;
+  num? get age => ageAtRead == null ? null : ageAtRead! + (ageTimer?.tick ?? 0);
   late final book = WorkshopModel(w);
 
   @override
@@ -166,7 +168,63 @@ class _MonitorState extends State<_Monitor> {
   @override
   void dispose() {
     timer?.cancel();
+    ageTimer?.cancel();
     super.dispose();
+  }
+
+  // The host reports age at the time of its response. Keep counting locally
+  // even when auto-refresh is off, without probing the game or polling the host.
+  void showFrame(Json? value) {
+    ageTimer?.cancel();
+    ageTimer = null;
+    frame = value;
+    final reported = value?['ageSeconds'];
+    final observed = value?['sample']?['observedAt'];
+    ageAtRead = reported is num
+        ? reported
+        : observed is num
+        ? (DateTime.now().millisecondsSinceEpoch / 1000 - observed).clamp(
+            0,
+            double.infinity,
+          )
+        : null;
+    if (!archived && ageAtRead != null) {
+      ageTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (ModalRoute.of(context)?.isCurrent == true) setState(() {});
+      });
+    }
+  }
+
+  String? historyReason(LiveRun run) {
+    if (archived) return '已归档的采样仅供复盘。';
+    final device = w.device;
+    if (frame?['runId'] != null &&
+        device['runId'] != null &&
+        frame!['runId'] != device['runId']) {
+      return '任务已切换，以下是上一次任务的采样。';
+    }
+    if (run.stale || device['status'] == 'unreachable') {
+      return '当前任务状态待核实，以下是上次读取的采样。';
+    }
+    if (error != null) return '刷新失败，以下是上次读取的采样。';
+    if (!running(device) || run.ending || frame?['status'] != 'running') {
+      return '任务已结束或正在结束，以下采样仅供复盘。';
+    }
+    if (frame?['battleResult'] != null ||
+        run.data['progress']?['battleResult'] != null) {
+      return '该场战斗已结束，以下采样仅供复盘。';
+    }
+    if (age == null) return '无法核对采样时间，仅供复盘。';
+    if (age! > maxAge) return '采样已超过有效期，仅供复盘。';
+    final observed = frame?['sample']?['observedAt'];
+    final latest = run.data['progress']?['observedAt'];
+    if (observed is num && latest is num && latest > observed) {
+      return '任务已有更新的采样，以下是先前画面。';
+    }
+    if (frame?['stale'] == true || frame?['latest'] == false) {
+      return '采样已过期或当前场景已变化，仅供复盘。';
+    }
+    return null;
   }
 
   Future<void> read({bool background = false, bool capture = false}) async {
@@ -200,11 +258,13 @@ class _MonitorState extends State<_Monitor> {
         if (!capture) ...{'scene': scene, 'maxAgeSeconds': maxAge},
       });
       if (!mounted) return;
-      frame = value;
+      showFrame(value);
       error = null;
     } catch (e) {
       if (!mounted) return;
-      frame = null;
+      // A temporary polling error does not invalidate the last observation.
+      // Never show a previous scene for a failed manual scene change.
+      if (!background) showFrame(null);
       error = message(e);
     } finally {
       if (mounted) setState(() => busy = false);
@@ -273,13 +333,15 @@ class _MonitorState extends State<_Monitor> {
     final frame = this.frame, single = frame?['source'] == 'single_frame';
     final run = widget.run ?? LiveRun(w);
     final sample = frame?['sample'] as Json?;
-    final stale = frame?['stale'] == true || archived;
+    final reason = single || sample == null ? null : historyReason(run);
     final status = single
         ? '独立采样'
         : sample == null
         ? '暂无采样'
-        : stale
+        : reason != null
         ? '历史采样'
+        : !auto
+        ? '已暂停刷新'
         : '最新采样';
     return stack([
       Panel(
@@ -300,7 +362,7 @@ class _MonitorState extends State<_Monitor> {
               dot: true,
               color: sample == null
                   ? muted
-                  : single || stale
+                  : single || reason != null || !auto
                   ? amber
                   : good,
             ),
@@ -346,6 +408,11 @@ class _MonitorState extends State<_Monitor> {
                       },
               ),
           ]),
+          if (!auto && !archived)
+            Text(
+              '已暂停刷新。可手动刷新任务采样，或重新开启「任务中自动刷新」。',
+              style: caption.copyWith(color: amber),
+            ),
           if (busy && sample == null)
             const LinearProgressIndicator(minHeight: 2),
           if (error != null) _errorText(error!),
@@ -355,18 +422,15 @@ class _MonitorState extends State<_Monitor> {
                   _sceneNames[sample['state']?['scene']] ??
                   sample['state']?['scene'],
               '观察时间': _time(sample['observedAt']),
-              if (frame?['ageSeconds'] != null)
-                '读取时帧龄': _v(frame?['ageSeconds'], ' 秒'),
+              if (age != null)
+                archived ? '读取时帧龄' : '当前帧龄': '${age!.toStringAsFixed(1)} 秒',
               if (frame?['battleResult'] != null)
                 '战斗结果':
                     _sceneNames[frame?['battleResult']] ??
                     frame?['battleResult'],
             }),
-            if (stale && !single)
-              Text(
-                '采样已过期、任务已结束或当前场景已变化，仅供复盘。',
-                style: caption.copyWith(color: amber),
-              ),
+            if (reason != null)
+              Text(reason, style: caption.copyWith(color: amber)),
             if (single && frame?['recovery'] != null) ...[
               Text(
                 frame?['recovery']['restored'] == true ? '前排身份已核实' : '未沿用原前排身份',
@@ -404,7 +468,11 @@ class _MonitorState extends State<_Monitor> {
       if (sample == null && error == null && !busy)
         Panel(
           Blank(
-            archived ? '此记录没有所选场景的采样' : '暂无所选场景的采样。任务运行时会自动更新，也可在设备空闲时读取一帧。',
+            archived
+                ? '此记录没有所选场景的采样'
+                : !auto
+                ? '暂无所选场景的采样，请手动刷新任务采样。'
+                : '暂无所选场景的采样。任务运行时会自动更新，也可在设备空闲时读取一帧。',
             icon: Icons.monitor_heart_outlined,
           ),
         ),

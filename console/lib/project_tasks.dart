@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'jobs.dart';
 import 'project_fields.dart';
+import 'project_review.dart';
 import 'project_schema.dart';
 import 'session.dart';
 import 'tasks.dart';
@@ -163,8 +164,55 @@ class _ProjectTasksState extends State<ProjectTasks> {
     }
   }
 
+  Future<bool> review({int? copying}) async {
+    final gen = generation, scope = widget.workspace.draftScope;
+    final pending = widget.workspace.stepInputs;
+    final byName = {for (final task in tasks) task['name']: task};
+    final edits = [
+      for (final (i, step) in draft.indexed)
+        if ((copying == null || i == copying) && pending.containsKey(step))
+          PendingStep(i, step, pending[step]!, catalog, byName[step['name']]!),
+    ];
+    if (edits.isEmpty) return true;
+    final result = await reviewSteps(context, edits, copying: copying != null);
+    if (!mounted || result == null) return false;
+    if (generation != gen ||
+        scope != widget.workspace.draftScope ||
+        edits.any(
+          (e) =>
+              draft.elementAtOrNull(e.index) != e.step ||
+              pending[e.step] != e.pending,
+        )) {
+      toast(context, '实例或步骤已变化，请重新核对组合。');
+      return false;
+    }
+    if (result.edit case final int i) {
+      await edit(byName[draft[i]['name']]!, index: i);
+      return false;
+    }
+    if (result.apply) {
+      setState(() {
+        for (final e in edits) {
+          pending.remove(e.step);
+          draft[e.index] = e.checked!;
+        }
+      });
+    }
+    return true;
+  }
+
+  Future<void> duplicate(int index) async {
+    if (busy ||
+        draft.length >= maxProjectSteps ||
+        !await review(copying: index) ||
+        !mounted) {
+      return;
+    }
+    setState(() => draft.insert(index + 1, copyJson(draft[index])));
+  }
+
   Future<void> preview() async {
-    if (busy || draft.isEmpty) return;
+    if (busy || draft.isEmpty || !await review() || !mounted) return;
     final gen = generation;
     setState(() => busy = true);
     try {
@@ -336,6 +384,7 @@ class _ProjectTasksState extends State<ProjectTasks> {
 
   Widget queue() {
     final byName = {for (final task in tasks) task['name']: task};
+    final pending = draft.where(widget.workspace.stepInputs.containsKey).length;
     final hasUnavailable = draft.any(
       (s) =>
           byName[s['name']] == null || byName[s['name']]?['available'] == false,
@@ -468,7 +517,12 @@ class _ProjectTasksState extends State<ProjectTasks> {
                                           ? '修改未应用 · $hint'
                                           : hint,
                                       style: caption.copyWith(
-                                        color: allowed ? muted : bad,
+                                        color: !allowed
+                                            ? bad
+                                            : widget.workspace.stepInputs
+                                                  .containsKey(step)
+                                            ? amber
+                                            : muted,
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -513,10 +567,12 @@ class _ProjectTasksState extends State<ProjectTasks> {
                                     edit(task, index: i);
                                     return;
                                   }
+                                  if (op == 'copy') {
+                                    duplicate(i);
+                                    return;
+                                  }
                                   setState(() {
                                     switch (op) {
-                                      case 'copy':
-                                        draft.insert(i + 1, copyJson(step));
                                       case 'up':
                                         draft.insert(i - 1, draft.removeAt(i));
                                       case 'down':
@@ -538,8 +594,14 @@ class _ProjectTasksState extends State<ProjectTasks> {
           ),
           const Divider(height: 18),
           Text(
-            hasUnavailable ? '任务目录已变化，请先移除不可用的步骤。' : '开始前会列出消耗、权限和每一步的实际参数。',
-            style: caption.copyWith(color: hasUnavailable ? amber : muted),
+            hasUnavailable
+                ? '任务目录已变化，请先移除不可用的步骤。'
+                : pending > 0
+                ? '有 $pending 步修改未应用，预检前将核对差异。'
+                : '开始前会列出消耗、权限和每一步的实际参数。',
+            style: caption.copyWith(
+              color: hasUnavailable || pending > 0 ? amber : muted,
+            ),
           ),
           const SizedBox(height: 10),
           FilledButton.icon(

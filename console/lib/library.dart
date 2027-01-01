@@ -490,9 +490,11 @@ class BoxBrowser extends StatefulWidget {
     this.scan, {
     this.initialEquip = false,
     this.book,
+    this.onFarm,
     super.key,
   });
   final bool initialEquip;
+  final ValueChanged<FarmSuggestion>? onFarm;
   final WorkshopModel? book;
   final Workspace workspace;
   final VoidCallback scan;
@@ -602,7 +604,12 @@ class _BoxBrowserState extends State<BoxBrowser> {
               ),
             if (count != null) Text('库存 $count', style: caption),
             if (book.native && w.device['layer'] == 'cn')
-              ...growthActions(context, book, () => fetch(keepList: true)),
+              ...growthActions(
+                context,
+                book,
+                () => fetch(keepList: true),
+                onFarm: widget.onFarm,
+              ),
             if (book.native && w.device['layer'] == 'cn')
               TextButton.icon(
                 icon: const Icon(Icons.tune),
@@ -613,7 +620,11 @@ class _BoxBrowserState extends State<BoxBrowser> {
                     // scroll the inventory back to the beginning.
                     FocusManager.instance.primaryFocus?.unfocus();
                     final current = (book, scope);
-                    final changed = await boxManager(context, book);
+                    final changed = await boxManager(
+                      context,
+                      book,
+                      onFarm: widget.onFarm,
+                    );
                     if (mounted && changed && current == (book, w.draftScope)) {
                       await fetch(keepList: true);
                     }

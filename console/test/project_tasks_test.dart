@@ -431,6 +431,9 @@ void main() {
       await close();
       expect(original['options']['__MXU_SLEEP_OPTION__'], '20');
       await operate(1, '复制步骤');
+      expect(workspace.projectDraft.length, 1);
+      expect(find.textContaining('20 → 7'), findsOneWidget);
+      await _click(t, '复制已保存值');
       await operate(2, '上移');
       await operate(1, '修改参数');
       expect(field(), '20');
@@ -471,7 +474,117 @@ void main() {
     expect(find.text('未发布任务'), findsOneWidget);
   });
 
+  testWidgets(
+    'Multiple drafts are reviewed together and stale confirmation cannot apply',
+    (t) async {
+      final first = <String, dynamic>{
+        'name': '未发布任务',
+        'options': {'类型': 'b', '二级开关': 'Yes'},
+      };
+      final second = <String, dynamic>{
+        'name': '__MXU_SLEEP__',
+        'options': {'__MXU_SLEEP_OPTION__': '2'},
+      };
+      workspace.projectDraft.addAll([first, second]);
+      workspace.stepInputs[first] = {'类型': 'a', '二级开关': 'Yes'};
+      workspace.stepInputs[second] = {'__MXU_SLEEP_OPTION__': '3'};
+      final requests = <Json>[];
+      await t.pumpWidget(
+        MaterialApp(
+          theme: consoleTheme(),
+          home: Scaffold(
+            body: ProjectTasks(
+              workspace,
+              preview: (r) async => requests.add(r),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await _click(t, '预检组合');
+      expect(find.textContaining('自定义模式 → 默认模式'), findsOneWidget);
+      expect(find.textContaining('不再生效'), findsOneWidget);
+      expect(find.textContaining('2 → 3'), findsOneWidget);
+      await t.tap(find.byType(CloseButton).last);
+      await t.pumpAndSettle();
+      expect(workspace.stepInputs, hasLength(2));
+      expect(requests, isEmpty);
+      await _click(t, '预检组合');
+      workspace.device['layer'] = 'jp';
+      await _click(t, '应用暂存并预检');
+      expect(workspace.stepInputs, hasLength(2));
+      expect(workspace.projectDraft.first['options']['类型'], 'b');
+      expect(requests, isEmpty);
+    },
+  );
+
   for (final width in [360.0, 1180.0]) {
+    testWidgets('Review closed edits before previewing or copying at $width', (
+      t,
+    ) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 640);
+      addTearDown(t.view.reset);
+      const key = '__MXU_SLEEP_OPTION__';
+      final requests = <Json>[];
+      final original = <String, dynamic>{
+        'name': '__MXU_SLEEP__',
+        'options': {key: '20'},
+      };
+      workspace.projectDraft.add(original);
+      workspace.stepInputs[original] = {key: '7'};
+      await t.pumpWidget(
+        MaterialApp(
+          theme: consoleTheme(),
+          home: Scaffold(
+            body: ProjectTasks(
+              workspace,
+              preview: (r) async => requests.add(r),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      if (width < 730) await _click(t, '组合  1');
+      await _click(t, '预检组合');
+      expect(find.text('第 1 步 · 倒计时'), findsOneWidget);
+      expect(find.textContaining('20 → 7'), findsOneWidget);
+      expect(requests, isEmpty);
+      await _click(t, '继续修改');
+      await t.enterText(find.byType(TextFormField).last, 'invalid');
+      await t.tap(find.byType(CloseButton).last);
+      await t.pumpAndSettle();
+      await _click(t, '预检组合');
+      expect(find.textContaining('请输入整数'), findsOneWidget);
+      expect(
+        t
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '应用暂存并预检'))
+            .onPressed,
+        isNull,
+      );
+      await _click(t, '按已保存值预检');
+      expect(requests.single['options']['tasks'][0]['options'][key], '20');
+      expect(workspace.stepInputs[original]![key], 'invalid');
+      await _click(t, '预检组合');
+      await _click(t, '继续修改');
+      await t.enterText(find.byType(TextFormField).last, '15');
+      await t.tap(find.byType(CloseButton).last);
+      await t.pumpAndSettle();
+      await _click(t, '预检组合');
+      await _click(t, '应用暂存并预检');
+      expect(requests.last['options']['tasks'][0]['options'][key], '15');
+      expect(workspace.stepInputs, isEmpty);
+      expect(workspace.projectDraft.single['options'][key], '15');
+      workspace.stepInputs[workspace.projectDraft.single] = {key: '9'};
+      await t.tap(find.byTooltip('操作第 1 步'));
+      await t.pumpAndSettle();
+      await _click(t, '复制步骤');
+      await _click(t, '应用暂存并复制');
+      expect(workspace.stepInputs, isEmpty);
+      expect(workspace.projectDraft.map((s) => s['options'][key]), ['9', '9']);
+      expect(requests, hasLength(2));
+      expect(t.takeException(), isNull);
+    });
     testWidgets('compose, clone, reorder, edit and preview at $width', (
       t,
     ) async {

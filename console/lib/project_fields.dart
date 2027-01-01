@@ -801,7 +801,9 @@ class _ProjectEditorState extends State<_ProjectEditor> {
                 ],
               ),
               if (widget.restored)
-                Text('已恢复暂存，保存前不影响组合。点「取消」放弃修改。', style: caption),
+                Text('已恢复暂存，保存前不影响组合。点「取消」放弃修改。', style: caption)
+              else if (widget.editing)
+                Text('关闭会暂存输入。点「保存更改」应用到组合，点「取消」放弃修改。', style: caption),
               if (form.fields.length >= 8 || query != '')
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),

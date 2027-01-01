@@ -26,7 +26,8 @@ def embed(app: Path):
     contracts = "session/SessionContracts.kt"
     edit(contracts, "data class SessionUiState(", """data class SessionUiState(
     val pendingTaskEdits: Set<String> = emptySet(),
-    val batchRemainders: Map<String, String> = emptyMap(),""")
+    val batchRemainders: Map<String, String> = emptyMap(),
+    val batchNotices: Map<String, String> = emptyMap(),""")
     edit(contracts, "    data class SetTaskOption(", """    data class StageTaskEdit(
         val configurationId: RunConfigurationId, val taskInstanceId: String,
         val optionName: String, val value: OptionValue,
@@ -34,6 +35,7 @@ def embed(app: Path):
     data class SaveTaskEdits(val id: RunConfigurationId, val instance: String) : SessionIntent
     data class DiscardTaskEdits(val id: RunConfigurationId, val instance: String) : SessionIntent
     data class FillNextBatch(val id: RunConfigurationId, val instance: String) : SessionIntent
+    data class ResetBatchProgress(val id: RunConfigurationId, val instance: String) : SessionIntent
 
     data class SetTaskOption(""")
     edit(vm, "import com.aliothmoon.maafw.domain.OptionValue", """import com.aliothmoon.maafw.domain.OptionValue
@@ -44,7 +46,7 @@ import com.aliothmoon.maafw.runner.validForSave""")
         runnerPort.state,""")
     edit(vm, "        buildUiState(project, config, runner, privileged, settings)",
          """        buildUiState(project, config.config, runner, privileged, settings).copy(
-            pendingTaskEdits = config.drafts, batchRemainders = config.remaining,
+            pendingTaskEdits = config.drafts, batchRemainders = config.remaining, batchNotices = config.notices,
         )""")
     marker = "            is SessionIntent.SetTaskOption -> guarded {"
     edit(vm, marker, (SOURCES / "TaskEditHandlers.kt.in").read_text(encoding="utf-8") + "\n" + marker)
@@ -63,7 +65,9 @@ import com.aliothmoon.maafw.runner.validForSave""")
                 onSetOption = onSetOption,
                 onClose = onDismiss,
                 modifier = Modifier.weight(1f),
-            )""", """            androidx.compose.runtime.CompositionLocalProvider(LocalTaskDraft provides true) {
+            )""", """            androidx.compose.runtime.CompositionLocalProvider(
+                LocalTaskDraft provides true, LocalFarmBudget provides task.farmBudgetForEditor(),
+            ) {
                 TaskOptionContent(
                     task = task, locked = locked, onSetOption = onSetOption,
                     onClose = onDismiss, modifier = Modifier.weight(1f),
@@ -76,20 +80,39 @@ import com.aliothmoon.maafw.runner.validForSave""")
                         draftBar = { com.aliothmoon.maafw.ui.tasks.TaskDraftBar(state, active.id, selected, onIntent) },""")
     edit(overlay, "private fun OverlayOptionPane(", """private fun OverlayOptionPane(
     draftBar: @Composable () -> Unit,""")
-    edit(overlay, "        OverlayOptionEditorList(", """        draftBar()
-        OverlayOptionEditorList(""")
+    edit(overlay, """        OverlayOptionEditorList(
+            options = task.options,
+            locked = locked,
+            onSetOption = onSetOption,
+        )""", """        draftBar()
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.aliothmoon.maafw.ui.tasks.LocalFarmBudget provides task.farmBudgetForEditor(),
+        ) {
+            OverlayOptionEditorList(options = task.options, locked = locked, onSetOption = onSetOption)
+        }""")
+    edit(overlay, "import com.aliothmoon.maafw.ui.tasks.setPresent",
+         "import com.aliothmoon.maafw.ui.tasks.setPresent\nimport com.aliothmoon.maafw.ui.tasks.farmBudgetForEditor")
     for editor, task_only in (("ui/options/OptionEditor.kt", False), ("overlay/OverlayOptionEditor.kt", True)):
         enabled = "" if task_only else "com.aliothmoon.maafw.ui.tasks.LocalTaskDraft.current && "
         edit(editor, "            val valid = validateInputCandidate(field.pipelineType, field.verify, text)",
              f"""            val drafting = {enabled}option.inputs.none {{ it.password }}
-            val bounded = com.aliothmoon.maafw.runner.batchInput(option.name, field.name, text)
-            val valid = validateInputCandidate(field.pipelineType, field.verify, bounded)""")
-        edit(editor, "            val supporting: String? = if (valid) {", """            val supporting: String? = if (text != bounded) {
+            val budget = com.aliothmoon.maafw.ui.tasks.LocalFarmBudget.current
+            val bounded = if (budget != null) text else com.aliothmoon.maafw.runner.batchInput(option.name, field.name, text)
+            val valid = validateInputCandidate(field.pipelineType, field.verify, bounded) &&
+                (field.name != "max_ap" || budget == null || budget.count == null || budget.ready)""")
+        edit(editor, "            val supporting: String? = if (valid) {", """            val supporting: String? = if (budget != null && field.name == "max_ap") {
+                budget.message
+            } else if (text != bounded) {
                 "本批最多 999 场，完成后可在此带入剩余场次。"
             } else if (valid) {""")
         edit(editor, "if (validateInputCandidate(field.pipelineType, field.verify, candidate)) {",
              "if (drafting || validateInputCandidate(field.pipelineType, field.verify, candidate)) {")
-    picker = """            if (field.name == "chaldea_import_source") {
+    input_actions = """            if (field.name == "max_ap") {
+                budget?.suggestedLimit?.let { amount ->
+                    com.aliothmoon.maafw.ui.tasks.FarmBudgetButton(amount, OVERLAY, !locked, setInput)
+                }
+            }
+            if (field.name == "chaldea_import_source") {
                 com.aliothmoon.maafw.ui.options.SavedPlanPicker(
                     value = text, enabled = !locked, grandOnly = option.name == "冠位固定队方案",
                     overlay = OVERLAY, onSelected = setInput,
@@ -97,8 +120,8 @@ import com.aliothmoon.maafw.runner.validForSave""")
             }
 """
     edit("ui/options/OptionEditor.kt", "            OutlinedTextField(\n                value = text,",
-         picker.replace("OVERLAY", "false") + """            if (field.name == "capture_ref") {
-                FarmCaptureButton(value = text, enabled = !locked, onImported = setInput)
+         input_actions.replace("OVERLAY", "false") + """            if (field.name == "capture_ref") {
+                FarmCaptureButton(value = text, enabled = !locked, overlay = false, onImported = setInput)
             } else OutlinedTextField(
                 value = text,""")
     overlay_editor = "overlay/OverlayOptionEditor.kt"
@@ -106,12 +129,17 @@ import com.aliothmoon.maafw.runner.validForSave""")
                 value = text,
                 onValueChange = { candidate ->""", """            val setInput: (String) -> Unit = { candidate ->""")
     edit(overlay_editor, """                },
-                hint = field.label,""", "            }\n" + picker.replace("OVERLAY", "true") + """            OverlayField(
+                hint = field.label,""", "            }\n" + input_actions.replace("OVERLAY", "true") + """            if (field.name == "capture_ref") {
+                com.aliothmoon.maafw.ui.options.FarmCaptureButton(
+                    value = text, enabled = !locked, overlay = true, onImported = setInput,
+                )
+            } else OverlayField(
                 value = text,
                 onValueChange = setInput,
                 hint = field.label,""")
     edit("runner/RunPlanBuilder.kt", "val raw = inputValues[field.name] ?: field.default",
-         "val raw = batchInput(name, field.name, inputValues[field.name] ?: field.default)")
+         """val rawInput = inputValues[field.name] ?: field.default
+                        val raw = if (scopeLabel == "task:$AUTO_FARM") rawInput else batchInput(name, field.name, rawInput)""")
 
     # Only the launcher can authorize spending. The explicit dialog is the last
     # preflight step. The receipt and the frozen bytes never touch DataStore.
@@ -126,7 +154,7 @@ import com.aliothmoon.maafw.runner.validForSave""")
     installedDir: () -> java.io.File = { error("未提供本机方案目录") },
 ) {
     internal val taskDrafts = TaskDrafts()
-    private val admission = TaskAdmission(installedDir)
+    private val admission = TaskAdmission(taskDrafts, installedDir)
 """)
     edit(launch, "            val config = configurationStore.data.first()", """            val stored = configurationStore.data.first()
             val config = if (trigger is RunTrigger.Schedule) stored else taskDrafts.changes.value.preview(stored).config""")
@@ -134,7 +162,7 @@ import com.aliothmoon.maafw.runner.validForSave""")
             val approved = admission.prepare(plan, config, startFromInstanceId, trigger, acknowledged)
             approved.stop?.let { return it }""")
     edit(launch, "runnerPort.start(plan, ctx.executionId)", "runnerPort.start(approved.plan, ctx.executionId)")
-    edit(launch, "            requestId?.let(::remember)", """            approved.batch?.let(taskDrafts::submitted)
+    edit(launch, "            requestId?.let(::remember)", """            taskDrafts.clearProgress(approved.clearProgress)
             requestId?.let(::remember)""")
     edit(launch, "awaitSettledThenFinalize(pending, label)", "awaitSettledThenFinalize(pending, label, approved.batch)")
     edit(launch, "awaitSettledThenFinalize(pending: List<Release>, label: String)",

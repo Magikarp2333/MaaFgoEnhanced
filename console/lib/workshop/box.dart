@@ -7,8 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../session.dart';
+import '../tasks.dart' show FarmSuggestion;
 import '../collection.dart';
 import '../widgets.dart';
+import 'box_skills.dart';
 import 'desktop.dart';
 import 'fields.dart';
 import 'growth.dart';
@@ -28,54 +30,71 @@ Future<Json?> correct(
   final fields = box['fields'][kind] as List, values = row['values'] as Json;
   final edits = <String, dynamic>{};
   final reset = <String>{};
+  final invalid = <String>{};
   return panel<Json>(
     context,
     '修正练度 · ${row['name']}',
     (ctx, update, run) => stack([
       Text('只覆盖本地记录。清除手动值后会恢复原识别结果。', style: caption),
+      if (fields.contains('skillLvs') || fields.contains('appendLvs'))
+        Text('技能等级 0–10，0 表示未解锁。可在任一格粘贴整组，用斜杠、逗号或空格分隔。', style: caption),
       for (final key in fields)
-        Row(
-          children: [
-            Expanded(
-              child: reset.contains(key)
-                  ? Text('${labels[key]} · 将恢复自动识别')
-                  : key == 'limitBreak'
-                  ? chooseField(
-                      '满破',
-                      edits[key] ?? values[key] ?? 'unknown',
-                      const {'unknown': '未知', true: '已满破', false: '未满破'},
-                      (v) => update(() {
-                        if (v == 'unknown') {
-                          edits.remove(key);
-                        } else {
-                          edits[key] = v;
-                        }
-                      }),
-                    )
-                  : key == 'skillLvs' || key == 'appendLvs'
-                  ? line(
-                      '${labels[key]} · 用逗号分隔',
-                      (values[key] as List?)?.join(','),
-                      (v) => edits[key] = v,
-                      key: ValueKey(key),
-                    )
-                  : digits(
-                      labels[key] ?? key,
-                      values[key],
-                      (n) => edits[key] = n,
-                      key: ValueKey(key),
-                    ),
-            ),
-            if ((row['manual'] as List).contains(key) || reset.contains(key))
-              TextButton(
-                onPressed: () => update(() {
-                  edits.remove(key);
-                  if (!reset.remove(key)) reset.add(key);
-                }),
-                child: Text(reset.contains(key) ? '撤销' : '恢复识别'),
+        if (key == 'skillLvs' || key == 'appendLvs')
+          BoxSkills(
+            m.catalog,
+            row,
+            key,
+            (change) => update(() {
+              if (change.valid) {
+                invalid.remove(key);
+              } else {
+                invalid.add(key);
+              }
+              if (change.restore) {
+                reset.add(key);
+              } else {
+                reset.remove(key);
+              }
+              optional(edits, key, change.levels);
+            }),
+            key: ValueKey(key),
+          )
+        else
+          Row(
+            children: [
+              Expanded(
+                child: reset.contains(key)
+                    ? Text('${labels[key]} · 将恢复自动识别')
+                    : key == 'limitBreak'
+                    ? chooseField(
+                        '满破',
+                        edits[key] ?? values[key] ?? 'unknown',
+                        const {'unknown': '未知', true: '已满破', false: '未满破'},
+                        (v) => update(() {
+                          if (v == 'unknown') {
+                            edits.remove(key);
+                          } else {
+                            edits[key] = v;
+                          }
+                        }),
+                      )
+                    : digits(
+                        labels[key] ?? key,
+                        values[key],
+                        (n) => edits[key] = n,
+                        key: ValueKey(key),
+                      ),
               ),
-          ],
-        ),
+              if ((row['manual'] as List).contains(key) || reset.contains(key))
+                TextButton(
+                  onPressed: () => update(() {
+                    edits.remove(key);
+                    if (!reset.remove(key)) reset.add(key);
+                  }),
+                  child: Text(reset.contains(key) ? '撤销' : '恢复识别'),
+                ),
+            ],
+          ),
       group('识别依据与强化状态', [
         reportView({
           for (final k in [
@@ -92,21 +111,22 @@ Future<Json?> correct(
       footer(
         ctx,
         '保存修正',
-        () => run(() async {
-          final patch = <String, dynamic>{
-            for (final e in edits.entries)
-              e.key: e.value is String ? numbers(e.value) : e.value,
-            for (final k in reset) k: null,
-          };
-          if (patch.isEmpty) throw const FormatException('尚未修改');
-          final next = await boxCall(m, 'edit', {
-            'kind': kind,
-            'id': row['id'],
-            'revision': box['revision'],
-            'fields': patch,
-          });
-          if (ctx.mounted) Navigator.pop(ctx, next);
-        }),
+        invalid.isNotEmpty
+            ? null
+            : () => run(() async {
+                final patch = <String, dynamic>{
+                  ...edits,
+                  for (final k in reset) k: null,
+                };
+                if (patch.isEmpty) throw const FormatException('尚未修改');
+                final next = await boxCall(m, 'edit', {
+                  'kind': kind,
+                  'id': row['id'],
+                  'revision': box['revision'],
+                  'fields': patch,
+                });
+                if (ctx.mounted) Navigator.pop(ctx, next);
+              }),
       ),
     ]),
     width: 510,
@@ -337,7 +357,11 @@ Future<bool> boxImport(BuildContext context, WorkshopModel m, Json box) async {
   }
 }
 
-Future<bool> boxManager(BuildContext context, WorkshopModel m) async {
+Future<bool> boxManager(
+  BuildContext context,
+  WorkshopModel m, {
+  ValueChanged<FarmSuggestion>? onFarm,
+}) async {
   var box = await boxCall(m, '');
   if (!context.mounted) return false;
   await m.loadCatalog();
@@ -360,7 +384,19 @@ Future<bool> boxManager(BuildContext context, WorkshopModel m) async {
       flow([
         Text(box['account']?['label'] ?? '当前实例', style: strong),
         if (m.native && m.workspace.device['layer'] == 'cn')
-          ...growthActions(ctx, m, () => run(refresh)),
+          ...growthActions(
+            ctx,
+            m,
+            () => run(refresh),
+            onFarm: onFarm == null
+                ? null
+                : (s) {
+                    if (ModalRoute.isCurrentOf(ctx) == true) {
+                      Navigator.pop(ctx);
+                      onFarm(s);
+                    }
+                  },
+          ),
         action(
           '导入数据',
           () => run(() async {

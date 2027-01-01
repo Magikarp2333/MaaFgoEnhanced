@@ -1352,6 +1352,14 @@ class _ConsoleState extends State<Console> {
     });
   }
 
+  void openSuggestedFarm(FarmSuggestion suggestion) {
+    if (!mounted || action || editor || !w.applyFarmSuggestion(suggestion)) {
+      return;
+    }
+    navigate(PageId.tasks, tab: TaskTab.battle);
+    toast(context, '已带入刷本建议，请核对关卡、场数和自然 AP 上限。');
+  }
+
   void chooseLibraryPlan(Json item, Task target) {
     if (w.limitsFor(item) == null) w.clearLimits();
     w.draft
@@ -1368,6 +1376,7 @@ class _ConsoleState extends State<Console> {
       key: ValueKey(workshopRevision),
       onUse: usePlan,
       onPrepared: openPrepared,
+      onFarm: openSuggestedFarm,
       lock: (b) {
         if (mounted) setState(() => editor = b);
       },
@@ -1387,6 +1396,7 @@ class _ConsoleState extends State<Console> {
         navigate(PageId.tasks, tab: TaskTab.battle);
       },
       initialEquip: showEquips,
+      onFarm: openSuggestedFarm,
       book: book,
       key: ValueKey(revision),
     ),

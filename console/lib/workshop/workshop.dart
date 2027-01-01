@@ -29,12 +29,14 @@ class Workshop extends StatefulWidget {
     this.model, {
     required this.onUse,
     this.onPrepared,
+    this.onFarm,
     required this.lock,
     super.key,
   });
   final WorkshopModel model;
   final VoidCallback onUse;
   final ValueChanged<Json>? onPrepared;
+  final ValueChanged<FarmSuggestion>? onFarm;
   final ValueChanged<bool> lock;
   @override
   State<Workshop> createState() => _WorkshopState();
@@ -47,6 +49,7 @@ class _WorkshopState extends State<Workshop> {
   final scroll = ScrollController();
   bool busy = false;
   Json? prepared;
+  FarmSuggestion? suggestion;
   Timer? autosave;
   void scheduleDraft() {
     autosave?.cancel();
@@ -127,6 +130,10 @@ class _WorkshopState extends State<Workshop> {
           final request = prepared!;
           prepared = null;
           widget.onPrepared?.call(request);
+        }
+        if (suggestion case final FarmSuggestion s) {
+          suggestion = null;
+          widget.onFarm?.call(s);
         }
       }
     }
@@ -386,7 +393,11 @@ class _WorkshopState extends State<Workshop> {
           width: 710,
         );
       case 'box':
-        await boxManager(context, m);
+        await boxManager(
+          context,
+          m,
+          onFarm: widget.onFarm == null ? null : (s) => suggestion = s,
+        );
       case 'lookup':
         await bondLookup(context, m);
       case 'vision':

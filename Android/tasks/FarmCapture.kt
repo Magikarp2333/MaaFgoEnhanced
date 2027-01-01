@@ -2,10 +2,14 @@ package com.aliothmoon.maafw.project
 
 import android.util.JsonReader
 import android.util.JsonToken
+import com.aliothmoon.maafw.project.BattlePlanImport.Companion.readLimited
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.serialization.json.*
 
 /** The privileged process receives a digest and a minimal roster, never a login or its URI. */
@@ -20,6 +24,22 @@ internal object FarmCapture {
     private val numeric = Regex("[0-9]{1,19}")
     private fun digest(bytes: ByteArray) =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    internal class Snapshot(val bytes: ByteArray, val label: String)
+
+    /** Display a separate, opaque label. Never expose file names, owner data or the lookup key. */
+    internal fun readVerified(pi: File, key: String): Snapshot {
+        require(key.matches(Regex("[a-f0-9]{64}")))
+        val path = File(pi.canonicalFile, "config/Farm/Android/$key.json")
+        require(path.canonicalFile == path.absoluteFile && path.isFile)
+        val raw = path.inputStream().use { it.readLimited(MAX_BATTLE_PLAN_BYTES) }
+        require(digest(raw) == key)
+        val token = digest(("MaaFgo/SnapshotLabel/v1/" + key).toByteArray()).take(8).uppercase()
+        val imported = path.lastModified().takeIf { it > 0 }?.let {
+            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(Date(it))
+        }
+        return Snapshot(raw, "登录快照 · $token" + (imported?.let { " · 首次导入 $it" } ?: " · 导入时间未知"))
+    }
 
     private class Limited(input: InputStream) : FilterInputStream(input) {
         private var left = 64 * 1024 * 1024

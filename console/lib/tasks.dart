@@ -70,6 +70,8 @@ const bonds = {
 const rotations = {'reserve': '优先调整后排', 'replan': '重新搜索队伍'};
 const farmStrategies = {'native': '通用挂机', 'speed': '效率优先', 'bond': '羁绊优先'};
 
+typedef FarmSuggestion = ({Json stage, int count, Object scope});
+
 /// A selection belongs to this instance only. Typing a new ID discards
 /// everything inferred from the old card, including its storm pod allowance.
 class AutoFarmDraft {
@@ -100,6 +102,13 @@ class AutoFarmDraft {
 
   bool get grand => stage?['kind'] == 'grand' || stage?['grandClass'] != null;
   bool get daily => stage?['kind'] == 'daily' || stage?['daily'] != null;
+  bool supports(String mode) => mode == 'native' ? !grand : !daily;
+
+  void chooseStage(Json? value) {
+    select(value);
+    if (!supports(strategy)) strategy = daily ? 'native' : 'speed';
+  }
+
   bool get canUsePods => stage == null || grand && stage?['stormPods'] != 0;
   int get podLimit => int.tryParse(pods, radix: 10) ?? -1;
   String? get issue {
@@ -201,7 +210,30 @@ class Draft {
   }
 
   String quest = '', scope = 'main';
+  Json? rotationStage;
   final autoFarm = AutoFarmDraft();
+  Json? get selectedStage => switch (task) {
+    Task.autoFarm => autoFarm.stage,
+    Task.rotate when rotationStage?['questId'].toString() == quest =>
+      rotationStage,
+    _ => null,
+  };
+
+  int? get requiredAP {
+    final price = selectedStage?['ap'];
+    return price is int && price > 0 && target.valid ? price * count : null;
+  }
+
+  String? get budgetIssue {
+    final cap = int.tryParse(budget, radix: 10);
+    if (cap == null || cap < 1 || cap > 99999) {
+      return '自然 AP 上限应在 1 到 99999 之间。';
+    }
+    final total = requiredAP;
+    if (total != null && total > cap) return '还差 ${total - cap} AP，请减少场数或调整上限。';
+    return null;
+  }
+
   // Reopening a task should restore its own settings, never the previous
   // task's large run count or the formation mode of a different project.
   final _options = <(Task, String?), _TaskOptions>{};
@@ -248,8 +280,8 @@ class Draft {
     }
     final ap = int.tryParse(budget) ?? 0;
     final id = int.tryParse(quest) ?? 0;
-    if (task.hasBudget && (ap < 1 || ap > 99999)) {
-      throw const FormatException('自然 AP 上限应在 1 到 99999 之间');
+    if (task.hasBudget && budgetIssue != null) {
+      throw FormatException(budgetIssue!);
     }
     if (task == Task.rotate && id < 1) {
       throw const FormatException('请输入要周回的关卡 ID');
@@ -268,6 +300,8 @@ class Draft {
         if (task.guarded) 'bondHandling': bond,
         if (task.hasBudget) ...{'maxAP': ap, 'rotation': rotation},
         if (task == Task.rotate) 'questId': id,
+        if (task == Task.rotate && selectedStage != null)
+          'phase': selectedStage!['phase'],
         if (task == Task.autoFarm) ...{
           'questId': int.parse(autoFarm.quest, radix: 10),
           'autoStrategy': autoFarm.strategy,
@@ -419,6 +453,28 @@ class Workspace {
     forms.clear();
     fusion.clear();
     clearLimits();
+  }
+
+  bool applyFarmSuggestion(FarmSuggestion suggestion) {
+    if (suggestion.scope != draftScope ||
+        device['layer'] != 'cn' ||
+        suggestion.count < 1 ||
+        suggestion.count > RunTarget.batchSize) {
+      return false;
+    }
+    clearLimits();
+    clearExchange();
+    battleEntry = Task.autoFarm;
+    draft
+      ..task = Task.autoFarm
+      ..count = suggestion.count
+      ..budget = ''
+      ..rotation = 'reserve';
+    draft.autoFarm
+      ..recognize = false
+      ..strategy = 'native'
+      ..chooseStage(suggestion.stage);
+    return true;
   }
 
   Json get jobProperties =>

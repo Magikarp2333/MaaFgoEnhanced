@@ -29,7 +29,7 @@
                 mutateTask(intent.id, intent.instance) { task ->
                     task.copy(optionValues = task.optionValues + patch)
                 }
-                runLauncher.taskDrafts.clear(key, saved = true)
+                runLauncher.taskDrafts.clear(key)
                 emitEffect(SessionEffect.ShowMessage(uiTextFromProject("任务设置已保存。")))
             }
 
@@ -41,4 +41,9 @@
             is SessionIntent.FillNextBatch -> guarded {
                 val source = configurationStore.data.first()
                 runLauncher.taskDrafts.fillRemaining(source, source.taskKey(intent.id, intent.instance))
+            }
+            is SessionIntent.ResetBatchProgress -> guarded {
+                val source = configurationStore.data.first()
+                if (source.activeConfigurationId != intent.id) return@guarded
+                runLauncher.taskDrafts.clearProgress(setOf(source.taskKey(intent.id, intent.instance)))
             }

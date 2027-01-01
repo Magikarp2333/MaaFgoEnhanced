@@ -33,11 +33,34 @@ const daily = <String, dynamic>{
 };
 
 class _Auto extends Live {
+  int? recommendation;
   _Auto() {
     recognized = {...current, ...free};
   }
   @override
   Future<Json> workshop(Json device, String method, Json args) async {
+    if (method == 'growth' && recommendation != null) {
+      return {
+        'profile': 'box',
+        'plan': 'a',
+        'revision': 'rev',
+        'profiles': [
+          {'id': 'box', 'name': '本机 BOX'},
+        ],
+        'plans': [
+          {'id': 'a', 'name': '练度计划'},
+        ],
+        'routes': [
+          {
+            'name': '冬木',
+            'questId': recommendation,
+            'itemName': '英雄之证',
+            'ap': 4,
+            'runs': 32,
+          },
+        ],
+      };
+    }
     if (method == 'farmStages') {
       log.add((method, args));
       return {
@@ -287,5 +310,144 @@ void main() {
   testWidgets('JP hides auto farming', (t) async {
     await start(t, _Auto()..jp = true);
     expect(find.text('全自动周回'), findsNothing);
+  });
+  for (final restore in [false, true]) {
+    testWidgets(
+      'Event handoff asks before restoring ordinary refills ($restore)',
+      (t) async {
+        final api = _Auto();
+        await start(t, api);
+        await click(t, '10');
+        await click(t, '金苹果');
+        api.recognized = current;
+        await click(t, '全自动周回');
+        await click(t, '转到普通周回 · 当前关卡');
+        expect(find.textContaining('最多 10 场  ·  金苹果'), findsOneWidget);
+        await click(t, '取消');
+        expect(find.byType(AutoFarm), findsOneWidget);
+        await click(t, '转到普通周回 · 当前关卡');
+        await click(t, restore ? '沿用暂存并核对' : '重新设置 · 1 场 · 仅自然 AP');
+        expect(api.callsTo('preview_job'), isEmpty);
+        await click(t, '预检任务');
+        final step = api
+            .callsTo('preview_job')
+            .single['options']['tasks']
+            .single;
+        expect(step['options']['原生自动战斗次数'], restore ? 10 : 1);
+        expect(step['options']['吃苹果'], restore ? 'gold' : 'none');
+        expect(api.callsTo('start_job'), isEmpty);
+      },
+    );
+  }
+
+  testWidgets('Daily only supports native and an AP shortfall blocks preview', (
+    t,
+  ) async {
+    final api = _Auto()..recognized = {...current, ...daily};
+    await start(t, api);
+    await click(t, '全自动周回');
+    expect(
+      t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '效率优先')).onSelected,
+      isNull,
+    );
+    await click(t, '3');
+    expect(find.textContaining('还差 80 AP'), findsOneWidget);
+    await click(t, '预检任务');
+    expect(api.callsTo('preview_job'), isEmpty);
+    await click(t, '上限设为 120 AP');
+    await click(t, '预检任务');
+    expect(api.callsTo('preview_job').single['options']['maxAP'], 120);
+    expect(
+      api.callsTo('preview_job').single['options']['autoStrategy'],
+      'native',
+    );
+  });
+
+  testWidgets(
+    'Rotation accepts chapter and stage terms and binds the repeat phase',
+    (t) async {
+      final api = _Auto();
+      await start(t, api);
+      await click(t, '满绊轮换');
+      await click(t, '手动选关');
+      expect(find.text(daily['name']), findsNothing);
+      await t.enterText(find.byType(TextField).last, '冬木 爆炸');
+      await t.pumpAndSettle();
+      expect(find.text(grand['name']), findsNothing);
+      await click(t, free['name']);
+      expect(find.textContaining('第 3 小节'), findsOneWidget);
+      await click(t, '预检任务');
+      final options = api.callsTo('preview_job').single['options'];
+      expect(options['questId'], free['questId']);
+      expect(options['phase'], 3);
+      expect(options, isNot(contains('autoStrategy')));
+    },
+  );
+
+  testWidgets('Team search uses the same picker and clears stale fields', (
+    t,
+  ) async {
+    final api = _Auto();
+    await start(t, api);
+    await click(t, '编队工坊');
+    await click(t, '组队助手');
+    await click(t, '自动配队');
+    await click(t, '手动选关');
+    await t.tap(find.widgetWithText(ListTile, free['name']));
+    await t.pumpAndSettle();
+    expect(find.textContaining('第 3 小节'), findsOneWidget);
+    await click(t, '搜索队伍');
+    final search = api.callsTo('farm_search').single;
+    expect(search['questId'], free['questId']);
+    expect(search['phase'], 3);
+    expect(api.callsTo('start_job'), isEmpty);
+  });
+
+  for (final path in ['个人 BOX', 'BOX 管理', '不可用关卡']) {
+    testWidgets('Growth recommendation to unapproved draft via $path', (
+      t,
+    ) async {
+      final api = _Auto()
+        ..recommendation = path == '不可用关卡' ? 1234 : free['questId'];
+      await start(t, api);
+      await click(t, '个人 BOX');
+      if (path == 'BOX 管理') await click(t, 'BOX 管理');
+      await t.tap(find.text('养成规划').last);
+      await t.pumpAndSettle();
+      await click(t, '刷本建议');
+      await click(t, '带入全自动周回');
+      if (path == '不可用关卡') {
+        expect(find.textContaining('原任务未更改'), findsOneWidget);
+        expect(find.text('确认带入草稿'), findsNothing);
+      } else {
+        await click(t, '确认带入草稿');
+        expect(find.byType(AutoFarm), findsOneWidget);
+        expect(find.text(free['name']), findsOneWidget);
+        expect(find.text('上限设为 128 AP'), findsOneWidget);
+        await click(t, '预检任务');
+        expect(api.callsTo('preview_job'), isEmpty);
+        await click(t, '上限设为 128 AP');
+        await click(t, '预检任务');
+        final options = api.callsTo('preview_job').single['options'];
+        expect(options['questId'], 93000002);
+        expect(options['count'], 32);
+        expect(options['maxAP'], 128);
+        expect(options, isNot(contains('limits')));
+      }
+      expect(api.callsTo('start_job'), isEmpty);
+    });
+  }
+  test('Scope changes invalidate a growth handoff and AP shortfalls cannot be sent', () {
+    final w = Workspace(_Auto(), true, {'layer': 'cn', 'instance': 'one'});
+    final suggestion = (stage: free, count: 20, scope: w.draftScope);
+    w.inventory = {
+      'account': {'tag': 'two'},
+    };
+    expect(w.applyFarmSuggestion(suggestion), false);
+    expect(w.draft.task, Task.battle);
+    w.draft.task = Task.autoFarm;
+    w.draft.autoFarm.chooseStage(free);
+    w.draft.count = 20;
+    expect(w.quickRequest, throwsFormatException);
   });
 }
