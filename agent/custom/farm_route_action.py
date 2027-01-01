@@ -293,16 +293,22 @@ class FarmCheckpoint(ScanBox):
                 goals = [dict(g, id=str(g["id"])) for g in week["missions"]]
                 response["remaining"] = tour.weekly(goals, cmd.get("missionIds"))
             elif step == "home":
+                from modules.farm.storm_stock import read_home_ap, read_home_stock
                 tour.wait(tour.at_home, "未确认终端首页", 12)
+                if (energy := read_home_ap(tour)) is not None:
+                    response["apCurrent"] = energy
+                if cmd.get("readPods") and (stock := read_home_stock(tour)) is not None:
+                    response["podsCurrent"] = stock
             elif step == "support":
                 select = cmd["select"]
                 if isinstance(select, dict):
                     response["grandStage"] = tour.grand_select(select, cmd["day"])
-                elif (select not in ("关卡选择", "迦门-选择种火副本", "迦门-选择修炼场副本", "迦门-QP本识别等级")
+                elif (select not in ("关卡选择", "迦门-选择种火副本", "迦门-选择修炼场副本", "迦门-QP本识别等级", "任务开始")
                       or context.get_hit_count(select) != 1):
                     raise ValueError("未确认唯一目标副本点击")
                 else:
-                    tour.wait(lambda im: self._marker("关卡选择-确认进入助战界面", im), "未确认助战选择页")
+                    marker = "OrdealCall-已到助战" if select == "任务开始" else "关卡选择-确认进入助战界面"
+                    tour.wait(lambda im: self._marker(marker, im), "未确认助战选择页")
             else:
                 raise ValueError("未知周回核验步骤")
             self._check()

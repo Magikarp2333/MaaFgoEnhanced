@@ -17,6 +17,30 @@ import java.nio.file.Files
 
 /** 使用真正的安卓 PI 解析器和执行计划编译器检查生成资源。 */
 class MaaFgoCompatibilityTest {
+    @Test fun snapshotCostPrefersAccountAndOnlyUsesMasterLevelAsFallback() {
+        val pi = Files.createTempDirectory("farm-cost").toFile()
+        try {
+            fun snapshot(data: String): FarmCapture.Snapshot {
+                val key = FarmCapture.saveProjection(data.toByteArray(), pi)
+                return FarmCapture.readVerified(pi, key)
+            }
+            val legacy = snapshot("""{"version":1,"tables":{"userSvt":[{"lv":100}]}}""")
+            assertNull(legacy.cost)
+            val player = snapshot("""{"userGame":{"costMax":111,"lv":150}}""")
+            assertEquals(111, player.cost)
+            assertTrue("按等级" !in player.label)
+            for ((level, cost) in mapOf(1 to 56, 2 to 56, 3 to 57, 88 to 99, 89 to 100,
+                91 to 100, 92 to 101, 149 to 112, 150 to 113, 190 to 117, 200 to 118)) {
+                val observed = snapshot("""{"userGame":{"lv":$level}}""")
+                assertEquals("Lv $level", cost, observed.cost)
+                assertTrue("按等级" in observed.label)
+            }
+            assertNull(snapshot("""{"userGame":{"lv":201}}""").cost)
+        } finally {
+            pi.deleteRecursively()
+        }
+    }
+
     @Test fun reimportRepairsOnlyDamagedRegularSnapshots() {
         val pi = Files.createTempDirectory("farm-box").toFile()
         try {

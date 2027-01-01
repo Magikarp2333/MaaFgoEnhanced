@@ -9,7 +9,7 @@ from .native import KINDS
 TOOLS = {
     "farm_weekly": ("离线选择国服周常 Free 本，优先使用绑定账号的登录快照和战后复核，手动剩余量按 ID 覆盖。缺项按未完成估算，不启动周回。",
                     {"date": "string", "remaining": "object", "questIds": "array", "maxWarId": "integer"}, []),
-    "farm_quest": ("只读核对国服小节和敌方样本来源。若为 JP，请先核对，再用 jpEnemyHash 指定该样本。",
+    "farm_quest": ("只读核对国服小节和敌方来源。国服缺敌人时自动匹配同关同小节的日服敌人。",
                    {"questId": "integer", "phase": "integer", "offline": "boolean"}, ["questId", "phase"]),
     "farm_search": ("国服 BOX 搜索与羁绊优化。已登记本人冠位时按冠位预设、刻痕和关卡机制回放，未登记时仅按职阶预览。异步返回 searchId，不连接设备。",
                     {"questId": "integer", "phase": "integer", "options": "object"}, ["questId", "phase"]),
@@ -63,7 +63,7 @@ TOOLS = {
     "preview_job": ("预检原生任务，不执行。kind=project 按 options.tasks 列表执行本机项目或内置任务，无需 MXU。"
                     "同关超大目标用 target 字符串，每批最多 999 场。用 batch_remainder 核对后再传 afterRunId。"
                     "普通周回可选 吃苹果=limited，设置本次苹果使用上限。任务草稿使用 draftId 和 draftRevision。"
-                    "国服终端 weekly 自动周常和 farm_rotate 同关周回都需 count 和 maxAP 上限，后者还需 questId。"
+                    "国服终端 weekly 自动周常和 farm_rotate 同关周回都需 count，后者还需 questId。AP 和 COST 上限默认自动计算。"
                     "全自动周回设 autoStrategy 为 native 通用挂机、speed 效率优先或 bond 羁绊优先。"
                     "用 inspect_mxu_task(instance_id='native') 查名称与选项。先看 validation.steps 和 requiredConfirmations，"
                     "获得对应授权后才用 options.confirmRisks 重新预检。battle 和 formation 必须提供 name、hash，tower 和 ooku 可选作业。"
@@ -120,9 +120,9 @@ def job_forms():
                               "supportRefreshInterval", "spectrumAlpha", "maxStormPods", "stormPodExchange", "limits"]},
         "formation": {"title": "仅编队", "project": "required",
                       "fields": ["autoEquip", "substituteSupport"]},
-        "weekly": {"title": "御主周常", "cn": True, "required": ["count", "maxAP"],
+        "weekly": {"title": "御主周常", "cn": True, "required": ["count"],
                    "fields": [*farm, "weeklyStrategy", "maxWarId", "questIds"]},
-        "farm_rotate": {"title": "满绊轮换", "cn": True, "required": ["count", "maxAP", "questId"],
+        "farm_rotate": {"title": "满绊轮换", "cn": True, "required": ["count", "questId"],
                         "fields": ["questId", "phase", "maxStormPods", "autoStrategy", *farm]},
         "story": {"title": "推进主线", "cn": True, "fields": ["count", "bondHandling"]},
         "strengthening": {"title": "强化关卡", "cn": True, "fields": ["count", "bondHandling"]},
@@ -142,7 +142,8 @@ def job_options_schema(draft):
                                               "skip", "ten", "oneClick", "probe")}
     props.update({k: {"type": "integer", "minimum": 1, "maximum": 999} for k in ("count", "limit")})
     props.update({k: {"type": "integer", "minimum": lo, "maximum": hi} for k, (lo, hi) in LIMITS.items()})
-    props.update(maxAP={"type": "integer", "minimum": 1, "maximum": 99999},
+    props.update(maxAP={"type": "integer", "minimum": 1, "maximum": 99999,
+                        "description": "留空按单场 AP × 场次计算。自动周常按候选中最高单场消耗计算上限。"},
                  maxStormPods={"type": "integer", "minimum": 0, "maximum": 999, "default": 0,
                                "description": "冠位钻研战本批强制消耗的风暴罐上限。默认不消耗。"},
                  stormPodExchange={"type": "integer", "minimum": 1, "maximum": 40,
@@ -160,7 +161,7 @@ def job_options_schema(draft):
                                "description": "全自动周回专用。native 通用挂机无需模拟，speed 优先减少操作，bond 优先有效羁绊。后两项需要 Laplace。"},
                  offline={"type": "boolean"},
                  jpEnemyHashes={"type": "object", "additionalProperties": {"type": "string"},
-                                "description": "仅使用逐关明确核对过的敌方样本，键为关卡 ID。"})
+                                "description": "可选。锁定指定关卡的日服敌方样本，键为关卡 ID。默认自动匹配。"})
     props["tasks"] = {**deepcopy(draft), "maxItems": 100,
                       "description": "project 专用。传 1～100 个按顺序执行的 {name,options}。无需桌面标签。"}
     props["confirmRisks"] = {"type": "array", "items": {"type": "string"}, "uniqueItems": True,

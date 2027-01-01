@@ -18,26 +18,41 @@ from . import planner, routes
 from .box import normalize_box
 from .login import project_login
 
+if __package__.endswith(".battle_editor.farm"):
+    from ...modules.farm.storm_pods import CAPACITY
+else:
+    from modules.farm.storm_pods import CAPACITY
+
 
 def request(root, settings, count):
     day = routes.cn_day()
     ap = settings.get("max_ap")
     cost = settings.get("cost_limit")
-    if (type(count) is not int or not 1 <= count <= 999 or type(ap) is not int or not 1 <= ap <= 99999
-            or type(cost) is not int or not 1 <= cost <= 300):
+    if (type(count) is not int or not 1 <= count <= 999 or type(ap) is not int or not 0 <= ap <= 99999
+            or type(cost) is not int or not 0 <= cost <= 300):
         raise ValueError("请核对场数、自然 AP 和队伍 COST 上限")
     target = settings.get("target")
     if not isinstance(target, str):
         raise ValueError("请重新选择关卡")
     if re.fullmatch(r"[1-9][0-9]{1,9}", target):
         stage = routes.available(root, day, [int(target)]).get(int(target))
+        if not stage:
+            stage = routes.ordeal_stages(root, day).get(int(target))
     else:
         stage = next((s for s in routes.daily_stages(root, day).values()
                       if s["daily"] + "-" + s["level"] == target), None)
     if not stage or settings.get("stage_label") != f'{stage["name"]} · {stage["ap"]} AP':
         raise ValueError("未确认今天可导航的国服自由本或日常本，请重新选择")
-    if stage["ap"] * count > ap:
-        raise ValueError(f'本批需要 {stage["ap"] * count} AP，请减少场数或核对自然 AP 上限')
+    pods = settings.get("storm_pods", 0)
+    if type(pods) is not int or pods != stage.get("stormPods", 0):
+        raise ValueError("关卡风暴罐消耗已变化，请重新选择关卡")
+    if pods:
+        limit = settings.get("max_pods")
+        if type(limit) is not int or not pods * count <= limit <= CAPACITY:
+            raise ValueError(f"本批需要 {pods * count} 个风暴罐，请核对库存使用上限或减少场数。不会兑换风暴罐。")
+    required = stage["ap"] * count
+    if not 1 <= required <= 99999 or (ap and required > ap):
+        raise ValueError(f"本批需要 {required} AP，请减少场数或核对自然 AP 上限")
     return day, stage, cost
 
 
@@ -68,10 +83,15 @@ def capture_box(root, key, payload):
     tables = doc.get("tables")
     if not isinstance(tables, dict) or set(tables) != {"userSvt", "userSvtCollection", "userEquip"}:
         raise ValueError("缺少从者、羁绊或御主礼装数据，请重新导入")
+    player = doc.get("userGame", {})
+    if (not isinstance(player, dict) or player.keys() - {"costMax", "lv"}
+            or any(type(value) is not int or not 1 <= value <= (300 if field == "costMax" else 2**31 - 1)
+                   for field, value in player.items())):
+        raise ValueError("御主等级或队伍 COST 数据无效，请重新导入")
     # The picker has verified a successful CN login and removed all user IDs.
     # Preserve the exact original numeric observations, never a fake friend code.
     capture = {"response": [{"nid": "login", "resCode": 0}],
-               "cache": {"serverTime": doc.get("serverTime"), "replaced": {**tables, "userGame": [{}]}}}
+               "cache": {"serverTime": doc.get("serverTime"), "replaced": {**tables, "userGame": [player]}}}
     validate_login(capture)
     catalog = build_catalog(root)
     summary = project_capture(capture, catalog, detailed_bond=True)
@@ -91,6 +111,7 @@ def capture_box(root, key, payload):
 
 def prepare(root, stage, cost, key, payload):
     box = capture_box(root, key, payload)
+    cost, _ = planner.resolve_cost(root, cost or None, box.get("costMax"))
     excluded = set(weekly_progress.live_caps(root))
     excluded.update(sid for sid, row in box["servants"].items()
                     if row.get("bond_level") is None or row.get("bond_limit") is None)
@@ -132,16 +153,25 @@ def project(root, name, data):
 
 def enter(context, scanner, tour, root, stage):
     entry, overrides, select = routes.navigation(root, stage)
-    end = "迦门-副本选择完毕" if "daily" in stage else "关卡选择-确认进入助战界面"
+    support = "OrdealCall-已到助战" if stage.get("warId") == 401 else "关卡选择-确认进入助战界面"
+    end = "迦门-副本选择完毕" if "daily" in stage else support
     nav = context.clone()
+    counters = {select}
+    if stage.get("warId") == 401:
+        # Android reuses a single task for the batch. Reset the capped card
+        # and map scroll as well as the confirmation before the next run.
+        counters.add("OrdealCall-滑动")
+        counters.update(name for patch in overrides for name, node in patch.items() if node.get("max_hit") == 1)
     for patch in overrides + [{end: {"next": [], "on_error": []}}]:
         if not nav.override_pipeline(patch):
             raise ValueError("无法应用选关设置")
-    nav.clear_hit_count(select)
+    for name in counters:
+        if nav.get_hit_count(name) and not nav.clear_hit_count(name):
+            raise ValueError("无法重置选关次数，已停止")
     result = nav.run_task(entry)
     if not result or not result.status.succeeded or nav.get_hit_count(select) != 1:
         raise ValueError("无法确认只进入了一次目标副本，保留当前画面")
-    tour.wait(lambda image: scanner._marker("关卡选择-确认进入助战界面", image), "未确认助战选择页", 12)
+    tour.wait(lambda image: scanner._marker(support, image), "未确认助战选择页", 12)
 
 
 def run(context, settings, count, root):
@@ -150,6 +180,7 @@ def run(context, settings, count, root):
     from box_scan_action import ScanBox
     from core import android_session
     from modules.battle.repeat import _NODE_REPEAT
+    from modules.farm.storm_stock import read_home_ap, read_home_stock
     import mfaalog
 
     root = Path(root).resolve()
@@ -181,7 +212,19 @@ def run(context, settings, count, root):
                 check()
                 if i:
                     tour.identify(home_only=True, verify_only=True)
-                mfaalog.progress(f'已核对{account["label"]}，正在进入「{stage["name"]}」第 {i+1}/{count} 场。')
+                balance = read_home_ap(tour)
+                if balance is not None and balance < stage["ap"]:
+                    raise ValueError(f'已完成 {i}/{count} 场，当前仅剩 {balance} AP，本关每场需要 {stage["ap"]} AP。')
+                energy = f"当前 {balance} AP，" if balance is not None else ""
+                if stage.get("stormPods"):
+                    stock = read_home_stock(tour)
+                    if stock is None or stock < stage["stormPods"]:
+                        reason = "未能确认风暴罐库存" if stock is None else "风暴罐库存不足"
+                        raise ValueError(f"已完成 {i}/{count} 场，{reason}。已停止，不会兑换风暴罐。")
+                    energy += f"风暴罐库存 {stock} 个，本场消耗 {stage['stormPods']} 个，"
+                mfaalog.progress(f'已核对{account["label"]}，{energy}每场 {stage["ap"]} AP，'
+                                 f'正在进入「{stage["name"]}」第 {i+1}/{count} 场。')
+                check()
                 enter(context, scanner, tour, root, stage)
                 check()
                 ctx = context.clone()

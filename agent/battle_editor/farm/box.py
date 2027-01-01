@@ -149,6 +149,9 @@ def normalize_box(raw, region="CN", *, allow_empty=False):
               "supports": [_member(row, support=True) for row in supports],
               "warnings": []}
     _check(len(result["mysticCodes"]) == len(codes), "御主礼装 ID 重复。")
+    cost = _integer(raw.get("costMax"))
+    if cost is not None and 1 <= cost <= 300:
+        result["costMax"] = cost
     if "classBoards" in raw:
         result["classBoards"] = _class_boards(raw["classBoards"])
     if "classStatistics" in raw:
@@ -331,6 +334,9 @@ def load_box(root, region="CN", *, allow_empty=False):
     if overrides.exists():
         raw = _apply_overrides(raw, read_snapshot(overrides), region)
     result = normalize_box(raw, region, allow_empty=allow_empty)
+    # The desktop planner gets this separately from account_cost. Master
+    # level changes must not invalidate existing party fingerprints.
+    result.pop("costMax", None)
     # Resolve after merging manual corrections, even for an imported roster with no OCR snapshot.
     for sid, member in result["servants"].items():
         box_scan.apply_versions(sid, member, snapshot["quests"])

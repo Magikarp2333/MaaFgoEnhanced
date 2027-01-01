@@ -76,7 +76,7 @@ typedef FarmSuggestion = ({Json stage, int count, Object scope});
 /// everything inferred from the old card, including its storm pod allowance.
 class AutoFarmDraft {
   String _strategy = 'native', quest = '', pods = '0';
-  String cost = '117', trials = '24', phaseText = '';
+  String cost = '', trials = '24', phaseText = '';
   String? enemyHash;
   String get strategy => _strategy;
   set strategy(String value) {
@@ -103,15 +103,17 @@ class AutoFarmDraft {
   }
 
   bool get grand => stage?['kind'] == 'grand' || stage?['grandClass'] != null;
+  bool get ordeal => stage?['warId'] == 401;
   bool get daily => stage?['kind'] == 'daily' || stage?['daily'] != null;
-  bool supports(String mode) => mode == 'native' ? !grand : !daily;
+  bool supports(String mode) => mode == 'native' ? !grand : !daily && !ordeal;
 
   void chooseStage(Json? value) {
     select(value);
-    if (!supports(strategy)) strategy = daily ? 'native' : 'speed';
+    if (!supports(strategy)) strategy = daily || ordeal ? 'native' : 'speed';
   }
 
-  bool get canUsePods => stage == null || grand && stage?['stormPods'] != 0;
+  bool get canUsePods =>
+      stage == null || ordeal || grand && stage?['stormPods'] != 0;
   int get podLimit => int.tryParse(pods, radix: 10) ?? -1;
   String? get issue {
     if ((int.tryParse(quest, radix: 10) ?? 0) < 1) return '请先选择关卡或输入关卡 ID。';
@@ -121,11 +123,17 @@ class AutoFarmDraft {
     if (!farmStrategies.containsKey(strategy)) return '请选择周回策略。';
     if (grand && strategy == 'native') return '冠位本请选择效率优先或羁绊优先。';
     if (daily && strategy != 'native') return '日常本请选择通用挂机。';
+    if (ordeal && strategy != 'native') return '白纸化地球请选择通用挂机。';
+    if (ordeal && (podLimit < 0 || podLimit > 9)) {
+      return '白纸化地球仅使用库存风暴罐，上限应在 0 到 9 之间。';
+    }
     if (canUsePods && (podLimit < 0 || podLimit > 999)) {
       return '风暴罐上限应在 0 到 999 之间。';
     }
     final limit = int.tryParse(cost, radix: 10) ?? 0;
-    if (limit < 1 || limit > 300) return 'COST 上限应在 1 到 300 之间。';
+    if (cost.isNotEmpty && (limit < 1 || limit > 300)) {
+      return 'COST 上限应在 1 到 300 之间，留空自动计算。';
+    }
     if (phaseText.isNotEmpty && (phase == null || phase! < 1 || phase! > 999)) {
       return '关卡小节应在 1 到 999 之间。';
     }
@@ -167,7 +175,8 @@ Json applePolicy(Json policy) => {
 
 class _TaskOptions {
   String countText = '1';
-  String budget = '40', bond = 'check', rotation = 'reserve';
+  String? budget;
+  String bond = 'check', rotation = 'reserve';
   bool automatic = false;
   bool useCurrent = false;
 }
@@ -227,6 +236,7 @@ class Draft {
   }
 
   String? get budgetIssue {
+    if (autoBudget && requiredAP == null) return null;
     final cap = int.tryParse(budget, radix: 10);
     if (cap == null || cap < 1 || cap > 99999) {
       return '自然 AP 上限应在 1 到 99999 之间。';
@@ -246,7 +256,9 @@ class Draft {
   set countText(String value) => _current.countText = value;
   int get count => target.batch;
   set count(int value) => countText = '$value';
-  String get budget => _current.budget;
+  bool get autoBudget => _current.budget == null;
+  void resetBudget() => _current.budget = null;
+  String get budget => _current.budget ?? requiredAP?.toString() ?? '';
   set budget(String value) => _current.budget = value;
   String get bond => _current.bond;
   set bond(String value) => _current.bond = value;
@@ -300,7 +312,10 @@ class Draft {
       'options': <String, dynamic>{
         if (task.hasCount) 'count': exchangeRuns ?? count,
         if (task.guarded) 'bondHandling': bond,
-        if (task.hasBudget) ...{'maxAP': ap, 'rotation': rotation},
+        if (task.hasBudget) ...{
+          if (!autoBudget || requiredAP != null) 'maxAP': ap,
+          'rotation': rotation,
+        },
         if (task == Task.rotate) 'questId': id,
         if (task == Task.rotate && selectedStage != null)
           'phase': selectedStage!['phase'],
@@ -309,7 +324,7 @@ class Draft {
           'autoStrategy': autoFarm.strategy,
           if (autoFarm.phase case final int phase when phase > 0)
             'phase': phase,
-          if (autoFarm.cost != '117') 'costLimit': int.parse(autoFarm.cost),
+          if (autoFarm.cost.isNotEmpty) 'costLimit': int.parse(autoFarm.cost),
           if (autoFarm.strategy != 'native') ...{
             if (autoFarm.trials != '24')
               'maxTrials': int.parse(autoFarm.trials),
@@ -470,7 +485,7 @@ class Workspace {
     draft
       ..task = Task.autoFarm
       ..count = suggestion.count
-      ..budget = ''
+      ..resetBudget()
       ..rotation = 'reserve';
     draft.autoFarm
       ..recognize = false

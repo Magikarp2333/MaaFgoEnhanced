@@ -548,7 +548,7 @@ void main() {
         await click(t, '关卡资料');
         expect(find.text('按本人预设'), findsOneWidget);
         expect(find.text('周常与轮换'), findsNothing);
-        await click(t, '确认使用日服敌方数据');
+        expect(find.textContaining('已自动匹配日服'), findsOneWidget);
         await click(t, '搜索队伍');
         expect(api.log.last.$2['options']['grandBondMode'], 'preset');
         expect(find.text('冠位满绊轮换'), findsOneWidget);
@@ -561,7 +561,6 @@ void main() {
             t.widget<TextField>(find.byType(TextField).last).controller!.text,
             '0',
           );
-          await t.enterText(find.byType(TextField).first, '80');
           await click(t, '带入任务中心');
           expect(find.textContaining('上限不足'), findsOneWidget);
           expect(request, isNull);
@@ -574,7 +573,8 @@ void main() {
           expect(options['maxAP'], 80);
           expect(options['maxStormPods'], 2);
           expect(options['rotation'], 'reserve');
-          expect(options['jpEnemyHashes'], {'94145437': 'sample'});
+          expect(options, isNot(contains('jpEnemyHashes')));
+          expect(options, isNot(contains('costLimit')));
           expect(options, isNot(contains('grandClass')));
           expect(options, isNot(contains('grandBondMode')));
           expect(api.log.map((e) => e.$1), isNot(contains('farm_prepare')));

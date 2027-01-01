@@ -143,7 +143,6 @@ void main() {
   test('Automatic phase, scan modes, mining and weekly branches do not leak hidden fields', () {
     expect(initialValues(jobs.schema('farm_rotate')), {
       'count': 1,
-      'maxAP': 40,
       'maxStormPods': 0,
       'offline': false,
     });

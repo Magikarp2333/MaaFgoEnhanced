@@ -235,6 +235,9 @@ class Backend(Endpoint):
             result = {k: v[0] for k, v in inventories.items()}
             if account:
                 result["account"] = account
+                from battle_editor.stat_import import account_cost
+                if (cost := account_cost(self.root)) is not None:
+                    result["costMax"] = cost
             from battle_editor.data_import import summary
             imported = summary(home)["last"]
             if imported:
@@ -432,7 +435,9 @@ class Backend(Endpoint):
             if name == "farm_search":
                 if self.farm and self.farm.thread.is_alive():
                     raise EditorError("farm_busy", "已有配队搜索，请先查询或取消。")
-                self.farm = FarmSearch(self.root, self.runner.layer, args)
+                from battle_editor.current_quest_screen import recent_limits
+                self.farm = FarmSearch(self.root, self.runner.layer, args,
+                                       observed_cost=recent_limits(self.runner).get("costMax"))
                 self.farm.thread.start()
                 return self.farm.status()
             if self.farm is None or args["searchId"] != self.farm.state["searchId"]:
@@ -552,13 +557,14 @@ class Backend(Endpoint):
         if name == "capture_quest":
             if self.runner.layer != "cn":
                 raise ValueError("关卡资料匹配仅支持国服，日服可以直接周回当前关卡。")
-            from battle_editor.current_quest_screen import capture_quest_screen
+            from battle_editor.current_quest_screen import capture_quest_screen, remember_limits
             from battle_editor.current_quest import resolve_current_quest
             frame = capture_quest_screen(self.runner)
-            if not frame["lines"]:
-                return {"screen": frame["screen"], "status": "unknown", "message": frame["message"]}
             # No OCR text leaves the device worker. Network refreshes run separately.
-            result = resolve_current_quest(frame["lines"], project_root=self.root, offline=True)
+            result = (resolve_current_quest(frame["lines"], project_root=self.root, offline=True)
+                      if frame["lines"] else {"status": "unknown", "message": frame["message"]})
+            if limits := remember_limits(self.runner, frame, result):
+                result["screenLimits"] = limits
             return {**result, "screen": frame["screen"]}
         if name == "capture_battle":
             from battle_editor.battle_probe import capture_battle

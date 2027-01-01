@@ -592,11 +592,12 @@ Future<Json?> automation(
   final int requiredAP = (grand?['ap'] ?? 0) * count;
   final int requiredPods = (grand?['stormPods'] ?? 0) * count;
   Json request() {
-    if ((ap ?? 0) <= 0 ||
+    if ((ap != null && ap! <= 0) ||
         (kind == 'weekly' ? (runs ?? 0) < 1 : quest <= 0 || phase <= 0)) {
       throw const FormatException('请填写有效的上限与任务参数');
     }
-    if (grand != null && (ap! < requiredAP || pods < requiredPods)) {
+    if (grand != null &&
+        ((ap ?? requiredAP) < requiredAP || pods < requiredPods)) {
       throw FormatException(
         '上限不足。$count 场需要 $requiredAP AP 和 $requiredPods 个风暴罐。',
       );
@@ -618,9 +619,9 @@ Future<Json?> automation(
           if (hash != null) 'jpEnemyHashes': {'$quest': hash},
           if (requiredPods > 0) 'maxStormPods': pods,
         },
-        'maxAP': ap,
+        if (ap != null || requiredAP > 0) 'maxAP': ap ?? requiredAP,
         'rotation': rotation,
-        'costLimit': cfg['costLimit'],
+        if (cfg['costLimit'] != null) 'costLimit': cfg['costLimit'],
       },
     };
   }
@@ -650,7 +651,7 @@ Future<Json?> automation(
       }, (v) => update(() => rotation = v)),
       flow([
         if (kind == 'weekly') digits('场数上限', runs, (v) => runs = v),
-        digits('自然 AP 上限', ap, (v) => ap = v, length: 5),
+        digits('AP 上限（留空自动）', ap, (v) => ap = v, length: 5, width: 166),
         if (requiredPods > 0) digits('风暴罐上限', pods, (v) => pods = v ?? 0),
       ]),
       footer(

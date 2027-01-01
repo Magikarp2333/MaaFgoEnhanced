@@ -78,7 +78,7 @@ internal fun FarmCaptureButton(value: String, enabled: Boolean, overlay: Boolean
                 Text("导入国服登录抓包 JSON")
             }
             if (error) Text("原选择保留。请导入 64 MiB 以内、含好友 ID 和御主礼装的完整国服登录 JSON。", style = style)
-            Text("只在本机保留配队所需的练度、持有清单和账号核验摘要。", style = style)
+            Text("只在本机保留配队所需的练度、持有清单、御主等级、COST 和账号核验摘要。", style = style)
         }
         if (value != "local") {
             val useLocal: () -> Unit = { update("local"); error = false }

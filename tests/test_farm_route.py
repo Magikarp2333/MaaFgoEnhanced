@@ -149,6 +149,9 @@ class MemoryTasker:
             response = {"nonce": cmd["nonce"]}
             if cmd["step"] == "account":
                 response["tag"] = self.tag
+            if cmd.get("readPods"):
+                response.update(podsCurrent=getattr(self.runner, "test_pods", 7),
+                                apCurrent=getattr(self.runner, "test_ap", 150))
             if cmd["step"] == "weekly":
                 self.mission_requests.append(cmd["missionIds"])
                 response["remaining"] = next(self.readings)
@@ -218,6 +221,57 @@ class AutomationTests(unittest.TestCase):
         self.runner.thread.join(90)
         self.assertFalse(self.runner.thread.is_alive())
         return tasker, self.runner.status()
+
+    def test_ordeal_from_confirmation_and_formation_uses_ocr_without_replacing_quest(self):
+        from battle_editor import current_quest_screen as ocr
+        card = dict(screen="confirm", lines=["赏金猎人数光年", "AP40", "风暴罐"],
+                    screenLimits=dict(apCurrent=150, apMax=150, apCost=40, podsCost=1, podsCurrent=7))
+        team = dict(screen="formation", lines=[], message="队伍确认", screenLimits=dict(costUsed=91, costMax=113))
+        with patch.object(ocr, "capture_quest_screen", side_effect=[card, team]):
+            found = self.api.call("capture_quest", {})
+            self.assertEqual((found["questId"], found["phase"], found["stormPods"]), (94137201, 1, 1))
+            self.assertEqual(self.api.call("capture_quest", {})["screenLimits"]["costMax"], 113)
+        opts = dict(questId=94137201, phase=1, autoStrategy="native", count=3)
+        def preview(**edits):
+            return self.api.call("preview_job", dict(kind="farm_rotate", options={**opts, **edits}))
+        self.assertFalse(preview()["canStart"])
+        plan = preview(maxStormPods=3)
+        self.assertTrue(plan["canStart"], plan["blockers"])
+        self.assertEqual((plan["policy"]["maxAP"], plan["policy"]["stormPodsRequired"]), (120, 3))
+        for key, value in dict(costLimit=113, apCurrent=150, costSource="screen", apSource="screen").items():
+            self.assertEqual(plan["validation"][key], value)
+        self.assertEqual(preview(maxStormPods=3, costLimit=95)["validation"]["costLimit"], 95)
+        self.assertFalse(preview(maxStormPods=3, maxAP=119)["canStart"])
+        self.assertNotIn("apCost", ocr.recent_limits(self.runner, {**plan["validation"]["stage"], "phase": 2}))
+        with patch.object(ocr, "monotonic", return_value=ocr.monotonic()+601):
+            self.assertEqual(ocr.recent_limits(self.runner, plan["validation"]["stage"]), {})
+        bind(self.root, "123456789013")
+        self.assertEqual(ocr.recent_limits(self.runner, plan["validation"]["stage"]), {})
+
+    def test_ordeal_inventory_and_current_ap_bound_each_battle(self):
+        opts = dict(kind="farm_rotate", questId=94137201, count=1, maxStormPods=1, autoStrategy="native")
+        for energy, pods, expected in ((150, 7, 1), (39, 7, 0), (150, 0, 0), (150, None, 0)):
+            with self.subTest(energy=energy, pods=pods):
+                self.runner.test_ap, self.runner.test_pods = energy, pods
+                device, status = self.simulate([], [{}], **opts)
+                self.assertEqual(len(device.lineups), expected, status)
+                self.assertEqual(device.entries.count("章节导航"), expected)
+                self.assertEqual(status["status"], "completed" if expected else "failed", status)
+
+    def test_auto_budget_follows_unique_half_price_read_on_current_card(self):
+        from battle_editor import current_quest_screen as ocr
+        card = dict(screen="detail", lines=["爆炸中心地", "AP2"])
+        with patch.object(ocr, "capture_quest_screen", return_value=card):
+            found = self.api.call("capture_quest", {})
+        self.assertEqual(found["ap"], 2)
+        self.assertEqual(found["catalogAP"], 4)
+        opts = dict(questId=93000002, count=3, autoStrategy="native")
+        plan = self.api.call("preview_job", dict(kind="farm_rotate", options=opts))
+        self.assertEqual(plan["policy"]["maxAP"], 6)
+        self.assertEqual(plan["validation"]["apSource"], "screen")
+        weekly = self.api.call("preview_job", dict(kind="weekly", options={"count": 3}))
+        self.assertGreater(weekly["policy"]["maxAP"], 0)
+        self.assertEqual(weekly["validation"]["apSource"], "weekly")
 
     def test_grand_route_preview_requires_budget_available_owner_and_complete_preset(self):
         self.enterContext(patch.object(auto, "cn_day", side_effect=routes.cn_day))

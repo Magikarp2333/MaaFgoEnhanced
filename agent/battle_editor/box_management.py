@@ -80,7 +80,9 @@ class BoxManagement:
             engine = bool(compiled) or all((public.release/"engine"/name).is_file() for name in PIN)
         except (ValueError, OSError):
             engine = False
+        from .stat_import import account_cost
         result = {"revision": revision, "instance": self.root.name, "account": account,
+                  "costMax": account_cost(self.root),
                   "dataImport": data_import.summary(profile),
                   "engine": engine,
                   "warnings": effective["warnings"], "run": run, "last": observed.get("lastScan"),
@@ -206,7 +208,8 @@ class BoxManagement:
                         return PublicData(self.root, offline=opts["offline"]).describe(q, phase)
                     if self.search and self.search.thread.is_alive():
                         raise EditorError("farm_busy", "已有配队搜索进行中", 409)
-                    self.search = FarmSearch(self.root, "cn", {"questId": q, "phase": phase, "options": opts})
+                    self.search = FarmSearch(self.root, "cn", {"questId": q, "phase": phase,
+                                                              "options": body.get("options", {})})
                     self.search.thread.start()
                     return self.search.status()
                 _require(self.search and body.get("searchId") == self.search.state["searchId"], "搜索结果已失效")

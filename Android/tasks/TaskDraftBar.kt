@@ -19,15 +19,65 @@ internal val LocalTaskDraft = staticCompositionLocalOf { false }
 internal val LocalFarmBudget = staticCompositionLocalOf<FarmBudget?> { null }
 internal fun ResolvedConfiguredTask.farmBudgetForEditor() = options.farmBudget()
 
+/** Project flat, persisted chapter keys into section → chapter → quest for both editors.
+ * Tapping a section selects its first real chapter, retaining the active one on a repeated tap.
+ * Neither the resolver nor the saved configuration ever sees an artificial section key.
+ */
+internal fun ResolvedConfiguredTask.withFarmChapters(): ResolvedConfiguredTask {
+    if (taskName != com.aliothmoon.maafw.runner.AUTO_FARM) return this
+    val separator = " › "
+    return copy(options = options.map { option ->
+        if (option.name != "全自动周回章节" || option.cases.any { separator !in it.label }) return@map option
+        val groups = option.cases.groupBy { it.label.substringBefore(separator) }
+        option.copy(label = "篇章", cases = groups.map { (section, chapters) ->
+            val active = chapters.singleOrNull { it.active }
+            val visible = if (active == null) emptyList() else listOf(
+                option.copy(depth = option.depth + 1, cases = chapters.map { chapter ->
+                    chapter.copy(label = chapter.label.substringAfter(separator))
+                })
+            )
+            (active ?: chapters.first()).copy(label = section, children = visible)
+        })
+    })
+}
+
 @Composable
-internal fun FarmBudgetButton(amount: Int, overlay: Boolean, enabled: Boolean, setInput: (String) -> Unit) {
-    val label = "上限设为 $amount AP"
-    val apply = { setInput(amount.toString()) }
+private fun LimitAction(label: String, overlay: Boolean, enabled: Boolean, apply: () -> Unit) {
     if (overlay) {
         OverlayBarButton(enabled = enabled, onClick = apply) {
             Text(label, style = MaterialTheme.typography.labelSmall)
         }
     } else TextButton(enabled = enabled, onClick = apply) { Text(label) }
+}
+
+@Composable
+internal fun PodLimitButton(budget: FarmBudget, overlay: Boolean, enabled: Boolean, setInput: (String) -> Unit) {
+    val count = budget.count ?: return
+    if (count <= 9 && !budget.podsReady) {
+        LimitAction("上限设为 $count 个", overlay, enabled) { setInput(count.toString()) }
+    }
+}
+
+/** Both editors hide the wire sentinel. A positive override survives changes of stage and count. */
+@Composable
+internal fun FarmBudgetButton(
+    budget: FarmBudget, ap: Boolean, automatic: Boolean, overlay: Boolean,
+    enabled: Boolean, setInput: (String) -> Unit,
+) {
+    val style = if (overlay) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall
+    val name = if (ap) "自然 AP" else "队伍 COST"
+    if (automatic) {
+        Text("$name 上限 · 自动", style = style)
+        Text(if (ap) budget.apMessage else "按当前账号的 COST 上限配队。", style = style)
+        LimitAction("手动设置 $name", overlay, enabled) {
+            setInput(if (ap) budget.batchAP?.toString().orEmpty() else "")
+        }
+    } else {
+        if (ap) budget.suggestedLimit?.let { amount ->
+            LimitAction("上限设为 $amount AP", overlay, enabled) { setInput(amount.toString()) }
+        }
+        LimitAction("恢复自动 · $name", overlay, enabled) { setInput("0") }
+    }
 }
 
 @Composable

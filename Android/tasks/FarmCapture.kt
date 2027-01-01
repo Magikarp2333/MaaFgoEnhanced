@@ -19,7 +19,7 @@ import kotlinx.serialization.json.*
 /** The privileged process receives a digest and a minimal roster, never a login or its URI. */
 internal object FarmCapture {
     private val fields = mapOf(
-        "userGame" to setOf("friendCode", "rkchannel"),
+        "userGame" to setOf("friendCode", "rkchannel", "costMax", "lv"),
         "userSvt" to setOf("id", "svtId", "lv", "limitCount", "adjustAtk", "adjustHp",
             "skillLv1", "skillLv2", "skillLv3", "treasureDeviceLv1", "status"),
         "userSvtCollection" to setOf("svtId", "friendship", "friendshipRank", "friendshipExceedCount"),
@@ -29,7 +29,14 @@ internal object FarmCapture {
     private fun digest(bytes: ByteArray) =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-    internal class Snapshot(val bytes: ByteArray, val label: String)
+    internal class Snapshot(val bytes: ByteArray, val label: String, val cost: Int?)
+
+    // Chaldea userLevel[1..200].maxCost, matching farm.login.master_cost.
+    // Increases occur every odd level through 89, then at these breakpoints.
+    private val lateLevels = intArrayOf(92, 95, 98, 101, 104, 107, 111, 115, 119,
+        123, 127, 140, 150, 160, 170, 180, 190, 200)
+    private fun levelCost(level: Int): Int? = if (level !in 1..200) null else
+        56 + ((level - 1) / 2).coerceAtMost(44) + lateLevels.count { level >= it }
 
     /** Display a separate, opaque label. Never expose file names, owner data or the lookup key. */
     internal fun readVerified(pi: File, key: String): Snapshot {
@@ -42,7 +49,17 @@ internal object FarmCapture {
         val imported = path.lastModified().takeIf { it > 0 }?.let {
             SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(Date(it))
         }
-        return Snapshot(raw, "登录快照 · $token" + (imported?.let { " · 首次导入 $it" } ?: " · 导入时间未知"))
+        val master = Json.parseToJsonElement(raw.decodeToString()).jsonObject["userGame"]?.jsonObject
+        val level = master?.get("lv")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+        val direct = master?.get("costMax")?.jsonPrimitive?.intOrNull?.takeIf { it in 1..300 }
+        val cost = direct ?: level?.let(::levelCost)
+        val label = buildString {
+            append("登录快照 · $token")
+            if (level != null) append(" · 御主等级 $level")
+            if (cost != null) append(" · COST $cost" + if (direct == null) "（按等级）" else "")
+            append(imported?.let { " · 首次导入 $it" } ?: " · 导入时间未知")
+        }
+        return Snapshot(raw, label, cost)
     }
 
     private class Limited(input: InputStream) : FilterInputStream(input) {
@@ -70,6 +87,7 @@ internal object FarmCapture {
 
     internal fun project(input: InputStream): ByteArray {
         val tables = mutableMapOf<String, JsonElement>()
+        val master = mutableMapOf<String, JsonElement>()
         val owners = mutableSetOf<String>()
         val instances = mutableSetOf<String>()
         var owner: String? = null
@@ -141,7 +159,14 @@ internal object FarmCapture {
                                     }
                                     r.endArray()
                                     if (name == "userGame") {
-                                        require(rows.single()["rkchannel"]?.jsonPrimitive?.longOrNull != 1000L)
+                                        val game = rows.single()
+                                        require(game["rkchannel"]?.jsonPrimitive?.longOrNull != 1000L)
+                                        for (key in listOf("costMax", "lv")) {
+                                            val value = game[key]?.jsonPrimitive?.intOrNull ?: continue
+                                            if (value > 0 && (key != "costMax" || value <= 300)) {
+                                                master[key] = JsonPrimitive(value)
+                                            }
+                                        }
                                     } else tables[name] = JsonArray(rows)
                                 }
                             }
@@ -159,6 +184,7 @@ internal object FarmCapture {
             put("version", 1)
             put("owner", requireNotNull(owner))
             put("serverTime", time)
+            if (master.isNotEmpty()) put("userGame", JsonObject(master))
             put("tables", JsonObject(tables))
         }.toString().toByteArray().also { require(it.size <= 4 * 1024 * 1024) }
     }

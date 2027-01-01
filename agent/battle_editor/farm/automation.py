@@ -47,6 +47,8 @@ def configure(plan, runner, opts):
     if runner.layer != "cn" or not isinstance(opts, dict) or opts.keys() - allowed:
         raise ValueError("自动周回仅支持国服，请检查任务参数")
     for key, low, high in (("count", 1, 999), ("maxAP", 1, 99999)):
+        if key == "maxAP" and key not in opts:
+            continue
         if type(opts.get(key)) is not int or not low <= opts[key] <= high:
             raise ValueError(f"必须提供 {key}，范围 {low}～{high}")
     mode = opts.get("rotation", "reserve")
@@ -86,6 +88,13 @@ def configure(plan, runner, opts):
         if not weekly:
             stages = {k: s for k, s in stages.items() if "daily" not in s}
             if auto and not stages:
+                from .routes import ordeal_stages
+                ordeal = ordeal_stages(runner.root, day).get(ids[0])
+                if ordeal:
+                    if auto != "native":
+                        raise ValueError("白纸化地球全自动周回请选择通用挂机")
+                    stages[ids[0]] = ordeal
+            if auto and not stages:
                 gate = daily_stages(runner.root, day).get(ids[0])
                 if gate:
                     if auto != "native":
@@ -104,28 +113,49 @@ def configure(plan, runner, opts):
     plan.entry, plan.action = CHECK, "farm_route_checkpoint"
     plan.count = opts["count"]
     plan.battle_options = deepcopy(opts)
-    plan.policy = dict(maxAP=opts["maxAP"], refills={}, flameLimits={}, seals=0, disableRecovery=True)
+    from ..current_quest_screen import recent_limits
+    screen = recent_limits(runner, None if weekly else stages[ids[0]])
+    if "apCost" in screen and not group and stages[ids[0]]["ap"] != screen["apCost"]:
+        stage = stages[ids[0]]
+        if stage.get("stormPods"):
+            raise ValueError("实际关卡消耗和目录不符，请重新核对")
+        stages[ids[0]] = {**stage, "catalogAP": stage["ap"], "ap": screen["apCost"]}
+    # Weekly missions can change routes after every result. Show a ceiling
+    # based on the most expensive eligible quest, not a predicted spend.
+    required = max(s["ap"] for s in stages.values()) * plan.count
+    maximum = opts.get("maxAP", required)
+    if not 1 <= maximum <= 99999:
+        raise ValueError(f"预计本批需要 {required} AP，请减少场数或核对上限")
+    plan.policy = dict(maxAP=maximum, refills={}, flameLimits={}, seals=0, disableRecovery=True)
     home, account = current(runner.root)
     plan.validation = dict(date=day, weekId=week.get("id"), rotation=mode, candidates=len(stages),
                            strategy=strategy, dailyStrategy="native" if weekly else None,
                            goals=goals, account=account and account["label"],
                            manual=[str(g["id"]) for g in week.get("missions", []) if not g["conds"] and not objective(g)])
+    plan.validation["apSource"] = "screen" if "apCost" in screen else "weekly" if weekly else "catalog"
+    if "apCurrent" in screen:
+        plan.validation["apCurrent"] = screen["apCurrent"]
     if not weekly:
         stage = stages[ids[0]]
         if "phase" in opts and (type(opts["phase"]) is not int or opts["phase"] != stage["phase"]):
             raise ValueError("只允许导航到本关可重复的小节")
         plan.validation["stage"] = stage
-        configure_storm_budget(plan, stage if group else None, opts)
+        configure_storm_budget(plan, stage if group or stage.get("stormPods") else None, opts)
+        if stage.get("warId") == 401 and (plan.count > 9 or opts.get("maxStormPods", 0) > 9):
+            plan.blockers.append("白纸化地球仅用库存，每批最多消耗 9 个风暴罐。")
         if auto:
             plan.validation["autoStrategy"] = auto
             plan.policy["apRequired"] = stage["ap"] * plan.count
         if group:
             plan.validation.update(enemySource=source, enemyHash=quest.get("enemyHash"))
-        if stage["ap"] * plan.count > opts["maxAP"]:
+        if required > maximum:
             plan.blockers.append("自然 AP 上限不足以完成指定场数")
     if not account:
         plan.blockers.append("须先从国服终端核验好友 ID 并导入 BOX")
         return
+    cost, cost_source = planner.resolve_cost(runner.root, search.get("costLimit"), screen.get("costMax"))
+    search["costLimit"] = cost
+    plan.validation.update(costLimit=cost, costSource=cost_source)
     if auto:
         from ..stat_import import read_details
         details = read_details(home) or {}
@@ -238,6 +268,8 @@ class Route:
         attach = dict(step=step, nonce=token, day=self.preview["date"], weekId=self.preview["weekId"] or 0)
         if missing is not None:
             attach["missionIds"] = sorted(missing)
+        if step == "home" and self.preview.get("stage", {}).get("warId") == 401 and self.done < self.plan.count:
+            attach["readPods"] = True
         if step == "box":
             attach.update(tag=self.cfg["tag"], requestDigest=self.cfg["requestDigest"],
                           options=self.cfg["repairOptions"])
@@ -249,6 +281,8 @@ class Route:
             end = "迦门-副本选择完毕" if "daily" in stage else "关卡选择-确认进入助战界面"
             if stage.get("grandClass"):
                 end = "戴冠战-先下滑到最下面"
+            elif stage.get("warId") == 401:
+                end = "OrdealCall-已到助战"
             overrides.append({end: {"next": [CHECK]}})
         path = self.folder / "route.json"
         path.unlink(missing_ok=True)
@@ -337,7 +371,16 @@ class Route:
         child = build_job(self.runner, args, project, weekly_native=native)
         if child.blockers:
             raise ValueError("，".join(child.blockers))
-        self.screen("home")
+        home = self.screen("home")
+        balance = home.get("apCurrent")
+        if stage.get("warId") == 401:
+            stock = home.get("podsCurrent")
+            if type(stock) is not int or not 1 <= stock <= 9:
+                raise ValueError("未核实可用的库存风暴罐，未进入关卡，未兑换。")
+        if balance is not None:
+            self.update(apCurrent=balance)
+            if balance < stage["ap"]:
+                raise ValueError(f'当前仅剩 {balance} AP，本关每场需 {stage["ap"]} AP。已停止，未补体。')
         self.screen("support", stage)
         self.guard()
         if native:

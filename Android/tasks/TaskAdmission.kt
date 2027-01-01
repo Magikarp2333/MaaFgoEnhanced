@@ -121,10 +121,18 @@ internal class TaskAdmission(private val drafts: TaskDrafts = TaskDrafts(), priv
             return reject("请在国服单独启动全自动周回，每批 1 至 999 场。")
         }
         val count = task.attach("原生自动战斗_多次入口")[COUNT]?.jsonPrimitive?.content
+        val pods = if (autoFarm && ("storm_pods" in options || "max_pods" in options)) {
+            if (options["storm_pods"] != JsonPrimitive(1)) return reject("风暴罐消耗不明，请重新选关。")
+            (options["max_pods"] as? JsonPrimitive)?.content.orEmpty()
+        } else null
         val budget = if (autoFarm) FarmBudget(
-            options["stage_label"]?.jsonPrimitive?.content, count, options["max_ap"]?.jsonPrimitive?.content,
+            options["stage_label"]?.jsonPrimitive?.content, count, options["max_ap"]?.jsonPrimitive?.content, pods,
         ) else null
         if (budget != null && !budget.ready) return reject(budget.message)
+        val costLimit = if (autoFarm) {
+            (options["cost_limit"] as? JsonPrimitive)?.intOrNull?.takeIf { it in 0..300 }
+                ?: return reject("请恢复自动匹配 COST，或手动限制在 1～300。")
+        } else null
         if (resumed != null && !big && count != resumed.remaining) return reject("未核实剩余场数，请重新检查任务。")
         val exchange = fixed && options["grand_mode"] == JsonPrimitive("exchange")
         if ((big || exchange || autoFarm) && trigger is RunTrigger.Schedule) {
@@ -133,6 +141,7 @@ internal class TaskAdmission(private val drafts: TaskDrafts = TaskDrafts(), priv
         var payload: String? = null
         var digest: String? = null
         var source = "同账号本机 BOX"
+        var captureCost: Int? = null
         if (autoFarm && options["capture_ref"] != JsonPrimitive("local")) {
             val key = (options["capture_ref"] as? JsonPrimitive)?.content.orEmpty()
             if (!key.matches(Regex("[a-f0-9]{64}"))) return reject("请导入国服登录抓包 JSON。")
@@ -143,10 +152,11 @@ internal class TaskAdmission(private val drafts: TaskDrafts = TaskDrafts(), priv
                     GZIPOutputStream(output).use { it.write(snapshot.bytes) }
                     val encoded = "data=G" + Base64.getUrlEncoder().withoutPadding().encodeToString(output.toByteArray())
                     require(encoded.length <= 256 * 1024)
-                    encoded to snapshot.label
+                    Triple(encoded, snapshot.label, snapshot.cost)
                 }
                 payload = capture.first
                 source = capture.second
+                captureCost = capture.third
                 digest = key
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -226,6 +236,12 @@ internal class TaskAdmission(private val drafts: TaskDrafts = TaskDrafts(), priv
                         appendLine("${options["stage_label"]?.jsonPrimitive?.content}，共 $count 场。")
                         appendLine("只用自然 AP。" + requireNotNull(budget).message)
                         appendLine("配队来源 · $source")
+                        appendLine(when {
+                            costLimit == 0 && captureCost != null -> "队伍 COST 上限 · 自动 $captureCost"
+                            costLimit == 0 -> "队伍 COST 上限 · 自动匹配账号，缺少资料时使用 117。"
+                            captureCost != null -> "队伍 COST 上限 · 手动 $costLimit，本批使用 ${minOf(captureCost, requireNotNull(costLimit))}。"
+                            else -> "队伍 COST 上限 · 手动 $costLimit，以账号实际可用额度为限。"
+                        })
                         appendLine("将替换游戏当前队伍。满绊或无法核验时停止。")
                     } else appendLine(task.refillSummary(refill, apples))
                     if (fixed) appendLine("方案 $name")

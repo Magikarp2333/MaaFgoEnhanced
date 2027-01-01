@@ -18,7 +18,10 @@ from battle_editor.ai_team.training import update_training
 from battle_editor.bond_optimizer import read_inventory
 from battle_editor.box_management import BoxManagement
 from battle_editor.farm import planner, repair
-from battle_editor.farm.box import load_box
+from battle_editor.farm.box import load_box, normalize_box
+from battle_editor.farm.login import master_cost, project_login
+from battle_editor.inventory_storage import save_capture_inventory
+from battle_editor.stat_import import account_cost
 from battle_editor.server import create_server
 from battle_editor.storage import EditorError
 import check_stat_exporter
@@ -65,6 +68,59 @@ class StatImportTests(unittest.TestCase):
 
     def commit(self, preview):
         return self.panel.dispatch("POST", "import-confirm", {"previewId": preview["previewId"]})
+
+    def test_master_cost_prefers_direct_value_and_uses_only_known_level_tiers(self):
+        self.assertEqual(master_cost({"lv": 180, "costMax": "113"}), 113)
+        for level, expected in ((1, 56), (2, 56), (3, 57), (88, 99), (89, 100), (91, 100), (92, 101),
+                                (107, 106), (110, 106), (111, 107), (127, 111), (139, 111), (140, 112),
+                                (160, 114), (189, 116), (190, 117), (199, 117), (200, 118)):
+            self.assertEqual(master_cost({"lv": str(level), "costMax": 0}), expected, level)
+        for bad in ({}, None, {"lv": 201}, {"lv": 0}, {"lv": True}, {"costMax": True}, {"costMax": "301"},
+                    {"lv": 1.0}, {"costMax": "x"}, {"actMax": 130}):
+            self.assertIsNone(master_cost(bad), bad)
+
+    def test_cost_is_bound_to_the_confirmed_account_without_changing_party_digest(self):
+        doc = fixture()
+        player = doc["cache"]["replaced"]["userGame"][0]
+        player["lv"] = "180"
+        preview = self.preview(doc)
+        self.assertEqual(preview["costMax"], 116)
+        self.assertIsNone(account_cost(self.root))
+        self.commit(preview)
+        self.assertEqual(account_cost(self.root), 116)
+        details = json.loads((self.directory / "stat_cn.json").read_bytes())
+        self.assertNotIn("lv", details)
+        self.assertNotIn("userGame", details)
+        original = planner._account(self.root)
+        self.assertNotIn("costMax", original)
+        player.update(costMax=117)
+        self.commit(self.preview(doc))
+        self.assertEqual(account_cost(self.root), 117)
+        self.assertEqual(planner._account(self.root), original)
+        box_accounts.bind(self.root, "223456789012")
+        self.assertIsNone(account_cost(self.root))
+        box_accounts.bind(self.root, CODE)
+        self.assertEqual(account_cost(self.root), 117)
+
+    def test_old_or_missing_master_fields_do_not_mix_cost_across_sources(self):
+        doc = fixture()
+        doc["cache"]["replaced"]["userGame"][0].update(costMax=112)
+        raw = normalize_box(project_login(doc, CATALOG, []))
+        self.assertEqual(raw["costMax"], 112)
+        path = self.home / "config/Farm/CN/box.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(raw))
+        self.assertEqual(account_cost(self.root), 112)
+        self.assertNotIn("costMax", load_box(self.root))
+        self.commit(self.preview())
+        self.assertIsNone(account_cost(self.root))
+        self.commit(self.preview(doc))
+        self.assertEqual(account_cost(self.root), 112)
+        from battle_editor.capture_inventory import project_capture
+        save_capture_inventory(self.root, project_capture(fixture(), CATALOG))
+        self.assertEqual(account_cost(self.root), 112)
+        self.commit(self.preview())
+        self.assertIsNone(account_cost(self.root))
 
     def test_empty_box_aliases_shared_views_and_no_credentials(self):
         preview = self.preview()

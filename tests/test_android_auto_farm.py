@@ -50,7 +50,14 @@ class FarmingPhone(Phone):
 
     def run_task(self, entry, pipeline_override=None):
         if entry == "章节导航":
-            self.hits["关卡选择"] += 1
+            if self.nodes[ui.ENTRY]["attach"]["target"] == "94137201":
+                assert self.nodes["任务开始"]["next"] == ["OrdealCall-已到助战"]
+                assert not self.nodes["OrdealCall-已到助战"]["next"]
+                for node in ("OrdealCall-滑动", "赏金猎人数光年-2", "任务开始"):
+                    assert not self.hits[node]
+                    self.hits[node] += 1
+            else:
+                self.hits["关卡选择"] += 1
         elif entry == "原生自动战斗调度":
             policy = repeat.run_policy.ACTIVE[self.job.job_id]
             assert not policy.apples and not policy.seals and not policy.recovery
@@ -84,6 +91,9 @@ class AndroidAutoFarmTests(unittest.TestCase):
         self.enterContext(patch.object(repeat.run_policy, "load_policy", side_effect=lambda p: loader(p, self.root)))
         self.enterContext(patch.object(mobile, "resolve_resource_package", return_value="cn"))
         self.enterContext(patch.object(ScanBox, "_init_scale", self.scale))
+        self.enterContext(patch.object(ScanBox, "_frame", return_value=object()))
+        self.at_home = self.enterContext(patch.object(FriendCheck, "at_home", return_value=True))
+        self.energy = self.enterContext(patch("modules.farm.storm_stock.read_energy", return_value=None))
         self.enterContext(patch.object(FriendCheck, "wait", return_value=True))
         self.identify = self.enterContext(patch.object(FriendCheck, "identify",
                                           side_effect=lambda **_: accounts.bind(self.root, CODE)))
@@ -115,10 +125,84 @@ class AndroidAutoFarmTests(unittest.TestCase):
         self.assertFalse(accounts.current(self.root)[1])
         self.assertNotIn("MAAFGO_PROGRESS_DIR", os.environ)
 
+    def test_automatic_limits_resolve_from_selected_stage_and_master_data(self):
+        self.settings.update(max_ap=0, cost_limit=0)
+        with patch.object(auto.planner, "weekly_team", wraps=auto.planner.weekly_team) as team:
+            for player, limit, expected in (({"lv": 160}, 0, 114), ({"lv": 160, "costMax": 115}, 0, 115),
+                                            ({"costMax": 110}, 117, 110), ({"costMax": 118}, 108, 108),
+                                            ({}, 0, 117)):
+                with self.subTest(player=player, limit=limit):
+                    self.settings.update(cost_limit=limit, capture_ref=self.save({**sample(), "userGame": player}))
+                    self.assertTrue(self.execute(), self.messages.call_args_list)
+                    self.assertEqual(team.call_args.args[2]["costLimit"], expected)
+
+    def test_auto_ap_cannot_exceed_cap_or_bypass_numeric_validation(self):
+        self.settings.update(max_ap=0, cost_limit=0)
+        for key in ("max_ap", "cost_limit"):
+            for value in (False, -1, None, "0"):
+                with self.assertRaises(ValueError):
+                    auto.request(self.root, {**self.settings, key: value}, 2)
+        stage = {"name": "测试", "ap": 101}
+        with patch.object(auto.routes, "available", return_value={93000002: stage}):
+            with self.assertRaisesRegex(ValueError, "100899 AP"):
+                auto.request(self.root, {**self.settings, "stage_label": "测试 · 101 AP"}, 999)
+
+    def test_old_projection_uses_the_verified_accounts_limit(self):
+        self.settings.update(max_ap=0, cost_limit=0)
+        with patch("battle_editor.stat_import.account_cost", return_value=112) as local, \
+                patch.object(auto.planner, "weekly_team", wraps=auto.planner.weekly_team) as team:
+            self.assertTrue(self.execute(), self.messages.call_args_list)
+        local.assert_called_once_with(self.root)
+        self.assertEqual(team.call_args.args[2]["costLimit"], 112)
+
+    def test_snapshot_master_projection_only_accepts_picker_fields(self):
+        for player in (None, [], {"costMax": 301}, {"lv": True}, {"costMax": "114"}, {"userId": 12}):
+            self.settings.update(capture_ref=self.save({**sample(), "userGame": player}))
+            self.assertFalse(self.execute(), player)
+        self.assertFalse(self.context.receipts)
+
+    def test_only_confirmed_low_ap_stops_before_the_next_navigation(self):
+        self.settings.update(max_ap=0, cost_limit=0)
+        self.energy.side_effect = [(4, 140), (4, 140), (0, 140), (0, 140)]
+        self.assertFalse(self.execute())
+        self.assertEqual(len(self.context.receipts), 1)
+        self.assertIn("当前仅剩 0 AP，本关每场需要 4 AP", self.messages.call_args.args[0])
+        self.assertFalse(list((self.root / "config/Battle").glob("*.json")))
+
+    def test_inconsistent_ap_or_unconfirmed_home_screen_never_replaces_the_budget(self):
+        self.settings.update(max_ap=0, cost_limit=0)
+        self.at_home.side_effect = [True, True, False]
+        self.energy.side_effect = [(2, 140), (20, 140)]
+        self.assertTrue(self.execute(), self.messages.call_args_list)
+        self.assertEqual(self.energy.call_count, 2)
+        self.assertEqual(len(self.context.receipts), 2)
+
     def test_missing_victory_never_retries_even_if_maa_reports_success(self):
         self.context.victory = False
         self.assertFalse(self.execute())
         self.assertEqual(len(self.context.receipts), 1, self.messages.call_args_list)
+
+    def test_ordeal_requires_explicit_inventory_allowance_matching_the_actual_stage(self):
+        with self.assertRaisesRegex(ValueError, "风暴罐"):
+            auto.request(self.root, dict(self.settings, storm_pods=1, max_pods=2), 2)
+        self.settings.update(target="94137201", stage_label="赏金猎人数光年 · 40 AP", max_ap=0, cost_limit=0)
+        for values in ({}, {"storm_pods": 1}, {"storm_pods": True, "max_pods": 2},
+                       *({"storm_pods": 1, "max_pods": n} for n in (False, 0, 1, 10, "2"))):
+            with self.subTest(values=values), self.assertRaisesRegex(ValueError, "风暴罐"):
+                auto.request(self.root, dict(self.settings, **values), 2)
+
+    def test_ordeal_checks_two_terminal_frames_before_every_run_and_never_exchanges(self):
+        self.settings.update(target="94137201", stage_label="赏金猎人数光年 · 40 AP", max_ap=0,
+                             cost_limit=0, storm_pods=1, max_pods=2)
+        for readings, expected, completed in (([None], False, 0), ([2, 1], False, 0),
+                                              ([1, 1, 0, 0], False, 1), ([2, 2, 1, 1], True, 2)):
+            with self.subTest(readings=readings), patch("modules.farm.storm_stock.read_stock", side_effect=readings) as read:
+                self.context = FarmingPhone(self.settings)
+                self.assertEqual(self.execute(), expected, self.messages.call_args_list)
+                self.assertEqual(read.call_count, len(readings), self.messages.call_args_list)
+                self.assertEqual(len(self.context.receipts), completed)
+                if not expected:
+                    self.assertIn("不会兑换风暴罐", self.messages.call_args.args[0])
 
     def test_no_fallback_for_changed_snapshot_unknown_account_or_low_ap(self):
         self.settings["max_ap"] = 7
@@ -141,14 +225,18 @@ class AndroidAutoFarmTests(unittest.TestCase):
         self.assertNotIn("吃苹果", task["option"])
         prepare_android.copy_agent(ROOT / "agent", self.root / "agent")
         prepare_grand_runtime(ROOT, self.root)
-        self.assertTrue((self.root / "agent/battle_editor/farm/android_auto.py").is_file())
+        for module in ("battle_editor/farm/android_auto.py", "modules/farm/screen_limits.py", "modules/farm/storm_stock.py"):
+            self.assertTrue((self.root / "agent" / module).is_file(), module)
         stages = []
         with patch("battle_editor.local_runner.program_root", return_value=self.root):
             for group in phone["option"][ui.TARGET]["cases"]:
                 for case in phone["option"][group["option"][0]]["cases"]:
                     values = dict(case["pipeline_override"][ui.ENTRY]["attach"], max_ap=99, cost_limit=117)
+                    if values.get("storm_pods") == 1:
+                        values["max_pods"] = 1
                     day, stage, _ = auto.request(self.root, values, 1)
                     self.assertTrue(navigation(self.root, stage)[0])
                     stages.append(stage)
         self.assertEqual(sum("daily" in s for s in stages), 11)
+        self.assertEqual(sum(s.get("warId") == 401 for s in stages), 19)
         self.assertGreater(len(stages), 100)

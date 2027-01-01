@@ -168,6 +168,8 @@ void main() {
       await close(t);
       await open(t, 'weekly');
       await t.enterText(find.byType(TextField).first, '10');
+      expect(find.byType(TextField), findsOneWidget);
+      await click(t, '自然 AP 上限');
       await t.enterText(find.byType(TextField).last, '400');
       await close(t);
       clearJobDrafts(w, 'battle', project: w.projects.last);

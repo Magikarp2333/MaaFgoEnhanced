@@ -377,7 +377,11 @@ class WorkshopModel {
   List<int>? original, pendingOriginal;
   String? source, hash;
   String draftId = requestId();
-  int revision = 0, section = 0, slot = 0, limit = 117;
+  int revision = 0, section = 0, slot = 0;
+  int? _manualLimit;
+  int get limit => _manualLimit ?? workspace.inventory['costMax'] ?? 117;
+  set limit(int value) => _manualLimit = value;
+  int? get manualLimit => _manualLimit;
   String _lastSave = '{}', _lastDraft = '';
   final _past = <Json>[], _future = <Json>[];
   bool get dirty => jsonEncode(document) != _lastSave;

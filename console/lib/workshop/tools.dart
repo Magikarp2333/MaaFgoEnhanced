@@ -845,7 +845,7 @@ Future<Json?> _farmAttempt(
   };
   var grandBondMode = 'preset';
   final cfg = <String, dynamic>{
-    'costLimit': model.limit,
+    if (model.manualLimit != null) 'costLimit': model.manualLimit,
     'count': step?['runs'] ?? 1,
     'maxTrials': 24,
     'offline': true,
@@ -1003,9 +1003,10 @@ Future<Json?> _farmAttempt(
                 key: ValueKey(('farm-phase', stageRevision)),
               ),
             digits(
-              'COST 上限',
+              'COST（留空自动）',
               cfg['costLimit'],
-              (n) => cfg['costLimit'] = n ?? 0,
+              (n) => optional(cfg, 'costLimit', n),
+              width: 162,
               key: const ValueKey('farm-cost'),
             ),
             digits(
@@ -1138,13 +1139,7 @@ Future<Json?> _farmAttempt(
         ]),
         if (info != null) group('查看敌方数据', [reportView(info)], open: true),
         if (info?['enemySource'] == 'JP')
-          toggle(
-            '确认使用日服敌方数据',
-            cfg['jpEnemyHash'] != null,
-            (v) => update(
-              () => optional(cfg, 'jpEnemyHash', v ? info!['enemyHash'] : null),
-            ),
-          ),
+          Text('已自动匹配日服同关同小节的敌人，消耗及我方数据沿用国服。', style: caption),
         if (!cfg['offline']) Text('缺少资料时会联网查询 Atlas 公开数据。', style: caption),
         Align(
           alignment: Alignment.centerRight,
@@ -1260,7 +1255,7 @@ Future<Json?> _farmAttempt(
               ] else ...[
                 Text(value['message'] ?? '未找到可用队伍'),
                 if (value['status'] == 'failed')
-                  Text('可修改条件后重新搜索。联网许可和敌方资料需重新确认。', style: caption),
+                  Text('可修改条件后重新搜索。联网许可需重新确认，敌方资料将自动匹配。', style: caption),
               ],
             ],
           ),

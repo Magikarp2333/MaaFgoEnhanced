@@ -7,6 +7,29 @@ type GrandCost = {ap:number;stormPods:number};
 
 function valid(n:number, max:number) {return Number.isSafeInteger(n)&&n>0&&n<=max}
 
+// A blank manual entry stays invalid. Only the explicit automatic mode omits the limit.
+export function manualLimit(value:string|undefined,max:number) {
+  if(value===undefined)return undefined;
+  return /^[1-9][0-9]*$/.test(value)&&valid(Number(value),max)?Number(value):NaN;
+}
+
+export function FarmLimit({name,value,change,max,suggested,hint,disabled}:{
+  name:string;value?:string;change:(v:string|undefined)=>void;max:number;suggested?:number;hint:string;disabled?:boolean;
+}) {
+  const auto=value===undefined;
+  const invalid=Number.isNaN(manualLimit(value,max));
+  return <div className="bx-tools bx-limit">
+    {auto?<span><b>{name} · 自动</b>　{hint}</span>:
+      <label>{name} <input inputMode="numeric" value={value} placeholder={`1～${max}`} aria-invalid={invalid}
+        disabled={disabled} onChange={e=>change(e.target.value)}/></label>}
+    <button type="button" className="button" disabled={disabled}
+      onClick={()=>change(auto?(suggested===undefined?'':String(suggested)):undefined)}>
+      {auto?'手动设置':'恢复自动'}
+    </button>
+    {invalid&&<small role="alert">请输入 1～{max} 的整数，或恢复自动。</small>}
+  </div>;
+}
+
 export function grandBudget(cost:GrandCost,count:number,maxStormPods:number,maxAP?:number) {
   if(!valid(count,999)||!valid(cost.ap,99999)||![0,1].includes(cost.stormPods))
     return '请重新核对冠位关卡和场次。';
@@ -57,43 +80,52 @@ export function GrandBattle({saved,cost}:{saved:BattleRequest;cost:GrandCost}) {
   </details>;
 }
 
-export function FarmAutomation({disabled,cost,farm,grand}:{
-  disabled:boolean;cost:number;farm?:Farm;grand?:GrandCost;
+export function FarmAutomation({disabled,cost,farm,grand,stageAP}:{
+  disabled:boolean;cost?:number;farm?:Farm;grand?:GrandCost;stageAP?:number;
 }) {
   const [task,select] = useState('weekly');
-  const [runs,setRuns] = useState('');
-  const [ap,setAP] = useState('');
+  const [runs,setRuns] = useState('1');
+  const [ap,setAP] = useState<string>();
   const [pods,setPods] = useState('0');
   const [rotation,setRotation] = useState('reserve');
   const kind = grand?'farm_rotate':task;
   const weekly = kind==='weekly';
-  const issue=grand&&farm?grandBudget(grand,farm.count,Number(pods),Number(ap)):'';
-  const ready = !issue&&valid(cost,300)&&valid(Number(ap),99999)&&(weekly ? valid(Number(runs),999) :
+  const unit=grand?.ap??stageAP;
+  const total=!weekly&&farm&&unit!==undefined&&valid(unit,99999)&&valid(farm.count,999)?unit*farm.count:undefined;
+  const cap=manualLimit(ap,99999);
+  const issue=total!==undefined&&total>99999?'本批需要超过 99999 AP，请减少场数。':
+    total!==undefined&&cap!==undefined&&cap<total?`还差 ${total-cap} AP，请减少场数或调整上限。`:
+    grand&&farm?grandBudget(grand,farm.count,Number(pods)):'';
+  const ready = !issue&&(cost===undefined||valid(cost,300))&&!Number.isNaN(cap)&&(weekly ? valid(Number(runs),999) :
     farm&&valid(farm.count,999)&&valid(farm.maxTrials,100)&&valid(farm.phase,999)&&valid(farm.questId,2147483647));
   const request = JSON.stringify({kind, options:{...(weekly?{count:Number(runs),weeklyStrategy:'native'}:farm&&rotationOptions(farm)),
-    maxAP:Number(ap), rotation, costLimit:cost,...(grand?.stormPods?{maxStormPods:Number(pods)}:{})}},null,2);
+    maxAP:cap, rotation, costLimit:cost,...(grand?.stormPods?{maxStormPods:Number(pods)}:{})}},null,2);
   return <details className="bx-weekly">
     <summary>{grand?'冠位满绊轮换':'自动周常与满绊轮换'} · 生成 MCP 预检参数</summary>
     <fieldset className="bx-card" disabled={disabled}>
       {grand&&farm&&<small>计划 {farm.count} 场，共需 {farm.count*grand.ap} AP、{farm.count*grand.stormPods} 个风暴罐。轮换只按本人登记预设重新配队。请先核对三槽礼装和羁绊效果。</small>}
       <div className="bx-fields">
-        {!grand&&<label>自动任务<select value={kind} onChange={e=>{select(e.target.value);setAP('')}}>
+        {!grand&&<label>自动任务<select value={kind} onChange={e=>select(e.target.value)}>
           <option value="weekly">自动周常</option><option value="farm_rotate">同关 BOX 轮换</option>
         </select></label>}
         {weekly&&<label>周常场数上限<input type="number" min={1} max={999} value={runs}
           onChange={e=>setRuns(e.target.value)}/></label>}
-        <label>自然 AP 上限<input type="number" min={1} max={99999} value={ap} onChange={e=>setAP(e.target.value)}/></label>
         {!!grand?.stormPods&&<StormBudget value={pods} set={setPods}/>}
         <label>满绊处理<select value={rotation} onChange={e=>setRotation(e.target.value)}>
           <option value="reserve">保留战斗核心，核心满绊即停</option>
           <option value="replan">允许重新选择战斗核心</option>
         </select></label>
       </div>
+      <FarmLimit name="自然 AP 上限" value={ap} change={setAP} max={99999}
+        suggested={total!==undefined&&total<=99999?total:undefined}
+        hint={weekly?'预检时按候选关卡的最高单场 AP × 场数计算。':
+          total===undefined?'预检时按实际关卡与场数计算。':`${unit} AP × ${farm!.count} 场 = ${total} AP`}/>
+      {cap!==undefined&&total!==undefined&&<small>本批预计消耗 {total} AP。</small>}
       <small>{weekly?'自动读取本周快照和最近复核进度，缺项用 OCR 补读，战后按游戏实际进度重新选本。冬木、奥尔良和初级日常使用原生自动战斗，离线选本的日期、手填数量和候选限制不参与执行。':
         farm?'沿用上方关卡、计划场数和试算条件。每次换人后重新回放，指定打手仍会保留。':'请先在上方核对关卡和敌方样本。'}</small>
       <small>配队优先使用已导入的练度和羁绊，保留手动修正。结算时以游戏确认的满绊号位为准。</small>
       <small>从国服终端首页启动。把参数交给项目 MCP 的 preview_job 核对账号和预算。启动后会另存作业、调整队伍并消耗自然 AP。</small>
-      {issue&&ap&&<small className="bx-warn">{issue}</small>}
+      {issue&&<small className="bx-warn">{issue}</small>}
       {ready&&<CopyParameters key={request} request={request}/>}
     </fieldset>
   </details>

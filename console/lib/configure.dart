@@ -214,6 +214,7 @@ class _ConfigureState extends State<Configure> {
       return AutoFarm(
         w,
         widget.preview,
+        key: ValueKey(w.draftScope),
         onPlan: widget.onPlanQuest,
         onCurrent: widget.onCurrentQuest,
       );
@@ -327,13 +328,12 @@ class _ConfigureState extends State<Configure> {
                 (v) => setState(() => setRotationStage(w, null, typed: v)),
               ),
             gap,
-            FarmBudget(
-              draft,
-              enabled: widget.preview != null,
-              onEdit: () => setState(() {}),
-            ),
-          ] else
-            number('自然 AP 上限', draft.budget, (v) => draft.budget = v),
+          ],
+          FarmBudget(
+            draft,
+            enabled: widget.preview != null,
+            onEdit: () => setState(() {}),
+          ),
           gap,
           selector(
             '满绊处理',
@@ -408,7 +408,7 @@ class _ConfigureState extends State<Configure> {
           child: FilledButton.icon(
             onPressed:
                 widget.preview == null ||
-                    (task == Task.rotate && draft.budgetIssue != null) ||
+                    (task.hasBudget && draft.budgetIssue != null) ||
                     !picking &&
                         task.hasCount &&
                         !(exchange?.valid ?? draft.target.valid)
@@ -636,8 +636,11 @@ Future<Decision?> confirmPreview(
                 Text(bonds[options['bondHandling']] ?? '关前检查'),
               if (task?.hasBudget == true)
                 Text(
-                  '自然 AP 上限 ${options['maxAP']} · ${rotations[options['rotation']] ?? '保留核心'}',
+                  '自然 AP 上限 ${policy['maxAP'] ?? options['maxAP'] ?? '自动'} · ${rotations[options['rotation']] ?? '保留核心'}',
                 ),
+              if (task?.hasBudget == true &&
+                  plan['validation']?['costLimit'] != null)
+                Text(farmCostSummary(plan['validation'])),
               if (task == Task.rotate)
                 Text(
                   '关卡 ${options['questId']}  ${plan['validation']?['stage']?['name'] ?? ''}',

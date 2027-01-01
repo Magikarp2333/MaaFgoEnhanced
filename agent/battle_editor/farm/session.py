@@ -11,10 +11,11 @@ from .planner import check_saved, plan, settings
 
 
 class FarmSearch:
-    def __init__(self, root, layer, args):
+    def __init__(self, root, layer, args, *, observed_cost=None):
         self.root = root
         self.profile = data_root(root)
         self.layer = layer
+        self.observed_cost = observed_cost
         self.options = settings(layer, args["questId"], args["phase"], args.get("options", {}))
         self.args = deepcopy(args)
         self.lock = Lock()
@@ -32,7 +33,7 @@ class FarmSearch:
     def run(self):
         try:
             result = plan(self.root, self.layer, self.args["questId"], self.args["phase"],
-                          self.options, notify=self.update)
+                          self.args.get("options", {}), notify=self.update, observed_cost=self.observed_cost)
             self.update(status="ready", result=result, trials=result["stats"]["trials"],
                         passed=result["stats"]["passed"])
         except Exception as exc:

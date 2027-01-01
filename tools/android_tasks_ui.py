@@ -69,7 +69,7 @@ import com.aliothmoon.maafw.runner.validForSave""")
                 LocalTaskDraft provides true, LocalFarmBudget provides task.farmBudgetForEditor(),
             ) {
                 TaskOptionContent(
-                    task = task, locked = locked, onSetOption = onSetOption,
+                    task = task.withFarmChapters(), locked = locked, onSetOption = onSetOption,
                     onClose = onDismiss, modifier = Modifier.weight(1f),
                 )
             }
@@ -88,10 +88,11 @@ import com.aliothmoon.maafw.runner.validForSave""")
         androidx.compose.runtime.CompositionLocalProvider(
             com.aliothmoon.maafw.ui.tasks.LocalFarmBudget provides task.farmBudgetForEditor(),
         ) {
-            OverlayOptionEditorList(options = task.options, locked = locked, onSetOption = onSetOption)
+            OverlayOptionEditorList(options = task.withFarmChapters().options, locked = locked, onSetOption = onSetOption)
         }""")
     edit(overlay, "import com.aliothmoon.maafw.ui.tasks.setPresent",
-         "import com.aliothmoon.maafw.ui.tasks.setPresent\nimport com.aliothmoon.maafw.ui.tasks.farmBudgetForEditor")
+         "import com.aliothmoon.maafw.ui.tasks.setPresent\nimport com.aliothmoon.maafw.ui.tasks.farmBudgetForEditor\n"
+         "import com.aliothmoon.maafw.ui.tasks.withFarmChapters")
     for editor, task_only in (("ui/options/OptionEditor.kt", False), ("overlay/OverlayOptionEditor.kt", True)):
         enabled = "" if task_only else "com.aliothmoon.maafw.ui.tasks.LocalTaskDraft.current && "
         edit(editor, "            val valid = validateInputCandidate(field.pipelineType, field.verify, text)",
@@ -99,18 +100,31 @@ import com.aliothmoon.maafw.runner.validForSave""")
             val budget = com.aliothmoon.maafw.ui.tasks.LocalFarmBudget.current
             val bounded = if (budget != null) text else com.aliothmoon.maafw.runner.batchInput(option.name, field.name, text)
             val valid = validateInputCandidate(field.pipelineType, field.verify, bounded) &&
-                (field.name != "max_ap" || budget == null || budget.count == null || budget.ready)""")
+                (field.name != "max_ap" || budget == null || budget.count == null || budget.apReady) &&
+                (field.name != "max_pods" || budget == null || budget.count == null || budget.podsReady)""")
         edit(editor, "            val supporting: String? = if (valid) {", """            val supporting: String? = if (budget != null && field.name == "max_ap") {
-                budget.message
+                budget.apMessage
+            } else if (budget != null && field.name == "max_pods") {
+                budget.podMessage
             } else if (text != bounded) {
                 "本批最多 999 场，完成后可在此带入剩余场次。"
             } else if (valid) {""")
         edit(editor, "if (validateInputCandidate(field.pipelineType, field.verify, candidate)) {",
              "if (drafting || validateInputCandidate(field.pipelineType, field.verify, candidate)) {")
-    input_actions = """            if (field.name == "max_ap") {
-                budget?.suggestedLimit?.let { amount ->
-                    com.aliothmoon.maafw.ui.tasks.FarmBudgetButton(amount, OVERLAY, !locked, setInput)
-                }
+    input_actions = """            val limitField = budget != null && option.name == "全自动周回上限" &&
+                (field.name == "max_ap" || field.name == "cost_limit")
+            if (budget != null && limitField) {
+                com.aliothmoon.maafw.ui.tasks.FarmBudgetButton(
+                    budget, field.name == "max_ap", text == "0", OVERLAY, !locked, setInput,
+                )
+                if (text == "0") return@forEach
+            }
+            if (budget != null && field.name == "max_pods") {
+                com.aliothmoon.maafw.ui.tasks.PodLimitButton(budget, OVERLAY, !locked, setInput)
+            }
+            // Only the explicit reset action may switch an existing manual limit to automatic.
+            val typedInput: (String) -> Unit = { value ->
+                setInput(if (limitField && value == "0") "" else value)
             }
             if (field.name == "chaldea_import_source") {
                 com.aliothmoon.maafw.ui.options.SavedPlanPicker(
@@ -119,6 +133,7 @@ import com.aliothmoon.maafw.runner.validForSave""")
                 )
             }
 """
+    edit("ui/options/OptionEditor.kt", "onValueChange = setInput,", "onValueChange = typedInput,")
     edit("ui/options/OptionEditor.kt", "            OutlinedTextField(\n                value = text,",
          input_actions.replace("OVERLAY", "false") + """            if (field.name == "capture_ref") {
                 FarmCaptureButton(value = text, enabled = !locked, overlay = false, onImported = setInput)
@@ -135,7 +150,7 @@ import com.aliothmoon.maafw.runner.validForSave""")
                 )
             } else OverlayField(
                 value = text,
-                onValueChange = setInput,
+                onValueChange = typedInput,
                 hint = field.label,""")
     edit("runner/RunPlanBuilder.kt", "val raw = inputValues[field.name] ?: field.default",
          """val rawInput = inputValues[field.name] ?: field.default

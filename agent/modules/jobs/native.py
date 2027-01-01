@@ -38,7 +38,7 @@ def configure_storm_budget(plan, stage, options):
     limit = options.get("maxStormPods", 0)
     require(type(limit) is int and 0 <= limit <= 999, "风暴罐上限须为 0～999 的整数")
     if not stage:
-        require(limit == 0, "仅已验证的冠位钻研战可指定风暴罐额度")
+        require(limit == 0, "仅已验证的冠位钻研战和白纸化地球关卡可指定风暴罐额度")
         return
     total = stage["stormPods"] * plan.count
     plan.policy.update(maxStormPods=limit, stormPodsRequired=total, apRequired=stage["ap"] * plan.count)
@@ -59,7 +59,7 @@ def preview_risks(kind, policy, options):
         else:
             add("ap", "出击可能消耗 AP")
     if policy.get("stormPodsRequired"):
-        add("storm", f"本批冠位出击最多消耗 {policy['stormPodsRequired']} 个风暴罐",
+        add("storm", f"本批出击最多消耗 {policy['stormPodsRequired']} 个风暴罐",
             amount=policy["stormPodsRequired"], limit=policy["maxStormPods"])
     if policy.get("stormPodExchange"):
         add("mana_prisms", f"库存用完后分批兑换最多 {policy['stormPodExchange']} 个风暴罐，"

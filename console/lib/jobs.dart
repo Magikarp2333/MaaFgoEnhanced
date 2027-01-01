@@ -129,7 +129,6 @@ class JobDirectory {
     const defaults = <String, dynamic>{
       'limit': 1,
       'count': 1,
-      'maxAP': 40,
       'stopOnBondMax': true,
       'rotation': 'reserve',
       'bondHandling': 'check',

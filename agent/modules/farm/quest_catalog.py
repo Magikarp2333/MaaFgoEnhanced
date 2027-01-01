@@ -151,11 +151,40 @@ def _cache(project_root):
     return within(root / "config/BattleEditor/current-quests-cn.json", root)
 
 
+def _ordeal_records(war):
+    """The CN phase search omits war 401. Project only verified repeatable one-pod battles."""
+    if war.get("id") != 401:
+        raise ValueError("白纸化地球地图编号不符")
+    records = []
+    for spot in war["spots"]:
+        for quest in spot["quests"]:
+            if (not _is_repeatable_battle(quest) or quest["type"] != "free" or quest["warId"] != 401
+                    or quest.get("isNpcOnly") or quest["phases"] != [1] or quest.get("phasesNoBattle")
+                    or "displayLoopmark" not in quest.get("flags", [])
+                    or quest["consumeType"] != "apAndItem" or quest["consume"] != 40):
+                continue
+            items = quest["consumeItem"]
+            if (len(items) != 1 or items[0]["item"]["id"] != 49 or items[0]["item"]["type"] != "stormpod"
+                    or type(items[0]["amount"]) is not int or items[0]["amount"] != 1):
+                continue
+            records.append(dict(questId=quest["id"], warId=401, kind="free", name=quest["name"],
+                                ap=40, stormPods=1, chapter="白纸化地球", spot=spot["name"],
+                                openedAt=quest["openedAt"], closedAt=quest["closedAt"], phase=1))
+    if not records:
+        raise ValueError("白纸化地球目录为空")
+    return records
+
+
+def _with_ordeal(rows, bundled):
+    # A cached event refresh predating the bundled map must not hide its entries.
+    return [r for r in rows if r["warId"] != 401] + [r for r in bundled if r["warId"] == 401]
+
+
 def _local(project_root):
     saved, bundled = qm.read_index(_cache(project_root)), qm.read_index(qm.BUNDLED)
     if not saved or (bundled and bundled["updated"] > saved["updated"]):
         return bundled
-    return saved
+    return dict(saved, quests=_with_ordeal(saved["quests"], bundled["quests"])) if bundled else saved
 
 
 def _update(target, *, grand_records=None):
@@ -169,14 +198,17 @@ def _update(target, *, grand_records=None):
         grand = _project(grand_records, wars, now)
         for row in grand:
             row["kind"] = "grand"
+        ordeal = _ordeal_records(_fetch("/nice/CN/war/401"))
     else:
         package = qm.read_index(qm.BUNDLED)
         grand = [r for r in package["quests"] if r["kind"] == "grand"] if package else []
+        ordeal = package["quests"] if package else []
     quests = _project(phases, wars, now, grand_ids={row["questId"] for row in grand})
     if not quests:
         raise ValueError("普通关卡目录为空")
     fetched = {row["questId"] for row in quests}
     quests.extend(r for r in grand if r["questId"] not in fetched)
+    quests = _with_ordeal(quests, ordeal)
     doc = qm.validate_index(dict(version=1, updated=now, quests=sorted(quests, key=lambda r: r["questId"])))
     raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
     if len(raw) > qm.CACHE_LIMIT:

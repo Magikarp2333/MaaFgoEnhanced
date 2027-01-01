@@ -171,10 +171,10 @@ void main() {
       await t.enterText(find.byType(TextField).at(3), '17');
       await click(t, '仅用本地资料');
       await click(t, '关卡资料');
-      await click(t, '确认使用日服敌方数据');
+      expect(find.textContaining('已自动匹配日服'), findsOneWidget);
       await click(t, '搜索队伍');
       expect(find.text('条件冲突'), findsOneWidget);
-      expect(api.searches.single['options']['jpEnemyHash'], 'sample');
+      expect(api.searches.single['options'], isNot(contains('jpEnemyHash')));
       expect(api.searches.single['options']['offline'], false);
       expect(
         model.workspace.transientForms['farm-edit']!['options'],
@@ -189,7 +189,6 @@ void main() {
       expect(api.searches.last['phase'], 2);
       expect(api.searches.last['options'], {
         'count': 17,
-        'costLimit': 117,
         'offline': true,
         'maxTrials': 24,
       });

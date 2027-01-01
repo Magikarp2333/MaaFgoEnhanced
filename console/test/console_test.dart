@@ -142,7 +142,7 @@ void main() {
     d.task = Task.rotate;
     expect(() => d.request(null), throwsFormatException);
     d.quest = '1001';
-    expect(d.request(null)['options']['maxAP'], 40);
+    expect(d.request(null)['options'], isNot(contains('maxAP')));
     d.task = Task.scan;
     expect(d.request(null)['options'], {'importScope': 'main'});
   });

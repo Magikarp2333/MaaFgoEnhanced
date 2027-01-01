@@ -100,7 +100,7 @@ class BridgeDataTests(unittest.TestCase):
                 operation(self.release)
         self.connect.assert_not_called()
 
-    def test_sample_data_cannot_bypass_explicit_enemy_selection(self):
+    def test_sample_data_auto_selects_only_the_matching_enemy_sample(self):
         def atlas(url, timeout):
             self.assertTrue(url.startswith("https://api.atlasacademy.io/nice/"))
             region, kind, number, *phase = url.split("/nice/")[1].split("/")
@@ -119,8 +119,9 @@ class BridgeDataTests(unittest.TestCase):
         public = laplace.PublicData(self.root, offline=True)
         public.release = self.release
         for identity, enemy_hash in hashes.items():
+            self.assertEqual(public.quest(identity, 3), public.quest(identity, 3, enemy_hash))
             with self.assertRaisesRegex(laplace.Rejected, "jpEnemyHash"):
-                public.quest(identity, 3)
+                public.quest(identity, 3, "wrong")
             self.assertEqual(public.quest(identity, 3, enemy_hash)[1], "JP")
         self.assertEqual(public.get("MC", 20)["id"], 20)
         self.assertEqual(public.get("servant", 2300500)["id"], 2300500)

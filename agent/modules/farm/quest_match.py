@@ -26,6 +26,9 @@ def validate_index(doc):
                 or not all(_positive(row[k]) for k in ("questId", "warId", "phase", "closedAt"))
                 or ("eventId" in row and not _positive(row["eventId"]))
                 or type(row["ap"]) is not int or not 0 <= row["ap"] < 999
+                or (row["warId"] == 401 and (
+                    row["kind"] != "free" or row["ap"] != 40 or row["phase"] != 1
+                    or type(row.get("stormPods")) is not int or row["stormPods"] != 1))
                 or type(row["openedAt"]) is not int or row["openedAt"] >= row["closedAt"]
                 or not all(isinstance(row[k], str) and len(row[k]) <= 512 for k in ("name", "spot", "chapter"))
                 or not row["name"].strip() or row["questId"] in seen):
@@ -52,9 +55,16 @@ def available_quests(doc):
     return [row for row in doc["quests"] if row["openedAt"] <= now < row["closedAt"]] if doc else []
 
 
+def ordeal_area(spot):
+    return "阿拉伯半岛" if spot == "阿拉伯区域" else spot
+
+
 def describe(row):
     fields = {k: row[k] for k in ("questId", "phase", "kind", "name", "warId", "ap", "eventId") if k in row}
     detail = " · ".join(dict.fromkeys(" ".join(s.split()) for s in (row["chapter"], row["spot"]) if s))
+    if row["warId"] == 401 and row.get("stormPods") == 1:
+        fields["stormPods"] = 1
+        detail = "白纸化地球 · " + ordeal_area(row["spot"])
     return dict(status="matched", message="已识别当前关卡", detail=detail, **fields)
 
 
@@ -65,7 +75,10 @@ def _norm(text):
 
 def _contexts(row):
     chapter = row["chapter"]
-    return {_norm(s) for s in (chapter, row["spot"], *chapter.splitlines(), *chapter.split()) if len(_norm(s)) >= 2}
+    names = (chapter, row["spot"], *chapter.splitlines(), *chapter.split())
+    if row["warId"] == 401:
+        names += (ordeal_area(row["spot"]),)
+    return {_norm(s) for s in names if len(_norm(s)) >= 2}
 
 
 def match_quest(lines, rows):
@@ -96,7 +109,15 @@ def match_quest(lines, rows):
     if (set(words[1:]) & titles_seen) - contexts:
         return dict(status="ambiguous", message="检测到多个副本，请打开单个关卡详情后重试。")
     evidence = set(words[1:]) & set().union(*(_contexts(r) for r in rows))
-    hits = [r for r in hits if (not costs or r["ap"] in costs) and evidence <= _contexts(r)]
+    by_title = [r for r in hits if evidence <= _contexts(r)]
+    hits = [r for r in by_title if not costs or r["ap"] in costs]
+    # A campaign price must never break a tie between similarly named quests.
+    if not hits and len(by_title) == 1 and costs:
+        row = by_title[0]
+        observed = next(iter(costs))
+        if (row["kind"] in ("free", "daily") and row["warId"] != 401 and 0 < observed < row["ap"]
+                and abs(2 * observed - row["ap"]) <= 1):
+            return {**describe(row), "catalogAP": row["ap"], "ap": observed}
     if not hits:
         return dict(status="unknown", message="关卡标题与 AP 或所在地图不符，请重新识别。")
     if len(hits) != 1 or (not evidence and not costs and len(_norm(hits[0]["name"])) < 3):

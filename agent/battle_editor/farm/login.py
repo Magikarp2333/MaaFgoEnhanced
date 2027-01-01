@@ -1,7 +1,29 @@
 """Shared, local projection of a decoded login response. Drops account and session data."""
+from bisect import bisect_right
+
 from ..capture_inventory import _integer, _snapshot_table, project_capture
 from ..stat_fields import GRAND_TABLES
 from ..storage import EditorError
+
+
+# chaldea-center/chaldea-data@156e8e88609c7536faf4cf476ba613257e3e1206
+# dist/constData.json → userLevel[1..200].maxCost. Each threshold adds one
+# COST above 56. Native farming also works without installing Laplace.
+_COST_LEVELS = (*range(3, 90, 2), 92, 95, 98, 101, 104, 107, 111, 115, 119,
+                123, 127, 140, 150, 160, 170, 180, 190, 200)
+
+
+def master_cost(player: dict) -> int | None:
+    """Prefer the user's actual deck allowance. Never infer it from a servant level."""
+    if not isinstance(player, dict):
+        return None
+    cap = _integer(player.get("costMax"))
+    if cap is not None and 1 <= cap <= 300:
+        return cap
+    level = _integer(player.get("lv"))
+    if level is not None and 1 <= level <= 200:
+        return 56 + bisect_right(_COST_LEVELS, level)
+    return None
 
 
 def servant_training(item, tables, unlock, trained):
@@ -135,6 +157,11 @@ def project_login(raw, catalog, notices, *, summary=None, copies=None, partial_s
     result = {"region": summary["region"], "servants": servants, "equips": equips,
               "mysticCodes": {row["equipId"]: row["lv"] for row in replaced.get("userEquip", [])
                               if row.get("lv") is not None}}
+    players = replaced.get("userGame")
+    if isinstance(players, list) and len(players) == 1:
+        cost = master_cost(players[0])
+        if cost is not None:
+            result["costMax"] = cost
     if "userClassBoardSquare" in replaced:
         boards = _snapshot_table(replaced, "userClassBoardSquare", "classBoardBaseId")
         result["classBoards"] = {

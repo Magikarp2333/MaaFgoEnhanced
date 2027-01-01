@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {farmEligibility, FarmGrandResult, GrandBondSelector, grandSearchOptions} from './FarmGrand';
-import {FarmAutomation, GrandBattle, grandBudget, rotationOptions} from './FarmAutomation';
+import {FarmAutomation, FarmLimit, GrandBattle, grandBudget, manualLimit, rotationOptions} from './FarmAutomation';
 import type {Json} from './model';
 import {grandBondEffect,grandBondEffectLabel,setGrandBondEffect} from './grandBondEffect';
 
@@ -69,6 +69,44 @@ test('Grand preflight uses the saved hash or the verified quest and keeps search
  const ordinary=renderToStaticMarkup(<FarmAutomation disabled={false} farm={farm} cost={117}/>);
  assert.match(ordinary,/自动周常/);
  assert.doesNotMatch(ordinary,/风暴罐上限|冠位满绊轮换/);
+});
+
+test('Automatic budgets follow the account and stage while manual inputs must be positive integers',()=>{
+ assert.equal(manualLimit(undefined,300),undefined);
+ assert.equal(manualLimit('117',300),117);
+ for(const invalid of ['','0','-1','05','1.5','1e2','301'])assert.ok(Number.isNaN(manualLimit(invalid,300)));
+ const limit={name:'队伍 COST 上限',max:300,hint:'当前账号 111',change:()=>{}};
+ const automatic=renderToStaticMarkup(<FarmLimit {...limit}/>);
+ assert.match(automatic,/当前账号 111/);
+ assert.match(automatic,/手动设置/);
+ assert.doesNotMatch(automatic,/<input/);
+ const manual=renderToStaticMarkup(<FarmLimit {...limit} value="100"/>);
+ assert.match(manual,/value="100"/);
+ assert.match(manual,/恢复自动/);
+ assert.doesNotMatch(manual,/role="alert"/);
+ assert.match(renderToStaticMarkup(<FarmLimit {...limit} value=""/>),/role="alert"/);
+});
+
+test('Automatic preflight omits unresolved limits and keeps mandatory item approvals explicit',()=>{
+ const farm={questId:94145437,phase:1,count:3,maxTrials:24,offline:true};
+ const preview=(markup:string)=>{
+   const json=markup.match(/<textarea[^>]*>([^<]*)<\/textarea>/)?.[1];
+   assert.ok(json);
+   return JSON.parse(json.replaceAll('&quot;','"'));
+ };
+ const weekly=renderToStaticMarkup(<FarmAutomation disabled={false}/>);
+ assert.deepEqual(preview(weekly),{kind:'weekly',options:{count:1,weeklyStrategy:'native',rotation:'reserve'}});
+ const noPods={ap:40,stormPods:0};
+ const free=renderToStaticMarkup(<FarmAutomation disabled={false} farm={farm} grand={noPods}/>);
+ assert.match(free,/40 AP × 3 场 = 120 AP/);
+ assert.deepEqual(preview(free),{kind:'farm_rotate',options:{...farm,rotation:'reserve'}});
+ const fixed=renderToStaticMarkup(<FarmAutomation disabled={false} cost={90} farm={farm} grand={noPods}/>);
+ assert.equal(preview(fixed).options.costLimit,90);
+ const invalid=renderToStaticMarkup(<FarmAutomation disabled={false} cost={NaN} farm={farm} grand={noPods}/>);
+ assert.doesNotMatch(invalid,/<textarea/);
+ const needsPods=renderToStaticMarkup(<FarmAutomation disabled={false} farm={farm} grand={{ap:40,stormPods:1}}/>);
+ assert.match(needsPods,/填写足够的上限/);
+ assert.doesNotMatch(needsPods,/<textarea/);
 });
 
 test('Grand replay shows the registered slot, resolved effect, board counts and three CE slots',()=>{

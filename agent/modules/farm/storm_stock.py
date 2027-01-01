@@ -11,13 +11,14 @@ def load_reader(root):
     return load(root)
 
 
-def _read_pair(image, first, second):
+def _read_pair(image, first, second, *, reader=None):
     import numpy as np
     if (not isinstance(image, np.ndarray) or image.dtype != np.uint8
             or image.shape not in ((720, 1280, 3), (720, 1280, 4))):
         return None
     try:
-        reader = load_reader(str(Path(__file__).resolve().parents[3]))
+        if reader is None:
+            reader = load_reader(str(Path(__file__).resolve().parents[3]))
         result = []
         for x, y, w, h in (first, second):
             text, score = reader.read(image[y:y+h, x:x+w, :3])
@@ -45,9 +46,9 @@ def read_stock(image) -> int | None:
     return int(text[0]) if min(score, confidence) >= minimum else None
 
 
-def read_energy(image) -> tuple[int, int] | None:
+def read_energy(image, *, reader=None) -> tuple[int, int] | None:
     """Require the labelled AP line and a separate numbers-only read to agree."""
-    pair = _read_pair(image, (173, 663, 142, 22), (237, 663, 77, 22))
+    pair = _read_pair(image, (173, 663, 142, 22), (237, 663, 77, 22), reader=reader)
     if not pair:
         return None
     (line, score), (value, confidence) = pair
@@ -61,3 +62,22 @@ def read_energy(image) -> tuple[int, int] | None:
 def read_ap(image) -> int | None:
     reading = read_energy(image)
     return reading[0] if reading else None
+
+
+def _read_home(tour, read_counter):
+    """Read the verified terminal twice, without opening menus or retaining frames."""
+    def read():
+        image = tour.s._frame()
+        return read_counter(image) if tour.at_home(image) else None
+
+    first = read()
+    return first if first is not None and read() == first else None
+
+
+def read_home_ap(tour) -> int | None:
+    energy = _read_home(tour, read_energy)
+    return energy[0] if energy else None
+
+
+def read_home_stock(tour) -> int | None:
+    return _read_home(tour, read_stock)

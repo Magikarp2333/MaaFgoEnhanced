@@ -20,23 +20,37 @@ private val positive = Regex("[1-9][0-9]*")
 internal fun batchInput(option: String, field: String, value: String): String =
     if (option == GOAL && field == COUNT && value.length > 3 && positive.matches(value)) "999" else value
 
-/** The PI uses the same stage label ("… · 4 AP") in the editor and the final task patch. */
-internal class FarmBudget(stage: String?, rawCount: String?, rawLimit: String?) {
+/** Editor and compiled labels both end in the verified stage cost ("… · 4 AP"). */
+internal class FarmBudget(stage: String?, rawCount: String?, rawLimit: String?, rawPods: String? = null) {
     private val ap = stage?.let { Regex(" · ([1-9][0-9]{0,4}) AP$").find(it)?.groupValues?.get(1)?.toInt() }
     val count = rawCount?.toIntOrNull()?.takeIf { it in 1..999 && it.toString() == rawCount }
-    private val limit = rawLimit?.toIntOrNull()?.takeIf { it in 1..99999 && it.toString() == rawLimit }
     private val required = if (count != null && ap != null) count * ap else null
-    val suggestedLimit = required?.takeIf { it <= 99999 && it != limit }
-    val ready = required != null && limit != null && required <= limit
-    val message = when {
+    val automatic = rawLimit == "0"
+    val batchAP = required?.takeIf { it <= 99999 }
+    private val limit = if (automatic) batchAP else
+        rawLimit?.toIntOrNull()?.takeIf { it in 1..99999 && it.toString() == rawLimit }
+    val suggestedLimit = batchAP?.takeIf { it != limit }
+    val apReady = required != null && limit != null && required <= limit
+    private val podLimit = rawPods?.toIntOrNull()?.takeIf { it in 0..9 && it.toString() == rawPods }
+    val podsReady = rawPods == null || count != null && podLimit != null && count <= podLimit
+    val ready = apReady && podsReady
+    val podMessage = when {
+        rawPods == null || count == null -> null
+        count > 9 -> "每场需要 1 个风暴罐，库存上限 9 个，请减少场数。"
+        !podsReady -> "本批需要 $count 个风暴罐，请核对并设置库存使用上限。"
+        else -> "本批使用 $count 个风暴罐，上限 $podLimit 个。只用库存，不会兑换。"
+    }
+    val apMessage = when {
         count == null -> "全自动周回每批只能运行 1～999 场，请修改次数。"
         required == null -> "无法确认单场 AP，请重新选关。"
         required > 99999 -> "本批需要 $required AP，超过上限 99999 AP，请减少场数。"
-        limit == null -> "本批需要 $required AP，请填写 1～99999 的自然 AP 上限。"
+        automatic -> "$ap AP × $count 场 = $required AP，自动按本批所需设置上限。"
+        limit == null -> "本批需要 $required AP，请填写 1～99999 的自然 AP 上限或恢复自动。"
         else -> "$ap AP × $count 场 = $required AP，上限 $limit AP。" +
-            if (ready) "预算剩余 " + (limit - required) + " AP。"
+            if (apReady) "预算剩余 " + (limit - required) + " AP。"
             else "还差 " + (required - limit) + " AP，请减少场数或核对上限。"
     }
+    val message = listOfNotNull(apMessage, podMessage).joinToString("\n")
 }
 
 internal fun List<OptionEditorState>.farmBudget(): FarmBudget? {
@@ -44,7 +58,9 @@ internal fun List<OptionEditorState>.farmBudget(): FarmBudget? {
     val stage = chapter.activeCases.singleOrNull()?.children?.singleOrNull()?.activeCases?.singleOrNull()
     fun field(option: String, name: String) =
         firstOrNull { it.name == option }?.inputs?.firstOrNull { it.name == name }?.value
-    return FarmBudget(stage?.label, field(GOAL, COUNT), field("全自动周回上限", "max_ap"))
+    val pods = stage?.children?.firstOrNull { it.name == "全自动周回风暴罐上限-${stage.name}" }
+        ?.inputs?.singleOrNull { it.name == "max_pods" }?.value
+    return FarmBudget(stage?.label, field(GOAL, COUNT), field("全自动周回上限", "max_ap"), pods)
 }
 
 internal fun List<OptionEditorState>.validForSave(): Boolean {

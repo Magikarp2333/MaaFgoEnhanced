@@ -5,7 +5,7 @@ import {Avatar} from './Avatar';
 import {Modal} from './EditorModal';
 import {BoxImport} from './BoxImport';
 import {WeeklyPlan} from './WeeklyPlan';
-import {FarmAutomation, GrandBattle, type BattleRequest} from './FarmAutomation';
+import {FarmAutomation, FarmLimit, GrandBattle, manualLimit, type BattleRequest} from './FarmAutomation';
 import {farmEligibility, FarmGrandResult, GrandBondSelector, grandSearchOptions, type GrandBondMode} from './FarmGrand';
 import './boxPanel.css';
 
@@ -53,8 +53,10 @@ function Correction({entry,kind,fields,save,close,busy}:{entry:Row;kind:Tab;fiel
 }
 
 function Farm({data}:{data:any}){
- const [questId,q]=useState(''),[phase,p]=useState('1'),[cost,c]=useState('117'),[trials,n]=useState('24'),[count,r]=useState('1');
- const [attacker,a]=useState(''),[offline,o]=useState(false),[confirm,agree]=useState(false);
+ const [questId,q]=useState(''),[phase,p]=useState('1'),[cost,c]=useState<string>(),[trials,n]=useState('24'),[count,r]=useState('1');
+ const [attacker,a]=useState(''),[offline,o]=useState(false);
+ const costLimit=manualLimit(cost,300);
+ const accountCost=Number.isSafeInteger(data.costMax)&&data.costMax>0&&data.costMax<=300?data.costMax:undefined;
  const [grandClass,setGrandClass]=useState('');
  const [grandBondMode,setGrandBondMode]=useState<GrandBondMode>('preset');
  const [info,describe]=useState<any>(),[job,change]=useState<any>(),[error,fail]=useState(''),[busy,lock]=useState(false),[saved,store]=useState<BattleRequest>();
@@ -69,16 +71,18 @@ function Farm({data}:{data:any}){
    .catch(e=>{if(!stop){fail(e.message);change(null)}})},900);
   return()=>{stop=true;clearTimeout(timer)};
  },[job,active]);
- function reset(){describe(null);agree(false);fail('');store(undefined);setGrandBondMode('preset');if(!active)change(null)}
+ function clearResult(){fail('');store(undefined);if(!active)change(null)}
+ function reset(){describe(null);setGrandBondMode('preset');clearResult()}
  async function run(op:string){
+  if((op==='quest'||op==='search')&&Number.isNaN(costLimit))return;
   lock(true);fail('');
-  const options={offline,count:Number(count),costLimit:Number(cost),maxTrials:Number(trials),
+  const options={offline,count:Number(count),costLimit,maxTrials:Number(trials),
     ...(grandClass?{grandClass}:{}),
     ...grandSearchOptions(op==='search'&&!!info?.grandClass,grandBondMode),
-    ...(attacker?{attacker:Number(attacker)}:{}),...(confirm&&info?.enemySource==='JP'?{jpEnemyHash:info.enemyHash}:{})};
+    ...(attacker?{attacker:Number(attacker)}:{})};
   try{
    const result=await api('/box/'+op,'POST',['quest','search'].includes(op)?{questId:Number(questId),phase:Number(phase),options}:{searchId:job.searchId});
-   if(op==='quest'){describe(result);agree(false);change(null);store(undefined)}
+   if(op==='quest'){describe(result);change(null);store(undefined)}
    else if(op==='save')store(result.request);
    else{change(result);store(undefined)}
   }catch(e:any){fail(e.message)}finally{lock(false)}
@@ -87,22 +91,21 @@ function Farm({data}:{data:any}){
  const {isGrand,verified,blocker,canSave}=farmEligibility(info,result);
  const grandCost={ap:result?.ap??info?.ap,stormPods:result?.stormPods??info?.stormPods};
  const group=info?.grandClass||result?.grandClass||grandClass;
- const farm=info&&(info.enemySource==='CN'||confirm)?{
+ const farm=info&&['CN','JP'].includes(info.enemySource)?{
    questId:Number(questId), phase:Number(phase), count:Number(count), maxTrials:Number(trials), offline,
-   ...(attacker?{attacker:Number(attacker)}:{}),
-   ...(info.enemySource==='JP'?{jpEnemyHashes:{[questId]:info.enemyHash}}:{})
+   ...(attacker?{attacker:Number(attacker)}:{})
  }:undefined;
  const ok=data.servants.length>=5 && data.coverage.mysticCodes.lv>0;
  return <section className="bx-farm"><div className="bx-line"><h3>Laplace · 国服自动配队</h3><span>{data.engine?'已安装本地引擎':'计算组件缺失'}</span></div>
- <p>先核对敌方数据，再搜索队伍。已登记本人冠位时，Laplace 会带入冠位礼装和刻痕回放。试算不会操作模拟器。联网模式会按需请求 Atlas 公开数据。</p>
+ <p>先核对关卡，再搜索队伍。国服缺少敌方资料时会自动匹配日服同关同小节。已登记本人冠位时，Laplace 会带入冠位礼装和刻痕回放。试算不会操作模拟器。联网模式会按需请求 Atlas 公开数据。</p>
  <WeeklyPlan key={data.revision} disabled={busy||active} select={step=>{
    q(String(step.questId)); p(String(step.phase)); r(String(step.runs)); setGrandClass(''); reset();
  }}/>
  {!ok&&<p className="bx-warn">需要至少 5 名可用从者及 1 件已登记等级的御主礼装。请先扫描或修正。</p>}
  <fieldset disabled={busy||active} className="bx-fields">
  <label>关卡 ID<input inputMode="numeric" value={questId} placeholder="如 93000002" onChange={e=>{q(e.target.value);reset()}}/></label>
- {([['小节',phase,p,999],['队伍 COST',cost,c,300],['计划场数',count,r,999],['试算上限',trials,n,100]] as const).map(([label,val,update,max])=>
- <label key={label}>{label}<input type="number" min={1} max={max} value={val} onChange={e=>{update(e.target.value);reset()}}/></label>)}
+ {([['小节',phase,p,999],['计划场数',count,r,999],['试算上限',trials,n,100]] as const).map(([label,val,update,max])=>
+ <label key={label}>{label}<input type="number" min={1} max={max} value={val} onChange={e=>{update(e.target.value);if(update===p)reset();else clearResult()}}/></label>)}
  <label>冠位职阶<select value={grandClass} onChange={e=>{setGrandClass(e.target.value);reset()}}>
   <option value="">按关卡自动</option>{Object.entries(grandClasses).map(([key,label])=><option key={key} value={key}>{label.split('（')[0]}</option>)}
  </select></label>
@@ -111,19 +114,21 @@ function Farm({data}:{data:any}){
  }}/>}
  <label>指定打手<select value={attacker} onChange={e=>{a(e.target.value);reset()}}><option value="">自动选择</option>{data.servants.map((s:Row)=><option key={s.id} value={s.id}>{s.name} · {s.id}</option>)}</select></label>
  </fieldset>
+ <FarmLimit name="队伍 COST 上限" value={cost} change={v=>{c(v);clearResult()}} max={300}
+   suggested={accountCost} disabled={busy||active}
+   hint={accountCost?`当前账号 ${accountCost}`:'按当前账号匹配，缺少资料时使用 117。'}/>
+ {accountCost&&costLimit!==undefined&&costLimit>accountCost&&<small>按账号上限使用 {accountCost} COST。</small>}
  {group&&<small>全队限{grandClasses[group]??group}，含助战和后排。{!isGrand&&grandClass&&'手动指定职阶时不支持自动轮换。'}</small>}
  {info?.grandClass&&grandBondMode==='preset'&&!result&&<small>预设中没有羁绊礼装效果记录时，请指定效果或选择「比较两种效果」。</small>}
  {isGrand&&Number.isInteger(grandCost.ap)&&<small>每场 {grandCost.ap} AP{grandCost.stormPods?' · 强制消耗 1 个风暴罐':''}。自动出击需本人三槽礼装与登记预设一致。</small>}
  {blocker&&<p className="bx-warn">{blocker}</p>}
  <div className="bx-tools"><label><input type="checkbox" checked={offline} disabled={active||busy} onChange={e=>{o(e.target.checked);reset()}}/> 仅用本地资料</label>
- <button className="button" disabled={busy||active||!questId} onClick={()=>run('quest')}>核对关卡</button>
+ <button className="button" disabled={busy||active||!questId||Number.isNaN(costLimit)} onClick={()=>run('quest')}>核对关卡</button>
  {active?<button className="button" disabled={busy||job.status==='cancelling'} onClick={()=>run('cancel')}>取消搜索</button>:
- <button className="button primary" disabled={busy||(!data.engine&&!info?.grandClass)||!ok||!info||(info.enemySource==='JP'&&!confirm)} onClick={()=>run('search')}><Swords size={15}/>搜索队伍</button>}</div>
+ <button className="button primary" disabled={busy||(!data.engine&&!info?.grandClass)||!ok||!info||Number.isNaN(costLimit)} onClick={()=>run('search')}><Swords size={15}/>搜索队伍</button>}</div>
  {info&&<div className="bx-card"><strong>{info.name} · {info.waves.length?info.enemySource+' 敌方数据':'无敌方数据'}</strong>{info.waves.map((w:any[],i:number)=><p key={i}>第 {i+1} 波　{w.map(e=>e.name+' '+e.hp.toLocaleString()).join('　')}</p>)}
- {info.enemySource==='JP'&&<label><input type="checkbox" disabled={busy||active} checked={confirm} onChange={e=>{
-   agree(e.target.checked);change(null);store(undefined)
- }}/> 已核对同关日服敌人，允许本次使用该样本</label>}</div>}
- {!group&&!isGrand&&<FarmAutomation disabled={busy||active} cost={Number(cost)} farm={farm}/>}
+ {info.enemySource==='JP'&&<small>已自动匹配日服同关同小节的敌方数据。</small>}</div>}
+ {!group&&!isGrand&&<FarmAutomation disabled={busy||active} cost={costLimit} farm={farm} stageAP={info?.ap}/>}
  {error&&<p role="alert">{error}</p>}
  {job?.searchId&&<p role="status">已试算 {job.trials} 组
   {verified?<> · 通过 {result?.stats.passed??job.passed} 组</>:(result&&<> · 候选 {result.stats.candidates} 组</>)}
@@ -139,7 +144,7 @@ function Farm({data}:{data:any}){
  {canSave&&<button className="button primary" disabled={busy||!!saved} onClick={()=>run('save')}>另存已验证作业</button>}
  {saved&&<p role="status">已保存 {saved.name}。请通过原生预检执行。</p>}
  {canSave&&isGrand&&saved&&<GrandBattle saved={saved} cost={grandCost}/>}
- {canSave&&isGrand&&farm&&<FarmAutomation disabled={busy||active} cost={Number(cost)} farm={farm} grand={grandCost}/>}
+ {canSave&&isGrand&&farm&&<FarmAutomation disabled={busy||active} cost={costLimit} farm={farm} grand={grandCost}/>}
  </div>}
  </section>;
 }

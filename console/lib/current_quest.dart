@@ -24,6 +24,7 @@ class CurrentQuest extends StatefulWidget {
     this.workspace, {
     super.key,
     this.onMatch,
+    this.onLimits,
     this.onPlan,
     this.enabled = true,
     this.canRefresh = true,
@@ -32,6 +33,7 @@ class CurrentQuest extends StatefulWidget {
 
   final Workspace workspace;
   final ValueChanged<Json?>? onMatch;
+  final ValueChanged<Json>? onLimits;
   final ValueChanged<Json>? onPlan;
   final bool enabled, canRefresh, ordinary;
 
@@ -117,6 +119,10 @@ class _CurrentQuestState extends State<CurrentQuest> {
       }
       final result = await w.call('capture_quest');
       if (!current() || !available) return;
+      if ((!w.multi || result['instance'] == w.alias) &&
+          result['screenLimits'] is Json) {
+        widget.onLimits?.call(result['screenLimits']);
+      }
       final card =
           result['screen'] == 'confirm' || result['screen'] == 'detail';
       // Empty/multi-card captures have no title to look up. A real title
@@ -208,7 +214,10 @@ class _CurrentQuestState extends State<CurrentQuest> {
                 : note ?? '停在「任务开始」确认框，或只显示目标副本的一张卡片。',
             style: caption,
           ),
-          if (!busy && found != null && widget.onPlan != null)
+          if (!busy &&
+              found != null &&
+              found['warId'] != 401 &&
+              widget.onPlan != null)
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(

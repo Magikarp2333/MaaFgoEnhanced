@@ -191,10 +191,21 @@ class FarmFlowTests(unittest.TestCase):
         box["servants"][400301] = dict(owner, svtId=400301, remaining=0)
         self.assertNotEqual(planner._party_digest(box, team, [400301]), expected)
 
+    def test_workshop_uses_recent_formation_limit(self):
+        from battle_editor import current_quest_screen as ocr
+        self.mock_engine()
+        team = dict(screen="formation", lines=[], message="队伍确认", screenLimits=dict(costUsed=91, costMax=113))
+        with patch.object(ocr, "capture_quest_screen", return_value=team):
+            self.api.call("capture_quest", {})
+        with patch.object(planner, "resolve_cost", wraps=planner.resolve_cost) as resolve:
+            _, result = self.search()
+        self.assertEqual(result["status"], "ready", result.get("message"))
+        resolve.assert_called_once_with(self.root.resolve(), None, 113)
+
     def test_cancellation_before_any_save(self):
         import threading
         ready, release = threading.Event(), threading.Event()
-        def work(*args, notify):
+        def work(*args, notify, observed_cost=None):
             ready.set()
             release.wait(5)
             notify(trials=1)
@@ -242,9 +253,8 @@ class FarmFlowTests(unittest.TestCase):
         jp = dict(original, enemyHash="abc")
         cn = dict(original, stages=[dict(wave=n, enemies=[]) for n in (1, 2, 3)])
         with patch.object(public, "get", side_effect=lambda *a, region="CN": cn if region == "CN" else jp):
-            with self.assertRaisesRegex(Rejected, "jpEnemyHash"):
-                public.quest(93000002, 3)
-            self.assertTrue(public.describe(93000002, 3)["needsJpEnemyHash"])
+            self.assertEqual(public.quest(93000002, 3), public.quest(93000002, 3, "abc"))
+            self.assertFalse(public.describe(93000002, 3)["needsJpEnemyHash"])
             self.assertEqual(public.quest(93000002, 3, "abc")[1], "JP")
             jp["bond"] += 1
             with self.assertRaisesRegex(Rejected, "不匹配"):
@@ -326,12 +336,12 @@ class FarmFlowTests(unittest.TestCase):
             sample.write_text(json.dumps(document))
         info = self.api.call("farm_quest", {"questId": 94146801, "phase": 1, "offline": True})
         self.assertEqual(info["grandClass"], "lancer")
-        self.assertTrue(info["previewOnly"] and info["needsJpEnemyHash"])
+        self.assertTrue(info["previewOnly"])
+        self.assertFalse(info["needsJpEnemyHash"])
         with self.assertRaisesRegex(Rejected, "jpEnemyHash"):
             PublicData(self.root, offline=True).quest(94146801, 1, "wrong", allow_preview=True)
         with self.assertRaises(Rejected):
             PublicData(self.root, offline=True).quest(94146801, 1, "sample")
-        self.args["options"]["jpEnemyHash"] = "sample"
         with patch.object(planner, "Laplace") as engine:
             key, state = self.search()
             engine.assert_not_called()
@@ -599,7 +609,7 @@ class FarmFlowTests(unittest.TestCase):
         public.home = Path(os.environ["MAAFGO_TEST_GRAND_PUBLIC"]).resolve().parent
         self.enterContext(patch.object(planner, "PublicData", return_value=public))
         self.args.update(questId=94149831, phase=1)
-        self.args["options"].update(attacker=400300, jpEnemyHash="1_0613_f3050c0")
+        self.args["options"].update(attacker=400300)
         key, state = self.search()
         self.assertEqual(state["status"], "ready", state.get("message"))
         result = state["result"]
@@ -659,7 +669,6 @@ class FarmFlowTests(unittest.TestCase):
     def test_two_run_real_replay_and_simulated_launch(self):
         # Chaldea Combat Uniform is in the bundled public data, no Atlas cache required.
         self.path.write_text(json.dumps(sample_box(20)), encoding="utf-8")
-        self.args["options"]["jpEnemyHash"] = "1_0501_b174478"
         public = PublicData(ROOT, offline=True)
         with patch.object(planner, "PublicData", return_value=public), patch.object(
                 self.runner, "status", return_value=dict(status="completed", runId="demo", progress={"completed": 2})):

@@ -10,6 +10,7 @@ import com.aliothmoon.maafw.project.FakeProjectRepository
 import com.aliothmoon.maafw.project.ProjectLoader
 import com.aliothmoon.maafw.project.ProjectLoadResult
 import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.ui.tasks.withFarmChapters
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,7 +63,7 @@ class MaaFgoTaskAdmissionTest {
     @Test fun autoFarmUsesOnlyTheSelectedCaptureAndRequiresANewConfirmation() = runBlocking {
         val assets = File(requireNotNull(System.getenv("MAAFGO_COMPAT_ASSETS")))
         val definition = (ProjectLoader(DirectoryProjectSource(assets)).load() as ProjectLoadResult.Ready).definition
-        val bytes = """{"version":1,"owner":"test"}""".toByteArray()
+        val bytes = """{"version":1,"owner":"test","userGame":{"costMax":111,"lv":130}}""".toByteArray()
         val key = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         val file = File(temp.root, "config/Farm/Android/$key.json")
         file.parentFile!!.mkdirs()
@@ -78,7 +79,8 @@ class MaaFgoTaskAdmissionTest {
         val first = guard.prepare(plan, config, null, RunTrigger.Overlay, emptySet())
         val confirmation = first.stop as RunLaunchResult.NeedsConfirmation
         val text = (confirmation.prompt as UiText.Verbatim).value
-        assertTrue("4 AP × 2 场 = 8 AP" in text && "预算剩余 32 AP" in text)
+        assertTrue("4 AP × 2 场 = 8 AP" in text && "自动按本批所需" in text)
+        assertTrue("队伍 COST 上限 · 自动 111" in text && "御主等级 130" in text)
         assertTrue("登录快照" in text && "首次导入" in text)
         assertFalse(key.take(8) in text || "owner" in text || ".json" in text)
         val accepted = guard.prepare(plan, config, null, RunTrigger.Overlay, setOf(confirmation.token))
@@ -87,10 +89,20 @@ class MaaFgoTaskAdmissionTest {
             it[AUTO_FARM]?.jsonObject?.get("attach")?.jsonObject
         }.flatMap { it.entries }.associate { it.key to it.value }
         assertEquals(JsonPrimitive("93000002"), attached["target"])
-        assertEquals(JsonPrimitive(40), attached["max_ap"])
-        assertEquals(JsonPrimitive(117), attached["cost_limit"])
+        assertEquals(JsonPrimitive(0), attached["max_ap"])
+        assertEquals(JsonPrimitive(0), attached["cost_limit"])
         assertTrue(attached.getValue("capture_payload").jsonPrimitive.content.startsWith("data=G"))
         assertFalse(accepted.plan.piEnv.containsKey("PI_MAAFGO_STORM_GRANT"))
+        for ((requested, actual) in listOf(117 to 111, 99 to 99)) {
+            val task = config.configuration(id)!!.tasks.single()
+            val limited = source(task.copy(optionValues = task.optionValues + (
+                "全自动周回上限" to OptionValue.Inputs(mapOf("cost_limit" to "$requested"))
+            )))
+            val limitedPlan = (RunPlanBuilder.build(definition, limited) as RunPlanResult.Success).plan
+            val check = guard.prepare(limitedPlan, limited, null, RunTrigger.Manual, emptySet())
+                .stop as RunLaunchResult.NeedsConfirmation
+            assertTrue("手动 $requested，本批使用 $actual" in (check.prompt as UiText.Verbatim).value)
+        }
         file.writeText("{}")
         assertTrue(guard.prepare(plan, config, null, RunTrigger.Overlay, emptySet()).stop is RunLaunchResult.Rejected)
     }
@@ -98,10 +110,10 @@ class MaaFgoTaskAdmissionTest {
     @Test fun autoFarmBudgetMatchesEditorCompilerAndPreflight() = runBlocking {
         val assets = File(requireNotNull(System.getenv("MAAFGO_COMPAT_ASSETS")))
         val definition = (ProjectLoader(DirectoryProjectSource(assets)).load() as ProjectLoadResult.Ready).definition
-        fun configured(count: String, limit: String) = source(ConfiguredTask(AUTO_FARM, optionValues = mapOf(
+        fun configured(count: String, limit: String, cost: String = "0") = source(ConfiguredTask(AUTO_FARM, optionValues = mapOf(
             "全自动周回章节" to OptionValue.SingleCase("冬木"),
             "全自动周回选关-冬木" to OptionValue.SingleCase("93000002"),
-            "全自动周回上限" to OptionValue.Inputs(mapOf("max_ap" to limit)),
+            "全自动周回上限" to OptionValue.Inputs(mapOf("max_ap" to limit, "cost_limit" to cost)),
             GOAL to OptionValue.Inputs(mapOf(COUNT to count)),
         ))).copy(initialized = true)
         fun options(value: UserConfiguration) =
@@ -112,7 +124,26 @@ class MaaFgoTaskAdmissionTest {
             assertFalse(options(value).validForSave())
             assertTrue(RunPlanBuilder.build(definition, value) is RunPlanResult.Invalid)
         }
-        val short = configured("2", "7")
+        for (count in listOf(1, 11, 999)) {
+            val value = configured("$count", "0")
+            assertTrue(options(value).validForSave())
+            val computed = requireNotNull(options(value).farmBudget())
+            assertTrue(computed.automatic && computed.ready)
+            assertEquals(4 * count, computed.batchAP)
+            assertNull(computed.suggestedLimit)
+            val plan = (RunPlanBuilder.build(definition, value) as RunPlanResult.Success).plan
+            val dialog = guard.prepare(plan, value, null, RunTrigger.Manual, emptySet())
+                .stop as RunLaunchResult.NeedsConfirmation
+            assertTrue(computed.message in (dialog.prompt as UiText.Verbatim).value)
+        }
+        for ((ap, cost) in listOf("-1" to "0", "100000" to "0", "00" to "0", "0" to "",
+                "0" to "-1", "0" to "301", "0" to "00")) {
+            val value = configured("2", ap, cost)
+            assertFalse("AP=$ap COST=$cost", options(value).validForSave())
+            assertTrue(RunPlanBuilder.build(definition, value) is RunPlanResult.Invalid)
+        }
+        assertFalse(FarmBudget("测试 · 150 AP", "999", "0").ready)
+        val short = configured("2", "7", "117")
         assertFalse(options(short).validForSave())
         val budget = requireNotNull(options(short).farmBudget())
         assertTrue("还差 1 AP" in budget.message)
@@ -134,6 +165,51 @@ class MaaFgoTaskAdmissionTest {
         val text = (prompt.prompt as UiText.Verbatim).value
         assertTrue("4 AP × 999 场 = 3996 AP" in text && "预算剩余 0 AP" in text && "本机 BOX" in text)
         assertFalse("下一批" in text)
+    }
+
+    @Test fun farmChaptersDisplayRealPathsAndPreserveTheSavedStage() = runBlocking {
+        val assets = File(requireNotNull(System.getenv("MAAFGO_COMPAT_ASSETS")))
+        val definition = (ProjectLoader(DirectoryProjectSource(assets)).load() as ProjectLoadResult.Ready).definition
+        fun task(chapter: String, quest: String, count: String = "2", cap: String = "0") =
+            source(ConfiguredTask(AUTO_FARM, optionValues = mapOf(
+                "全自动周回章节" to OptionValue.SingleCase(chapter),
+                "全自动周回选关-$chapter" to OptionValue.SingleCase(quest),
+                "全自动周回风暴罐上限-94137201" to OptionValue.Inputs(mapOf("max_pods" to cap)),
+                GOAL to OptionValue.Inputs(mapOf(COUNT to count)),
+            ))).copy(initialized = true)
+        fun resolved(value: UserConfiguration) =
+            ConfigurationResolver.resolve(definition, value).activeConfiguration!!.tasks.single()
+        fun path(value: UserConfiguration): List<OptionCaseState> {
+            val stages = resolved(value).withFarmChapters().options.single { it.name == "全自动周回章节" }
+            val section = stages.activeCases.single()
+            val chapter = section.children.single().activeCases.single()
+            val quest = chapter.children.single().activeCases.single()
+            return listOf(section, chapter, quest)
+        }
+        val original = task("冬木", "93000002")
+        val old = path(original)
+        assertEquals("主线 1", old[0].label)
+        assertEquals("冬木", old[1].name)
+        assertEquals("93000002", old[2].name)
+        assertTrue(resolved(original).options.validForSave())
+
+        val guard = TaskAdmission { temp.root }
+        suspend fun review(value: UserConfiguration): RunLaunchResult? {
+            val plan = (RunPlanBuilder.build(definition, value) as RunPlanResult.Success).plan
+            return guard.prepare(plan, value, null, RunTrigger.Overlay, emptySet()).stop
+        }
+        val ready = task("OrdealCall", "94137201", cap = "2")
+        assertEquals(listOf("白纸化地球", "阿拉伯半岛", "赏金猎人数光年 · 风暴罐 × 1 · 40 AP"), path(ready).map { it.label })
+        assertTrue(resolved(ready).options.validForSave())
+        val confirmation = review(ready) as RunLaunchResult.NeedsConfirmation
+        val detail = (confirmation.prompt as UiText.Verbatim).value
+        assertTrue("40 AP × 2 场 = 80 AP" in detail)
+        assertTrue("使用 2 个风暴罐" in detail && "不会兑换" in detail)
+        for (unsafe in listOf(task("OrdealCall", "94137201"), task("OrdealCall", "94137201", cap = "1"),
+            task("OrdealCall", "94137201", "10", "9"), task("OrdealCall", "94137202", cap = "2"))) {
+            assertFalse(resolved(unsafe).options.validForSave())
+            assertTrue(review(unsafe) is RunLaunchResult.Rejected)
+        }
     }
 
     @Test fun refillEditsKeepProgressAndTheLastBatchStillRequiresApproval() = runBlocking {

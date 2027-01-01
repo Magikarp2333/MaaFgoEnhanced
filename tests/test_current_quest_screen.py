@@ -60,6 +60,8 @@ class CurrentQuestScreenTests(unittest.TestCase):
         button = quest_screen._template(ROOT, "cn/image/dungeon_enter.png")
         image[549:549+button.shape[0], 778:778+button.shape[1]] = button
         image[88:150, 200:1080] = (180, 140, 35)
+        # Light map decoration behind an Ordeal Call dialog, far from the title.
+        cv2.circle(image, (328, 94), 17, (255, 255, 255), -1)
         cv2.putText(image, "Free Quest", (523, 132), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (255, 255, 255), 3)
         title = "神剑改 风舞魔枪"
         with patch.object(quest_screen, "load_reader") as reader:
@@ -79,8 +81,14 @@ class CurrentQuestScreenTests(unittest.TestCase):
                 result = inspect(np.zeros((720, 1280, 3), np.uint8))
                 self.assertEqual(result["screen"], page)
                 self.assertEqual(result["lines"], [])
-                reader.return_value.read.assert_called_once()
-                self.assertEqual(reader.return_value.read.call_args.args[0].shape, (64, 320, 3))
+                crops = [call.args[0].shape for call in reader.return_value.read.call_args_list]
+                self.assertEqual(crops, [(64, 320, 3)] + ([(28, 128, 3)] if page == "formation" else []))
+
+    def test_formation_reads_total_cost_without_guessing_quest(self):
+        result = inspect(frame("formation_class/Lancer_Grand.png"))
+        self.assertEqual(result["screen"], "formation")
+        self.assertEqual(result["lines"], [])
+        self.assertEqual(result["screenLimits"], {"costUsed": 91, "costMax": 113})
 
     def test_no_inference_for_non_quest_or_truncated_frame(self):
         for item in (None, np.zeros((720, 1280, 3), np.uint8), frame("main_story/cn_quest_complete_reward.png"),

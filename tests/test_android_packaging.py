@@ -979,11 +979,15 @@ class AndroidInterfaceTests(unittest.TestCase):
                 self.assertNotIn("doc", tasks[name])
                 text = (ROOT / path).read_text(encoding="utf-8-sig")
                 self.assertTrue(tasks[name]["description"].endswith("\n\n" + text))
+        chapters = converted["option"]["全自动周回章节"]["cases"]
+        pods = {"全自动周回风暴罐上限-" + stage["name"] for chapter in chapters
+                if chapter["label"].startswith("白纸化地球 › ")
+                for stage in converted["option"][chapter["option"][0]]["cases"]}
         self.assertEqual(converted["option"].keys() - source["option"].keys(), {
             "联网更新活动关卡", "冠位固定队补体", "本次苹果使用上限", "冠位固定队方案",
             "冠位固定队模式", "清罐兑换上限", "冠位库存用量上限",
             "全自动周回章节", "全自动周回上限", "全自动周回抓包",
-            *("全自动周回选关-" + case["name"] for case in converted["option"]["全自动周回章节"]["cases"]),
+            *("全自动周回选关-" + case["name"] for case in chapters), *pods,
         })
         for name, option in converted["option"].items():
             self.assertIn(option.get("type", "select"), android.ANDROID_OPTION_TYPES)
@@ -992,6 +996,28 @@ class AndroidInterfaceTests(unittest.TestCase):
             for case in option["cases"]:
                 self.assertTrue((ROOT / "assets" / case["icon"]).is_file())
                 self.assertEqual(case["pipeline_override"]["助战action"]["attach"][name], case["name"])
+
+    def test_auto_farm_paths_preserve_chapter_keys_and_isolate_ordeal_limits(self):
+        assets = ROOT / "assets"
+        opts = android.adapt_interface(android.load_interface(assets), assets)["option"]
+        groups = {case["name"]: case for case in opts["全自动周回章节"]["cases"]}
+        self.assertTrue(groups["冬木"]["label"].startswith("主线 1 › "))
+        self.assertIn("主线 1.5 › ", groups["新宿"]["label"])
+        self.assertIn("2.6", groups["阿瓦隆·勒·菲"]["label"])
+        self.assertEqual(groups["冬木"]["option"], ["全自动周回选关-冬木"])
+        self.assertEqual(groups["OrdealCall"]["label"], "白纸化地球 › 阿拉伯半岛")
+        self.assertEqual({c["name"] for c in opts["全自动周回选关-OrdealCall"]["cases"]},
+                         {"94137201", "94137202"})
+        for group in groups.values():
+            for stage in opts[group["option"][0]]["cases"]:
+                values = stage["pipeline_override"]["国服全自动周回"]["attach"]
+                if group["label"].startswith("白纸化地球 › "):
+                    self.assertEqual(values["storm_pods"], 1)
+                    self.assertEqual(stage["option"], ["全自动周回风暴罐上限-" + stage["name"]])
+                    self.assertEqual(opts[stage["option"][0]]["inputs"][0]["default"], "0")
+                else:
+                    self.assertNotIn("storm_pods", values)
+                    self.assertNotIn("option", stage)
 
     def test_story_and_rank_drop_box_preflight_but_keep_battle_protections(self):
         assets = ROOT / "assets"

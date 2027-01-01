@@ -11,9 +11,11 @@ from ..local_runner import options, resources
 if __package__.endswith(".battle_editor.farm"):
     from ...mission_solver.data_loader import _load_json
     from ...mission_solver.live import daily
+    from ...modules.farm import quest_match
 else:
     from mission_solver.data_loader import _load_json
     from mission_solver.live import daily
+    from modules.farm import quest_match
 
 
 CHAPTERS = {
@@ -33,6 +35,76 @@ GRAND_WARS = {
     "berserker": (8398, "狂战士", "狂"), "ex1": (8402, "额外职阶Ⅰ", "EX1"),
     "ex2": (8403, "额外职阶Ⅱ", "EX2"),
 }
+
+# Only these CN titles differ in punctuation from the shipped selectors.
+# Require the exact destination and template before accepting an alias.
+_ALIASES = {
+    (101, 93000110, "美酒，干杯"): ("美酒干杯", "波尔多", "map/Orleans/美酒干杯.png"),
+    (308, 93031005, "铁之都，煤之海"): ("铁之都煤之海", "诺里奇", "map/AvalonleFae/铁之都煤之海.png"),
+    (311, 93031312, "歌唱的伊鲁维卡·亚特尔"): ("歌唱的伊鲁维卡亚特尔", "米-梅兹蒂特兰", "map/Mictlan/歌唱的伊鲁维卡亚特尔.png"),
+}
+
+# The last card template node of each verified map path, before 任务开始.
+_ORDEAL_CARDS = {
+    93040101: "冻土的试炼-2", 93040102: "噩梦的南瓜-2", 93040103: "常夏的休假-3",
+    93040104: "荒野的欢乐-3", 93040105: "大堡礁之卵-3", 94086601: "残留的神话-2",
+    94086602: "高贵的海盗-3", 94089601: "举世之飞将军-2", 94089602: "复苏的远古浪漫-3",
+    94090701: "神秘主义者与魂之故乡-2", 94090702: "于荒野萌芽的王之花-2",
+    94093201: "光之丝线引导的迷宫-2", 94093202: "久远的微笑-2", 94095301: "常夏展销会场-3",
+    94095302: "寻求女神像-3", 94100501: "蛇龙的恶作剧-3", 94100502: "复活的黄金都市-2",
+    94137201: "赏金猎人数光年-2", 94137202: "月光矿区-2",
+}
+
+
+def stage_group(stage):
+    """Shared display path for the desktop picker and the Android PI builder."""
+    if "daily" in stage:
+        return dict(section="日常", chapterTitle={"ember": "种火", "training": "修炼场", "qp": "QP 本"}[stage["daily"]])
+    if "grandClass" in stage:
+        return dict(section="冠位", chapterTitle=GRAND_WARS[stage["grandClass"]][1])
+    war = stage["warId"]
+    if war == 401:
+        return dict(section="白纸化地球", chapterTitle=quest_match.ordeal_area(stage["spot"]))
+    if war < 200:
+        group, prefix = "主线 1", ("序章" if war == 100 else "第" + "一二三四五六七"[war - 101] + "章")
+    elif war < 300:
+        group, prefix = "主线 1.5", f"1.5-{war - 200}"
+    elif war < 400:
+        group = "主线 2"
+        prefix = {305: "2.5 前篇", 306: "2.5 后篇", 307: "2.5.5", 308: "2.6",
+                  310: "2.6.5", 311: "2.7"}.get(war, f"2.{war - 300}")
+    else:
+        group, prefix = "奏章", "奏章" + "ⅠⅡⅢⅣ"[war - 402]
+    return dict(section=group, chapterTitle=f"{prefix} · {stage['chapter']}")
+
+
+def ordeal_stages(root, day):
+    """A separate roster keeps storm pod stages out of ordinary weekly routing."""
+    path = resources(Path(root)) / "options/quests/OrdealCall.json"
+    if not path.is_file():
+        return {}
+    cases = json.loads(path.read_text("utf-8-sig"))["option"]["OrdealCall"]["cases"]
+    stamp = datetime.fromisoformat(day + "T00:00:00+08:00").timestamp()
+    index = {r["id"]: r for r in _load_json("free_index_CN.json") if r["warId"] == 401}
+    doc = quest_match.read_index(quest_match.BUNDLED)
+    if not doc:
+        return {}
+    result = {}
+    for row in doc["quests"]:
+        qid = row["questId"]
+        if (qid not in _ORDEAL_CARDS or qid not in index or row["warId"] != 401 or row["kind"] != "free"
+                or row.get("stormPods") != 1 or row["ap"] != 40 or row["phase"] != 1
+                or not row["openedAt"] <= stamp < row["closedAt"]
+                or any(row[k] != index[qid][k] for k in ("name", "ap", "phase", "openedAt", "closedAt"))):
+            continue
+        title = _ORDEAL_CARDS[qid].rsplit("-", 1)[0]
+        matches = [c["pipeline_override"] for c in cases if c["name"] == title]
+        if (len(matches) != 1 or matches[0]["OrdealCall关卡导航"]["next"] != title
+                or (row["name"] != title and (qid, row["name"]) != (93040102, "恶梦的南瓜"))):
+            continue
+        result[qid] = dict(questId=qid, name=row["name"], phase=1, warId=401, chapter="OrdealCall",
+                           spot=row["spot"], ap=40, stormPods=1)
+    return result
 
 
 def cn_day():
@@ -187,20 +259,20 @@ def available(root, day, allow=None, max_war=0):
         if max_war and war > max_war:
             continue
         rows = [q for q in index if q["warId"] == war and q["openedAt"] <= stamp <= q["closedAt"]]
-        path = base / "quests" / (chapter + ".json")
+        selector = chapter.replace("·", "")
+        path = base / "quests" / (selector + ".json")
         if not path.is_file():
             continue
-        cases = json.loads(path.read_text("utf-8-sig"))["option"][chapter]["cases"]
+        cases = json.loads(path.read_text("utf-8-sig"))["option"][selector]["cases"]
         for row in rows:
             if type(row["ap"]) is not int or row["ap"] <= 0 or (allow is not None and row["id"] not in allow):
                 continue
             if sum(q["name"] == row["name"] for q in rows) != 1:
                 continue
-            # Bordeaux has a comma in the CN index but not in the shipped MXU option.
-            # Never normalize arbitrary quest titles or accept an ambiguous match.
             titles = {row["name"]}
-            if war == 101 and row["id"] == 93000110 and row["name"] == "美酒，干杯":
-                titles.add("美酒干杯")
+            alias = _ALIASES.get((war, row["id"], row["name"]))
+            if alias:
+                titles.add(alias[0])
                 if any(q["id"] != row["id"] and q["name"] in titles for q in rows):
                     continue
             matches = [c for c in cases if c["name"] in titles]
@@ -209,11 +281,13 @@ def available(root, day, allow=None, max_war=0):
             option = matches[0]
             nodes = option["pipeline_override"]
             target = nodes.get("地图坐标导航", {}).get("attach", {}).get("quests")
+            if war == 311:
+                branches = nodes.get("米克特兰-导航", {}).get("next")
+                target = branches[0] if isinstance(branches, list) and len(branches) == 1 else None
             title = nodes.get("关卡选择", {}).get("template")
             if not target or not title:
                 continue
-            if option["name"] != row["name"] and (
-                    target != "波尔多" or title != "map/Orleans/美酒干杯.png"):
+            if option["name"] != row["name"] and alias != (option["name"], target, title):
                 continue
             result[row["id"]] = dict(questId=row["id"], name=row["name"], phase=row["phase"],
                                      warId=war, chapter=chapter, ap=row["ap"])
@@ -247,10 +321,6 @@ def daily_stages(root, day):
 
 def auto_catalog(root):
     """Local navigation choices only. Rebuild and verify the selected route on preview."""
-    if __package__.endswith(".battle_editor.farm"):
-        from ...modules.farm import quest_match
-    else:
-        from modules.farm import quest_match
     day = cn_day()
     rows = []
     for stage in daily_stages(root, day).values():
@@ -260,7 +330,10 @@ def auto_catalog(root):
     for stage in available(root, day).values():
         if "daily" not in stage:
             detail = " · ".join(filter(None, (stage["chapter"], spots.get(stage["questId"]))))
-            rows.append(dict(stage, detail=detail, kind="free"))
+            rows.append(dict(stage, detail=detail, spot=spots.get(stage["questId"], ""), kind="free"))
+    for stage in ordeal_stages(root, day).values():
+        detail = "白纸化地球 · " + quest_match.ordeal_area(stage["spot"])
+        rows.append(dict(stage, detail=detail, kind="free"))
     for row in index:
         if row["kind"] != "grand":
             continue
@@ -270,11 +343,27 @@ def auto_catalog(root):
             continue
         if row["ap"] == 40 and row["warId"] == stage["warId"] and row["name"] == stage["name"]:
             rows.append(dict(stage, ap=40, detail="冠位戴冠战 · 推荐 Lv." + str(stage["difficulty"]), kind="grand"))
+    for row in rows:
+        row.update(stage_group(row))
     return {"day": day, "stages": rows}
 
 
 def navigation(root, stage):
     """Keep the chapter and quest overrides ordered, just like MXU. Never loop a click."""
+    if stage.get("warId") == 401 or stage.get("chapter") == "OrdealCall":
+        target = ordeal_stages(root, cn_day()).get(stage.get("questId"))
+        if not target or any(type(stage.get(k)) is not type(v) or stage[k] != v for k, v in target.items()):
+            raise ValueError("白纸化地球目标或风暴罐消耗未核实")
+        card = _ORDEAL_CARDS[target["questId"]]
+        return "章节导航", [
+            options(root, "chapter", "chapter", "OrdealCall"),
+            {"OrdealCall": {"on_error": []}, "寻找OrdealCall": {"on_error": []},
+             "OrdealCall-识别": {"on_error": []}, "奏1基准点": {"on_error": []}, "基准返回": {"on_error": []},
+             "OrdealCall关卡导航": {"next": [card.rsplit("-", 1)[0]], "on_error": []},
+             card: {"max_hit": 1, "next": ["任务开始"], "on_error": []},
+             "任务开始": {"max_hit": 1, "next": ["OrdealCall-已到助战"], "on_error": []},
+             "OrdealCall-已到助战": {"next": [], "on_error": []}},
+        ], "任务开始"
     if "grandClass" in stage:
         target = grand_target(stage)
         _, _, case = GRAND_WARS[target["grandClass"]]
@@ -315,8 +404,9 @@ def navigation(root, stage):
         ])
         return "迦勒底之门-开始", overrides, select
     chapter = stage["chapter"]
+    selector = chapter.replace("·", "")
     return "章节导航", [
         options(root, "chapter", "chapter", chapter),
-        options(root, "quests/" + chapter, chapter, stage.get("optionName", stage["name"])),
+        options(root, "quests/" + selector, selector, stage.get("optionName", stage["name"])),
         {"关卡选择": {"next": ["关卡选择-确认进入助战界面"], "on_error": []}},
     ], "关卡选择"

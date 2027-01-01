@@ -57,7 +57,7 @@ class QuestRefreshTests(unittest.TestCase):
         self.assertEqual(self.fetch.call_count, 1)
         self.assertTrue(self.fetch.call_args.args[0].endswith("/nice/CN/quest/94999377/1"))
 
-    def test_failed_refresh_preserves_cache_and_requires_matching_jp_hash(self):
+    def test_failed_refresh_preserves_cache_and_checks_only_explicit_pins(self):
         write(self.cn, json.dumps(self.meta))
         write(self.jp, json.dumps(dict(self.full, closedAt=1)))
         original = self.cn.read_bytes()
@@ -66,12 +66,68 @@ class QuestRefreshTests(unittest.TestCase):
                                   io.BytesIO(json.dumps(dict(self.full, id=4)).encode())]
         for step in range(4):
             self.clock.return_value += laplace.EVENT_CACHE_SECONDS
-            self.assertTrue(self.online().describe(94999377, 1)["needsJpEnemyHash"])
-            with self.assertRaisesRegex(laplace.Rejected, "jpEnemyHash=sample"):
+            self.assertFalse(self.online().describe(94999377, 1)["needsJpEnemyHash"])
+            self.assertEqual(self.online().quest(94999377, 1)[1], "JP")
+            with self.assertRaisesRegex(laplace.Rejected, "jpEnemyHash"):
                 self.online().quest(94999377, 1, "wrong")
             self.assertEqual(self.online().quest(94999377, 1, "sample")[1], "JP")
             self.assertEqual(self.fetch.call_count, step + 1)
             self.assertEqual(self.cn.read_bytes(), original)
+
+    def test_lancer_grand_vii_uses_matching_jp_enemies_without_copying_quest_rules(self):
+        rules = [dict(restriction=dict(type=t, rangeType="equal", targetVals=[101], targetVals2=[]))
+                 for t in ("myGrandSvt", "individuality")]
+        cn = dict(self.meta, id=94146837, name="冠位钻研战〔枪兵〕 Ⅶ", warId=8399, spotId=839901,
+                  recommendLv="100★★★", bond=4748, restrictions=rules, extraDetail={"isUseGrandBoard": 1},
+                  consume=40, consumeType="apAndItem", openedAt=1, closedAt=4102444800,
+                  consumeItem=[dict(item={"id": 49, "type": "stormpod"}, amount=1)])
+        sample = "1_0318_381b9c5"
+        enemies = [dict(deck="enemy", svt={"className": "lancer"}, hp=hp)
+                   for hp in (577061, 570635, 2383588)]
+        jp = dict(cn, name="冠位研鑽戦〔ランサー〕 Ⅶ", consume=20, consumeType="ap", consumeItem=[],
+                  closedAt=5, enemyHash=sample, availableEnemyHashes=[sample], stages=[dict(wave=1, enemies=enemies)])
+        write(self.cn.with_name("94146837_1.json"), json.dumps(cn))
+        write(self.jp.with_name("94146837_1.json"), json.dumps(jp))
+        selected = self.public.quest(94146837, 1, allow_preview=True)
+        self.assertEqual(selected, self.public.quest(94146837, 1, sample, allow_preview=True))
+        self.assertEqual(selected[0]["stages"][0]["enemies"], enemies)
+        self.assertEqual(self.public.get("quest", 94146837, 1), cn)
+        info = self.public.describe(94146837, 1)
+        self.assertEqual((info["enemySource"], info["enemyHash"], info["needsJpEnemyHash"]), ("JP", sample, False))
+        self.assertEqual((info["name"], info["ap"], info["stormPods"], info["bondBase"]), (cn["name"], 40, 1, 4748))
+        self.fetch.assert_not_called()
+
+    def test_an_ambiguous_sample_is_accepted_only_if_identified_by_cn(self):
+        write(self.cn, json.dumps(self.meta))
+        write(self.jp, json.dumps(dict(self.full, availableEnemyHashes=["other", "sample"])))
+        with self.assertRaisesRegex(laplace.Rejected, "多个敌方样本"):
+            self.public.quest(94999377, 1)
+        for anchor in (dict(enemyHash="sample"), dict(availableEnemyHashes=["sample"])):
+            write(self.cn, json.dumps(dict(self.meta, **anchor)))
+            self.assertEqual(laplace.PublicData(self.root, offline=True).quest(94999377, 1)[1], "JP")
+        write(self.cn, json.dumps(dict(self.meta, enemyHash="other")))
+        with self.assertRaisesRegex(laplace.Rejected, "不匹配"):
+            laplace.PublicData(self.root, offline=True).quest(94999377, 1)
+
+    def test_only_trusted_cn_ap_consumption_is_advertised(self):
+        write(self.jp, json.dumps(dict(self.full, consumeType="ap", consume=40)))
+        write(self.cn, json.dumps(dict(self.meta, consumeType="ap", consume=20)))
+        self.assertEqual(self.public.describe(94999377, 1)["ap"], 20)
+        for change in (dict(consumeType="apAndItem"), dict(consumeItem=[{}]), dict(consume=True), dict(consume=0)):
+            write(self.cn, json.dumps({**self.meta, "consumeType": "ap", "consume": 20, **change}))
+            self.assertNotIn("ap", laplace.PublicData(self.root, offline=True).describe(94999377, 1))
+
+    def test_no_fallback_on_wrong_phase_id_or_wave_or_partial_local_enemies(self):
+        write(self.cn, json.dumps(self.meta))
+        for change in (dict(id=94999378), dict(phase=2), dict(warId=2), dict(bond=51),
+                       dict(stages=[dict(self.full["stages"][0], wave=2)]), dict(enemyHash=None)):
+            with self.subTest(change=change), self.assertRaises(laplace.Rejected):
+                write(self.jp, json.dumps(dict(self.full, **change)))
+                laplace.PublicData(self.root, offline=True).quest(94999377, 1)
+        write(self.cn, json.dumps(dict(self.meta, stages=[*self.full["stages"], dict(wave=2, enemies=[])])))
+        write(self.jp, json.dumps(dict(self.full, stages=[*self.full["stages"], dict(self.full["stages"][0], wave=2)])))
+        with self.assertRaisesRegex(laplace.Rejected, "不匹配"):
+            self.public.quest(94999377, 1)
 
     def test_new_metadata_does_not_trigger_a_second_request_until_cache_window_passes(self):
         self.fetch.side_effect = [io.BytesIO(json.dumps(q).encode()) for q in (self.meta, self.full)]

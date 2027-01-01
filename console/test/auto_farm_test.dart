@@ -129,7 +129,7 @@ void main() {
         'questId': 93000002,
         'phase': 3,
         'count': 1,
-        'maxAP': 40,
+        'maxAP': 4,
         'rotation': 'reserve',
       },
     });
@@ -227,7 +227,7 @@ void main() {
           'questId': 93000002,
           'phase': 3,
           'count': 1,
-          'maxAP': 40,
+          'maxAP': 4,
           'rotation': 'reserve',
         },
       });
@@ -260,7 +260,7 @@ void main() {
     expect(find.textContaining('冠位本请选择'), findsOneWidget);
     await click(t, '效率优先');
     await click(t, '3');
-    await click(t, '上限设为 120 AP');
+    expect(find.text('40 AP × 3 场 = 120 AP'), findsOneWidget);
     await t.enterText(podLimit, '3');
     await t.pumpAndSettle();
     await click(t, '预检任务');
@@ -442,6 +442,58 @@ void main() {
     });
   }
 
+  testWidgets(
+    'Arabian Peninsula keeps its quest, AP and pod limit when the party page opens',
+    (t) async {
+      final api = _Auto()
+        ..recognized = {
+          ...current,
+          'kind': 'free',
+          'warId': 401,
+          'questId': 94137201,
+          'phase': 1,
+          'name': '赏金猎人数光年',
+          'detail': '白纸化地球 · 阿拉伯半岛',
+          'stormPods': 1,
+          'screenLimits': <String, dynamic>{
+            'apMax': 150,
+            'apCurrent': 150,
+            'apCost': 40,
+            'podsCurrent': 7,
+            'podsCost': 1,
+          },
+        };
+      await start(t, api, 360);
+      await click(t, '全自动周回');
+      expect(find.textContaining('当前 AP 150/150'), findsOneWidget);
+      expect(find.textContaining('当前 AP 可刷 3 场'), findsOneWidget);
+      expect(find.text('按此关卡自动配队'), findsNothing);
+      await t.enterText(find.byKey(const ValueKey('run-target')), '3');
+      await t.pumpAndSettle();
+      expect(find.text('40 AP × 3 场 = 120 AP'), findsOneWidget);
+      await click(t, '上限设为 3 个');
+      api.recognized = {
+        'status': 'unknown',
+        'screen': 'formation',
+        'instance': 'mumu0',
+        'screenLimits': <String, dynamic>{'costUsed': 91, 'costMax': 113},
+      };
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(find.textContaining('COST 113 · 编队页'), findsOneWidget);
+      await click(t, '读取 AP / COST');
+      expect(find.text('赏金猎人数光年'), findsOneWidget);
+      expect(find.textContaining('持有 7 个'), findsOneWidget);
+      await click(t, '预检任务');
+      final options = api.callsTo('preview_job').single['options'];
+      expect(options['questId'], 94137201);
+      expect(options['maxAP'], 120);
+      expect(options['maxStormPods'], 3);
+      expect(options, isNot(contains('costLimit')));
+    },
+  );
+
   testWidgets('Daily only supports native and an AP shortfall blocks preview', (
     t,
   ) async {
@@ -453,10 +505,17 @@ void main() {
       isNull,
     );
     await click(t, '3');
+    expect(find.text('40 AP × 3 场 = 120 AP'), findsOneWidget);
+    await click(t, '自定上限');
+    final cap = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.labelText == '自然 AP 上限',
+    );
+    await t.enterText(cap, '40');
+    await t.pumpAndSettle();
     expect(find.textContaining('还差 80 AP'), findsOneWidget);
     await click(t, '预检任务');
     expect(api.callsTo('preview_job'), isEmpty);
-    await click(t, '上限设为 120 AP');
+    await click(t, '恢复自动');
     await click(t, '预检任务');
     expect(api.callsTo('preview_job').single['options']['maxAP'], 120);
     expect(
@@ -525,10 +584,8 @@ void main() {
         await click(t, '确认带入草稿');
         expect(find.byType(AutoFarm), findsOneWidget);
         expect(find.text(free['name']), findsOneWidget);
-        expect(find.text('上限设为 128 AP'), findsOneWidget);
-        await click(t, '预检任务');
+        expect(find.text('4 AP × 32 场 = 128 AP'), findsOneWidget);
         expect(api.callsTo('preview_job'), isEmpty);
-        await click(t, '上限设为 128 AP');
         await click(t, '预检任务');
         final options = api.callsTo('preview_job').single['options'];
         expect(options['questId'], 93000002);
@@ -550,6 +607,8 @@ void main() {
     w.draft.task = Task.autoFarm;
     w.draft.autoFarm.chooseStage(free);
     w.draft.count = 20;
+    expect(w.quickRequest()['options']['maxAP'], 80);
+    w.draft.budget = '40';
     expect(w.quickRequest, throwsFormatException);
   });
 }

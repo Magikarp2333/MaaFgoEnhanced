@@ -12,7 +12,7 @@ from . import box_scan
 from .bond_optimizer import read_inventory
 from .capture_inventory import _integer, _snapshot_table
 from .farm.box import _apply_overrides, normalize_box, read_snapshot
-from .farm.login import project_login
+from .farm.login import master_cost, project_login
 from .inventory_storage import save_capture_inventory
 from .stat_fields import GRAND_TABLES, MISSION_TABLES, TABLES
 from .storage import MAX_JSON_BYTES, EditorError, decode_json, utc_now, within
@@ -73,6 +73,25 @@ def read_details(home):
             or not isinstance(data.get("capturedAt"), str)):
         raise EditorError("box_stat_invalid", "本地登录快照摘要无法读取，请检查 stat_cn.json。")
     return data
+
+
+def account_cost(root) -> int | None:
+    """Read only the bound account and match load_box's roster precedence."""
+    from .box_accounts import current
+    home, account = current(root)
+    if not account:
+        return None
+    details = read_details(home)
+    if details is not None and "roster" in details:
+        # Earlier snapshots omitted this field. An unrelated standalone
+        # roster cannot supply the missing Master's allowance.
+        return master_cost({"costMax": details.get("costMax")})
+    path = within(home / "config/Farm/CN/box.json", home)
+    if path.exists():
+        box = read_snapshot(path)
+        if str(box.get("region")).upper() == "CN":
+            return master_cost({"costMax": box.get("costMax")})
+    return None
 
 
 def _counts(tables, table, key, field):
@@ -176,7 +195,7 @@ def build_snapshot(home, doc, catalog, summary, notices):
         details["grands"] = {str(sid): member["grand"] for sid, member in incoming["servants"].items()
                              if "grand" in member}
         notices.append(f"已读取 {len(details['grands'])} 位本人冠位从者及其预设礼装。")
-    for field in ("classBoards", "classStatistics"):
+    for field in ("classBoards", "classStatistics", "costMax"):
         if field in incoming:
             details[field] = incoming[field]
     box, fields = _observations(home, incoming, details["clears"])
@@ -196,6 +215,9 @@ def build_snapshot(home, doc, catalog, summary, notices):
               "bonds": sum(r["bond_limit"] is not None for r in summary["servants"]),
               "counts": {k: len(details[k]) if details[k] is not None else None
                          for k in ("storage", "items", "coins", "clears", "copies")}}
+    if "costMax" in details:
+        public["costMax"] = details["costMax"]
+        notices.append(f"本次快照的队伍 COST 上限为 {details['costMax']}，确认导入后可自动用于配队。")
     weekly = project_week(tables, summary["captured_at"])
     if weekly is not None:
         details["weekly"] = public["weekly"] = weekly

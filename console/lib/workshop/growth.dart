@@ -647,7 +647,7 @@ class _PlannerState extends State<_Planner> {
             Text('本批 $count 场，预计 ${match['ap'] * count} AP', style: strong),
             if (runs > 999) Text('每批最多 999 场，余下的场次需另行规划。', style: caption),
             const Text(
-              '只将关卡和场数带入当前国服实例，替换原全自动周回草稿。使用当前实例的 BOX，须重新设置自然 AP 上限并预检。',
+              '带入关卡和场数，替换当前实例的全自动周回草稿。按本批场数重算自然 AP，使用当前实例的 BOX，仍需预检确认。',
             ),
             footer(ctx, '确认带入草稿', () => Navigator.pop(ctx, match)),
           ]);

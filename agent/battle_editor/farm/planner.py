@@ -51,6 +51,17 @@ def _account(root, group=None):
     return with_default_supports(load_box(root, "CN"), group)
 
 
+def resolve_cost(root, requested=None, observed=None):
+    """Resolve only after validating the caller's optional positive manual limit."""
+    from ..stat_import import account_cost
+    known = observed if observed is not None else account_cost(root)
+    if known is None:
+        return (requested, "manual") if requested is not None else (117, "default")
+    if requested is not None and requested < known:
+        return requested, "manual"
+    return known, "screen" if observed is not None else "account"
+
+
 def with_default_supports(box, group=None):
     """Complete a normalized account BOX with the default support search pool."""
     if not box["supports"]:
@@ -282,12 +293,18 @@ def weekly_team(root, stage, options, rotation, *, box=None):
     """Native battle with a verified formation, without a simulated turn plan."""
     farming = rotation.get("autoStrategy") == "native"
     opts = settings("cn", stage["questId"], stage["phase"], options)
+    if "costLimit" not in options:
+        opts["costLimit"], _ = resolve_cost(root, observed=(box or {}).get("costMax"))
     if "grandClass" in opts or "grandClass" in stage:
         raise Rejected("冠位关卡须先验证专用编队和打法，不能使用通用挂机")
     if farming:
         from .routes import CHAPTERS
         daily = stage["warId"] == 1002 and stage.get("daily") in ("ember", "training", "qp")
-        if stage["warId"] not in CHAPTERS and not daily:
+        if stage["warId"] == 401:
+            from .routes import ordeal_stages, cn_day
+            if ordeal_stages(root, cn_day()).get(stage["questId"]) != stage:
+                raise Rejected("白纸化地球关卡或消耗不符，请重新选关。")
+        elif stage["warId"] not in CHAPTERS and not daily:
             raise Rejected("通用挂机仅支持可导航的常驻自由本和日常本")
     elif stage["warId"] not in (100, 101) and stage.get("daily") not in ("ember", "training"):
         raise Rejected("原生周常仅支持冬木、奥尔良和初级日常")
@@ -343,11 +360,13 @@ def weekly_team(root, stage, options, rotation, *, box=None):
     return dict(data=data, pinned={"team": team[:3]})
 
 
-def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None, rotation=None):
+def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None, rotation=None, observed_cost=None):
     from .search import candidates
 
     root = Path(root).resolve()
     opts = settings(layer, quest_id, phase, options)
+    if rotation is None or "costLimit" not in options:
+        opts["costLimit"], _ = resolve_cost(root, options.get("costLimit"), observed_cost)
     group = opts.get("grandClass")
     is_grand = bool(grand_quest_class(quest_id, phase))
     box = _account(root, group)
@@ -373,7 +392,7 @@ def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None, rot
     _profile(planner, box)
     warnings = list(box["warnings"])
     if source == "JP":
-        warnings.append("仅敌方编成使用指定日服样本。请确认国服敌人一致。")
+        warnings.append("敌方编成取自日服同关同小节，关卡规则、消耗和我方数据仍取自国服。")
     trials, passed, reasons = 0, [], Counter()
     if rotation is None and box.get("accountTag"):
         from ..weekly_progress import live_caps
@@ -405,7 +424,7 @@ def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None, rot
     if rotation is not None:
         stage = rotation["stage"]
         if not is_grand and (quest.get("warId") != stage["warId"] or quest.get("consumeType") != "ap" or
-                             quest.get("consume") != stage["ap"] or quest.get("name") != stage["name"]):
+                             quest.get("consume") != stage.get("catalogAP", stage["ap"]) or quest.get("name") != stage["name"]):
             raise Rejected("关卡名称、章节或 AP 消耗与导航目录不一致")
         opts["_party"] = rotation.get("party")
         pinned = rotation.get("pinned")

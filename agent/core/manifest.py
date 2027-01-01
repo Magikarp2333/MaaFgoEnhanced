@@ -34,7 +34,7 @@ FEATURE_FILES = MappingProxyType({
     ),
     "farm": (
         "__init__.py", "current_quests_cn.json", "quest_catalog.py", "quest_match.py",
-        "quest_screen.py", "replay.py", "search.py", "storm_pods.py", "storm_stock.py", "team.py",
+        "quest_screen.py", "replay.py", "screen_limits.py", "search.py", "storm_pods.py", "storm_stock.py", "team.py",
     ),
     "formation": (
         "__init__.py", "copies.py", "identity.py", "mystic.py", "planner.py",

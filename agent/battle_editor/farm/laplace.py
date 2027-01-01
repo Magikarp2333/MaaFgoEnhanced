@@ -107,14 +107,14 @@ def _refresh_quest(cache, endpoint, region, obj):
             check_quest(fresh, grand_preview=grand_quest_class(obj["id"], obj["phase"]))
         elif (not expired or _complete(obj) or not _waves(fresh)
               or any(s.get("enemies") or s.get("call") for s in _waves(fresh))):
-            # Reopened metadata can support the usual JP confirmation flow,
+            # Reopened metadata can support the same-stage JP fallback,
             # but a partial response may never replace a complete enemy sample.
             return obj
         cache.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(cache, raw, prefix="quest-")
         return fresh
     except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
-        # Keep a usable CN + confirmed JP pair if the public service is unavailable.
+        # Keep a usable CN + JP pair if the public service is unavailable.
         return obj
 
 
@@ -141,6 +141,36 @@ def _read(path):
     if len(raw) > MAX_PUBLIC:
         raise ValueError("公开数据超过大小上限")
     return json.loads(raw)
+
+
+def _with_jp_enemies(cn, jp, preview, requested):
+    """Borrow only the enemies, retaining CN rules, costs, field scripts and rewards."""
+    fields = ("id", "phase", "warId", "spotId", "type", "afterClear", "className", "bond", "recommendLv")
+    sample = jp.get("enemyHash")
+    if (not _complete(jp) or not isinstance(sample, str) or not sample.strip()
+            or len(_waves(cn)) != len(_waves(jp)) or any(cn.get(k) != jp.get(k) for k in fields)
+            or any(s.get("enemies") or s.get("call") for s in _waves(cn))):
+        raise Rejected("国服没有完整敌人，日服样本也不匹配。请提供本关国服 NiceQuestPhase")
+    if requested is not None and requested != sample:
+        raise Rejected("指定的 jpEnemyHash 与同关日服样本不符，请清除旧样本后重试")
+
+    # A JP default among several variants is not evidence of the CN lineup.
+    # Only narrow that list when the CN metadata identifies this exact sample.
+    local = cn.get("availableEnemyHashes") or []
+    foreign = jp.get("availableEnemyHashes") or []
+    if (not isinstance(local, list) or not isinstance(foreign, list)
+            or (cn.get("enemyHash") and cn["enemyHash"] != sample)
+            or (local and sample not in local) or (foreign and sample not in foreign)):
+        raise Rejected("两服敌方样本编号不匹配，请更新关卡资料")
+    if len(local) > 1 or (len(foreign) > 1 and not local and not cn.get("enemyHash")):
+        raise Rejected("同关存在多个敌方样本，国服资料无法确定本次阵容")
+    if len(foreign) > 1:
+        jp = dict(jp, availableEnemyHashes=[sample])
+    check_quest(jp, grand_preview=preview)
+    if preview and replay.grand_restrictions(cn, preview) != replay.grand_restrictions(jp, preview):
+        raise Rejected("两服冠位出战限制不匹配，请提供本关国服 NiceQuestPhase")
+    stages = [dict(a, enemies=b["enemies"]) for a, b in zip(_waves(cn), _waves(jp))]
+    return dict(cn, stages=stages, enemyHash=sample, availableEnemyHashes=jp.get("availableEnemyHashes", []))
 
 
 def verify_runtime(release, *, mac):
@@ -222,25 +252,8 @@ class PublicData:
         preview = grand_quest_class(identity, phase) if inspect or allow_preview else None
         source = "CN"
         if not _complete(cn):
-            # Atlas CN often has only quest metadata. Require an explicit, pinned
-            # sample, never silently use JP servants, skills or quest rules.
             jp = self.get("quest", identity, phase, region="JP")
-            fields = ("id", "phase", "warId", "spotId", "type", "afterClear", "className", "bond", "recommendLv")
-            if (not _complete(jp) or not jp.get("enemyHash") or len(_waves(cn)) != len(_waves(jp))
-                    or any(cn.get(k) != jp.get(k) for k in fields)
-                    or any(s.get("enemies") or s.get("call") for s in _waves(cn))
-                    or (not preview and (jp.get("restrictions")
-                                         or any(s.get("fieldAis") or s.get("originalScript") for s in _waves(cn))))):
-                raise Rejected("国服没有完整敌人，日服样本也不匹配。请提供本关国服 NiceQuestPhase")
-            if preview:
-                check_quest(jp, grand_preview=preview)
-                if replay.grand_restrictions(cn, preview) != replay.grand_restrictions(jp, preview):
-                    raise Rejected("两服冠位出战限制不匹配，请提供本关国服 NiceQuestPhase")
-            if not inspect and enemy_hash != jp["enemyHash"]:
-                raise Rejected(f"国服仅有关卡元数据。核对同关日服敌人后可明确指定 jpEnemyHash={jp['enemyHash']}")
-            stages = [dict(local, enemies=foreign["enemies"]) for local, foreign in zip(_waves(cn), _waves(jp))]
-            cn = dict(cn, stages=stages, enemyHash=jp["enemyHash"],
-                      availableEnemyHashes=jp.get("availableEnemyHashes", []))
+            cn = _with_jp_enemies(cn, jp, preview, enemy_hash)
             source = "JP"
         elif enemy_hash:
             raise Rejected("已有关卡国服敌人，请移除 jpEnemyHash")
@@ -255,11 +268,14 @@ class PublicData:
             from .grand import stage_info
             stage, extra = stage_info(q)
             extra.update(grandClass=group, previewOnly=stage is None)
+        elif (q.get("consumeType") == "ap" and not q.get("consumeItem")
+              and type(q.get("consume")) is int and 1 <= q["consume"] <= 999):
+            extra["ap"] = q["consume"]
         return dict(questId=identity, phase=phase, name=q["name"], region="CN",
                     enemySource=source, enemyHash=q.get("enemyHash"), bondBase=q["bond"],
                     waves=[[{"name": e.get("name"), "hp": e["hp"], "class": e["svt"]["className"]}
                             for e in wave["enemies"]] for wave in q["stages"]],
-                    needsJpEnemyHash=source == "JP", **extra)
+                    needsJpEnemyHash=False, **extra)
 
 
 class Laplace:

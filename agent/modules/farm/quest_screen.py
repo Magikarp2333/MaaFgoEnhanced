@@ -5,6 +5,8 @@ from functools import lru_cache
 from pathlib import Path
 import re
 
+from .screen_limits import read_current_ap, read_formation_cost, read_limits, read_master_level
+
 if __package__ and __package__.endswith(".modules.farm"):
     from ...core.storage import ProjectError
     from ...utils.line_ocr import load_reader
@@ -66,10 +68,20 @@ def _confirm_title(reader, image, button_y):
     # independent of the number of currencies listed in the confirmation.
     center = 682 - button_y
     y = max(12, center - 55)
-    strip = image[y:center + 56, 200:1080]
+    strip = image[y:center + 66, 200:1080]
     blue, green, red = cv2.split(strip)
     header = ((blue > 130) & (green > 76) & (red < 90)).mean(axis=1) > .60
     white = (strip.min(axis=2) > 175) & header[:, None]
+    # On Ordeal Call a glowing map node or emulator touch indicator can
+    # overlap the left of the blue band. Only a single centered run of
+    # glyphs is eligible. Retain roman numeral suffixes and word spacing.
+    columns = np.flatnonzero(white.any(axis=0))
+    clusters = np.split(columns, np.flatnonzero(np.diff(columns) > 56) + 1)
+    centered = [part for part in clusters if len(part) and abs(part[0] + part[-1] - 879) <= 80]
+    if len(centered) != 1:
+        return ""
+    white[:, :centered[0][0]] = False
+    white[:, centered[0][-1]+1:] = False
     yy, xx = np.where(white)
     if not len(xx):
         return ""
@@ -105,7 +117,18 @@ def _confirm(reader, image, button_y):
         lines.append("AP" + ap[1])
     if "风暴罐消耗" in _read(reader, image[346:395, 483:804], .80):
         lines.append("风暴罐")
-    return _result("confirm", lines)
+    result = _result("confirm", lines)
+    from .screen_limits import read_confirmation_limits
+    limits = read_confirmation_limits(reader, image)
+    if limits:
+        if "apCost" in limits:
+            previous = read_limits(lines).get("apCost")
+            if previous is not None and previous != limits["apCost"]:
+                return _result("confirm", message="AP 消耗识别不一致，请保持画面稳定后重试。")
+            if previous is None:
+                lines.append(f'AP{limits["apCost"]}')
+        result.update(lines=lines, screenLimits=limits)
+    return result
 
 
 def _another_card(image, x, y):
@@ -159,6 +182,15 @@ def inspect_quest_frame(image, *, project_root):
     if (frame.ndim != 3 or frame.shape[2] not in (3, 4) or frame.dtype != np.uint8 or
             frame.shape[0] < 360 or frame.shape[1] / frame.shape[0] < 1.55):
         return _result("unknown")
+    # Desktop window captures may include a light emulator title bar. The
+    # screen itself is at least 16:9. Never crop frames already in that ratio.
+    h, w = frame.shape[:2]
+    if 1.60 < w/h < 1.77:
+        frame_top = frame[:h//10, :, :3]
+        neutral = ((frame_top.min(axis=2) > 180) & (np.ptp(frame_top, axis=2) < 12)).mean(axis=1)
+        end = next((i for i, ratio in enumerate(neutral) if ratio < .75), 0)
+        if end >= h//60 and abs(w / (h-end) - 16/9) < .04:
+            frame = frame[end:]
     width = max(1280, round(720 * frame.shape[1] / frame.shape[0]))
     if width > 2700:
         return _result("unknown")
@@ -170,19 +202,37 @@ def inspect_quest_frame(image, *, project_root):
     frame = cv2.resize(frame[:, :, :3], (width, 720))
     offset = (width - 1280) // 2
     center = frame[:, offset:offset+1280]
+    def with_hud(result):
+        # Keep foreground AP values. The left HUD is separate from a card's
+        # recommended level and a party member's level.
+        hud = frame[:, :1280]
+        limits = {**read_current_ap(reader, hud), **read_master_level(reader, hud),
+                  **result.get("screenLimits", {})}
+        if limits:
+            result["screenLimits"] = limits
+        return result
+
     enter = _template(root, "cn/image/dungeon_enter.png")
     buttons = _locations(center[420:680, 590:1120], enter, .84)
     if len(buttons) == 1:
-        return _confirm(reader, center, buttons[0][1] + 420)
+        return with_hud(_confirm(reader, center, buttons[0][1] + 420))
     if buttons:
         return _result("unknown")
     info = _template(root, "base/image/battle/hellish_trial/quest_info.png")
     for image in (frame[:, -1280:], center) if offset else (center,):
         icons = _locations(image[:, 1110:], info, .85)
         if icons:
-            return _card(reader, image, icons)
+            return with_hud(_card(reader, image, icons))
         header = _read(reader, image[:64, 960:])
-        if header in ("助战选择", "队伍确认", "队伍编成", "编队确认"):
+        if header in ("助战选择", "队伍确认", "队伍编成", "编队确认", "配置变更"):
             screen = "support" if header == "助战选择" else "formation"
-            return _result(screen, message=header + "页没有副本名称。普通周回可直接继续，配队识别请返回关卡详情。")
+            result = _result(screen, message=header + "页没有副本名称。普通周回可直接继续，配队识别请返回关卡详情。")
+            if screen == "formation":
+                cost = read_formation_cost(reader, image)
+                if cost:
+                    result.update(screenLimits=cost, message="已读到队伍 COST。请手动选关或切到关卡详情再识别。")
+            return result
+    home = with_hud(_result("terminal", message="已读取御主信息。请手动选关或打开目标关卡详情。"))
+    if home.get("screenLimits"):
+        return home
     return _result("unknown")
