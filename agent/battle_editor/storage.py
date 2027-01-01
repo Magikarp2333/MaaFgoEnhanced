@@ -15,11 +15,9 @@ from pathlib import Path
 from typing import Any
 
 if __package__ and __package__.endswith(".battle_editor"):
-    from ..battle.data import chaldea_roster
     from ..core.paths import program_root, instance_root, worker_environment
     from ..core.storage import ProjectError as EditorError, atomic_write, utc_now, within, within_resolved as _within_resolved
 else:
-    from battle.data import chaldea_roster
     from core.paths import program_root, instance_root, worker_environment
     from core.storage import ProjectError as EditorError, atomic_write, utc_now, within, within_resolved as _within_resolved
 
@@ -123,8 +121,8 @@ def _empty_summary(title: str) -> dict:
             "npCount": 0, "swapCount": 0, "turnPreview": []}
 
 
-def _summary_member(member) -> dict | None:
-    if not isinstance(member, dict) or chaldea_roster.is_empty_member(member):
+def _summary_member(member, roster) -> dict | None:
+    if not isinstance(member, dict) or roster.is_empty_member(member):
         return None
 
     def positive(value):
@@ -132,7 +130,7 @@ def _summary_member(member) -> dict | None:
 
     sid = positive(member.get("svtId"))
     role = member.get("supportType")
-    if not isinstance(role, str) or role not in chaldea_roster.SUPPORT_TYPES:
+    if not isinstance(role, str) or role not in roster.SUPPORT_TYPES:
         role = "none"
     # Support searches may specify an equip without naming a servant.
     if sid is None and (role == "none" or member.get("svtId") not in (None, 0)):
@@ -149,7 +147,7 @@ def _summary_member(member) -> dict | None:
             "ceIds": [eid for eid in equips if eid is not None]}
 
 
-def _summarize_actions(summary: dict, data: dict, team: dict) -> None:
+def _summarize_actions(summary: dict, data: dict, team: dict, roster) -> None:
     """Project only the fixed main turns. Optional branches do not alter the main lineup."""
     actions = data.get("actions")
     if not isinstance(actions, list):
@@ -158,13 +156,13 @@ def _summarize_actions(summary: dict, data: dict, team: dict) -> None:
     ids = [m and m["svtId"] for m in lineup]
     # Stored cards address the current front. The picker needs original team slots,
     # including Laplace's promotion of reserves into empty front slots.
-    order = chaldea_roster.laplace_team_order(data, ids) or (range(3), range(3, 6))
+    order = roster.laplace_team_order(data, ids) or (range(3), range(3, 6))
     initial = [*order[0], *order[1]]
     positions = [i if lineup[index] else None for i, index in enumerate(initial)]
     positions += [None] * (6 - len(positions))
     mystic = team.get("mysticCode")
     code = mystic.get("mysticCodeId") if isinstance(mystic, dict) else None
-    can_swap = type(code) is int and code in chaldea_roster.ORDER_CHANGE_IDS
+    can_swap = type(code) is int and code in roster.ORDER_CHANGE_IDS
     delegate = data.get("delegate")
     pairs = delegate.get("replaceMemberIndexes") if isinstance(delegate, dict) else None
     pairs = iter(pairs) if isinstance(pairs, list) else iter(())
@@ -235,6 +233,12 @@ def _summarize_actions(summary: dict, data: dict, team: dict) -> None:
 
 
 def _battle_summary(data, stem: str) -> dict:
+    # The minimal agent launcher also imports storage, without the battle package.
+    if __package__ and __package__.endswith(".battle_editor"):
+        from ..battle.data import chaldea_roster
+    else:
+        from battle.data import chaldea_roster
+
     if not isinstance(data, dict):
         raise EditorError("invalid_structure", "缺少 Chaldea team 对象")
     team = data.get("team")
@@ -253,7 +257,7 @@ def _battle_summary(data, stem: str) -> dict:
     front = team.get("onFieldSvts")
     summary = _empty_summary(team.get("name") or stem)
     if slots := chaldea_roster.formation_members(data):
-        summary["lineup"] = [_summary_member(slot) for slot in slots]
+        summary["lineup"] = [_summary_member(slot, chaldea_roster) for slot in slots]
     if isinstance(front, list):
         summary["servants"] = [m and m["svtId"] for m in summary["lineup"][:min(3, len(front))]]
     # Keep general resource editing locked. Only the separate apple picker
@@ -262,7 +266,7 @@ def _battle_summary(data, stem: str) -> dict:
         summary["naturalApOnly"] = True
         if stage := _grand_cost(data):
             summary.update(appleRefills=True, grandStage=stage)
-    _summarize_actions(summary, data, team)
+    _summarize_actions(summary, data, team, chaldea_roster)
     return summary
 
 
