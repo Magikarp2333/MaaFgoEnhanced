@@ -8,6 +8,7 @@ import 'choices.dart';
 import 'panels.dart';
 import 'catalog.dart';
 import 'sequence.dart';
+import 'turn_controls.dart';
 
 const enemies = {
   -1: '自动选择',
@@ -21,13 +22,90 @@ const enemies = {
   6: '奥尔加玛丽角 L',
   7: '奥尔加玛丽角 R',
 };
-Map<int, Color> get colors => {
-  0: Color(0xff9064bc),
-  1: Color(0xff3073bc),
-  2: Color(0xffc94e4f),
-  3: good,
-  -1: muted,
-};
+
+Widget _enemyField(String label, int value, ValueChanged<int> change) {
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Row(
+        children: [
+          Expanded(child: Text(label, style: strong)),
+          TextButton(
+            onPressed: () => change(-1),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (value == -1)
+                  Icon(Icons.check_rounded, size: 15, color: sea),
+                const Text('自动选择'),
+              ],
+            ),
+          ),
+        ],
+      ),
+      for (final row in [
+        [5, 4, 3],
+        [2, 1, 0],
+      ]) ...[
+        Row(
+          children: [
+            for (final n in row) ...[
+              if (n != row.first) const SizedBox(width: 5),
+              Expanded(
+                child: Tile(
+                  key: ValueKey('enemy-$n'),
+                  tap: () => change(n),
+                  border: true,
+                  selected: value == n,
+                  padding: 8,
+                  child: Text(
+                    enemies[n]!,
+                    textAlign: TextAlign.center,
+                    style: caption.copyWith(color: value == n ? sea : ink),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 6),
+      ],
+      Align(
+        alignment: Alignment.centerLeft,
+        child: PopupMenuButton<int>(
+          tooltip: '特殊目标',
+          onSelected: change,
+          itemBuilder: (_) => [
+            for (final i in [8, 6, 7])
+              PopupMenuItem(value: i, child: Text(enemies[i]!)),
+          ],
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  value >= 6 ? (enemies[value] ?? '未知目标') : '特殊目标',
+                  style: caption.copyWith(color: value >= 6 ? sea : muted),
+                ),
+                const Icon(Icons.arrow_drop_down, size: 18),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+bool _changedActor(Json? action, List<Actor?> actors) {
+  final binding = action?['actor'], slot = action?['svt'];
+  if (binding is! Json || slot is! int) return false;
+  final current = slot < 0 ? null : actors.elementAtOrNull(slot);
+  return current == null ||
+      current.id != binding['svtId'] ||
+      current.slot != binding['initialSlot'];
+}
 
 class TurnBoard extends StatefulWidget {
   const TurnBoard(this.model, this.apply, {super.key});
@@ -82,7 +160,49 @@ class _TurnBoardState extends State<TurnBoard> {
     });
   }
 
-  Future<void> skill(Span turn, {int? editing}) async {
+  Set<(int, int)> usedSkills(Span turn) {
+    final result = <(int, int)>{};
+    for (int i = turn.start; i < turn.end; i++) {
+      final a = doc['actions'][i];
+      if (a['type'] != 'skill' || a['skill'] is! int) continue;
+      final pos = a['svt'];
+      final slot = pos == null
+          ? -1
+          : pos is int && pos >= 0
+          ? lineupAt(i).elementAtOrNull(pos)?.slot
+          : null;
+      if (slot != null) result.add((slot, a['skill'] as int));
+    }
+    return result;
+  }
+
+  void appendNp(Span turn, int owner) {
+    final cards = rows(doc['actions'][turn.end]['attacks']);
+    final index = cards.indexWhere((c) => c['isAuto'] == true);
+    if (index < 0 && cards.length >= 3) {
+      toast(context, '三张卡都已指定，请点要替换的卡位。');
+      return;
+    }
+    try {
+      final card = cardFor(cat, lineupAt(turn.end), owner, 0, cards);
+      updateActions(
+        (d) => setCard(
+          d['actions'][turn.end],
+          index < 0 ? cards.length : index,
+          card,
+        ),
+      );
+    } on FormatException catch (e) {
+      toast(context, e.message);
+    }
+  }
+
+  Future<void> skill(
+    Span turn, {
+    int? editing,
+    int? quickOwner,
+    int? quickNumber,
+  }) async {
     final index = editing ?? turn.end;
     final actors = lineupAt(index);
     final old = editing == null ? null : doc['actions'][index] as Json;
@@ -95,8 +215,11 @@ class _TurnBoardState extends State<TurnBoard> {
       toast(context, '请先在编队页选择从者或御主礼装');
       return;
     }
-    int owner = old == null ? owners.keys.first : (old['svt'] ?? -1),
-        number = old?['skill'] ?? 0;
+    final quick = quickOwner != null;
+    int owner =
+            quickOwner ??
+            (old == null ? owners.keys.first : (old['svt'] ?? -1)),
+        number = quickNumber ?? old?['skill'] ?? 0;
     int ally = old?['options']?['playerTarget'] ?? -1,
         enemy = old?['options']?['enemyTarget'] ?? -1;
     final existing = old != null && swaps(doc, old) ? swapAt(doc, index) : null;
@@ -108,100 +231,171 @@ class _TurnBoardState extends State<TurnBoard> {
       for (int i = 3; i < 6; i++)
         if (actors[i] != null) i: who(actors, i),
     };
-    int out = existing?[0] ?? front.keys.firstOrNull ?? -1,
-        into = existing == null
-            ? bench.keys.firstOrNull ?? -1
-            : existing[1] % 3 + 3;
+    int out = existing?[0] ?? -1,
+        into = existing == null ? -1 : existing[1] % 3 + 3;
     bool retire = old?['type'] == 'retire';
-    final ok = await sheet<bool>(context, old == null ? '添加动作' : '修改动作', (
-      ctx,
-      update,
-    ) {
-      Json? info(int i) => owner < 0
-          ? cat.skill(null, i, master: masterId(doc))
-          : cat.skill(actors.elementAtOrNull(owner)?.member, i);
-      final swap =
-          owner == -1 && number == 2 && swapCodes.contains(masterId(doc));
-      final needsTarget = info(number)?['target'] == 'ally';
-      final ready =
-          owners.containsKey(owner) &&
-          (retire
-              ? owner >= 0 && bench.isNotEmpty
-              : swap
-              ? front.containsKey(out) && bench.containsKey(into)
-              : !needsTarget || front.containsKey(ally));
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          chooseField(
-            '执行者',
-            owner,
-            owners,
-            (v) => update(() {
-              owner = v;
-              number = 0;
-              ally = -1;
-              retire = false;
-            }),
-          ),
-          gap,
-          if (!retire) ...[
-            chooseField(
-              '技能',
-              number,
-              {
-                for (int i = 0; i < 3; i++)
-                  i: '技能 ${i + 1}   ${info(i)?['name'] ?? ''}',
-              },
-              (v) => update(() {
-                number = v;
-                ally = -1;
-              }),
-            ),
-            gap,
-            if (swap) ...[
-              if (front.isEmpty || bench.isEmpty)
-                Text('请先配置前排和候补从者。', style: caption)
-              else ...[
-                chooseField('换出前排', out, front, (v) => update(() => out = v)),
-                gap,
-                chooseField('换入候补', into, bench, (v) => update(() => into = v)),
-              ],
-            ] else ...[
-              chooseField(needsTarget ? '我方目标（必选）' : '我方目标', ally, {
-                -1: '不指定',
-                ...front,
-              }, (v) => update(() => ally = v)),
-              gap,
-              chooseField(
-                '敌方目标',
-                enemy,
-                enemies,
-                (v) => update(() => enemy = v),
-              ),
-            ],
-          ],
-          if (owner >= 0)
-            toggle('标记此处已退场', retire, (v) => update(() => retire = v)),
-          if (retire)
-            Text(
-              bench.isEmpty
-                  ? '没有可递补的候补成员'
-                  : '由 ${bench.values.first} 递补。此标记不主动触发退场。',
-              style: caption,
-            ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: footer(
-              ctx,
-              old == null ? '添加' : '应用',
-              ready ? () => Navigator.pop(ctx, true) : null,
-            ),
-          ),
-        ],
+    Json? info(int i) => owner < 0
+        ? cat.skill(null, i, master: masterId(doc))
+        : cat.skill(actors.elementAtOrNull(owner)?.member, i);
+    bool isSwap() =>
+        owner == -1 && number == 2 && swapCodes.contains(masterId(doc));
+    bool targetsEnemy() =>
+        (info(number)?['targets'] as List?)?.contains('enemy') == true;
+    if (quick &&
+        usedSkills(turn)
+            .contains((owner < 0 ? -1 : actors[owner]!.slot, number))) {
+      final again = await ask(
+        context,
+        '再次使用技能',
+        '${owners[owner]} 的技能 ${number + 1} 已在本回合编排过。确认技能能再次使用后再添加。',
+        '再次添加',
       );
-    });
-    if (ok != true || !mounted) return;
+      if (!mounted || !again) return;
+    }
+    final instant =
+        quick &&
+        !isSwap() &&
+        info(number)?['target'] == 'none' &&
+        !targetsEnemy();
+    final title = !quick
+        ? (old == null ? '添加动作' : '修改动作')
+        : isSwap()
+        ? '换人'
+        : '${owners[owner]} · ${info(number)?['name'] ?? '技能 ${number + 1}'}';
+    final ok =
+        instant ||
+        await sheet<bool>(context, title, (ctx, update) {
+              final swap = isSwap();
+              final needsTarget = info(number)?['target'] == 'ally';
+              final ready =
+                  owners.containsKey(owner) &&
+                  (retire
+                      ? owner >= 0 && bench.isNotEmpty
+                      : swap
+                      ? front.containsKey(out) && bench.containsKey(into)
+                      : !needsTarget || front.containsKey(ally));
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!quick) ...[
+                    chooseField(
+                      '执行者',
+                      owner,
+                      owners,
+                      (v) => update(() {
+                        owner = v;
+                        number = 0;
+                        ally = -1;
+                        enemy = -1;
+                        retire = false;
+                      }),
+                    ),
+                    gap,
+                  ],
+                  if (!retire) ...[
+                    if (!quick) ...[
+                      chooseField(
+                        '技能',
+                        number,
+                        {
+                          for (int i = 0; i < 3; i++)
+                            i: '技能 ${i + 1}   ${info(i)?['name'] ?? ''}',
+                        },
+                        (v) => update(() {
+                          number = v;
+                          ally = -1;
+                          enemy = -1;
+                        }),
+                      ),
+                      gap,
+                    ],
+                    if (swap) ...[
+                      if (front.isEmpty || bench.isEmpty)
+                        Text('请先配置前排和候补从者。', style: caption)
+                      else ...[
+                        Text('换出前排', style: strong),
+                        gap,
+                        actorChoices(
+                          widget.model,
+                          actors,
+                          front.keys,
+                          out,
+                          (v) => update(() => out = v),
+                          'swap-out',
+                        ),
+                        gap,
+                        Text('换入候补', style: strong),
+                        gap,
+                        actorChoices(
+                          widget.model,
+                          actors,
+                          bench.keys,
+                          into,
+                          (v) => update(() => into = v),
+                          'swap-in',
+                        ),
+                      ],
+                    ] else ...[
+                      if (!quick || targetsEnemy()) ...[
+                        _enemyField(
+                          '敌方目标',
+                          enemy,
+                          (v) => update(() => enemy = v),
+                        ),
+                        gap,
+                      ],
+                      if (!quick || info(number)?['target'] != 'none') ...[
+                        Text(
+                          needsTarget ? '选择我方目标' : '我方目标（可选）',
+                          style: strong,
+                        ),
+                        gap,
+                        actorChoices(widget.model, actors, front.keys, ally, (
+                          v,
+                        ) {
+                          if (quick) {
+                            ally = v;
+                            Navigator.pop(ctx, true);
+                          } else {
+                            update(() => ally = v);
+                          }
+                        }, 'ally'),
+                        if (!needsTarget && !quick)
+                          TextButton(
+                            onPressed: () => update(() => ally = -1),
+                            child: const Text('不指定我方目标'),
+                          ),
+                        if (quick) Text('点击头像即可添加动作', style: caption),
+                      ],
+                    ],
+                  ],
+                  if (!quick && owner >= 0)
+                    toggle('标记此处已退场', retire, (v) => update(() => retire = v)),
+                  if (retire)
+                    Text(
+                      bench.isEmpty
+                          ? '没有可递补的候补成员'
+                          : '由 ${bench.values.first} 递补。此标记不主动触发退场。',
+                      style: caption,
+                    ),
+                  if (!(quick && needsTarget && !swap))
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: footer(
+                        ctx,
+                        quick && swap
+                            ? '确认换人'
+                            : old == null
+                            ? '添加'
+                            : '应用',
+                        ready ? () => Navigator.pop(ctx, true) : null,
+                      ),
+                    ),
+                ],
+              );
+            }) ==
+            true;
+    if (!ok || !mounted) return;
     final action = copyJson(old ?? {});
     action['type'] = retire ? 'retire' : 'skill';
     optional(action, 'svt', owner < 0 ? null : owner);
@@ -245,90 +439,164 @@ class _TurnBoardState extends State<TurnBoard> {
         if (j != i) c,
     ];
     final old = cards.elementAtOrNull(i);
-    int owner = old?['svt'] ?? -1;
-    int forced = old != null && old['isTD'] == false ? (old['card'] ?? -1) : -1;
-    List deck() => owner < 0
-        ? []
-        : cat.byId[actors.elementAtOrNull(owner)?.id]?['cards'] ?? [];
-    String? warning;
-    final result = await sheet<Json>(
-      context,
-      '第 ${i + 1} 张指令卡',
-      (ctx, update) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          chooseField(
-            '出卡从者',
-            owner,
-            {
-              -1: '任意从者',
-              for (int s = 0; s < 3; s++)
-                if (actors[s]?.id != null) s: who(actors, s),
-            },
-            (v) => update(() {
-              owner = v;
-              forced = -1;
-              warning = null;
-            }),
-          ),
-          gap,
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              if (deck().length == 5)
-                chooseField<int>('技能改色 · 指定牌组位置', forced, {
-                  -1: '自动匹配颜色',
-                  for (final (i, c) in deck().indexed)
-                    i: '第 ${i + 1} 张 · ${cardLabels[colorIndex(c)]}',
-                }, (v) => update(() => forced = v)),
-              for (final n in [0, 2, 1, 3, -1])
-                FilledButton(
-                  onPressed: () {
-                    try {
-                      if (n > 0 && forced >= 0 && owner >= 0) {
-                        if (used.any(
-                          (c) => c['svt'] == owner && c['card'] == forced,
-                        )) {
-                          throw const FormatException('已选择该牌组位置');
-                        }
-                        Navigator.pop(ctx, <String, dynamic>{
-                          'svt': owner,
-                          'isTD': false,
-                          'cardType': n,
-                          'card': forced,
-                          'actor': actors[owner]!.binding,
-                        });
-                      } else {
-                        Navigator.pop(
-                          ctx,
-                          cardFor(cat, actors, owner, n, used),
-                        );
-                      }
-                    } on FormatException catch (e) {
-                      update(() => warning = e.message);
-                    }
-                  },
-                  style: FilledButton.styleFrom(backgroundColor: colors[n]),
-                  child: Text(cardLabels[n]!),
+    final slots = [
+      for (int s = 0; s < 3; s++)
+        if (actors[s]?.id != null) s,
+    ];
+    int owner = slots.contains(old?['svt'])
+        ? old!['svt']
+        : slots.firstOrNull ?? -1;
+    int forced = -1;
+    final result = await sheet<Json>(context, '第 ${i + 1} 张指令卡', (ctx, update) {
+      final deck = owner < 0
+          ? []
+          : (cat.byId[actors[owner]!.id]?['cards'] as List?) ?? [];
+      Widget option(int pos, int color) {
+        Json? card;
+        String? reason;
+        try {
+          if (forced >= 0 && owner == pos && color > 0) {
+            if (used.any((c) => c['svt'] == pos && c['card'] == forced)) {
+              throw const FormatException('已选择该牌组位置');
+            }
+            card = {
+              'svt': pos,
+              'isTD': false,
+              'cardType': color,
+              'card': forced,
+              'actor': actors[pos]!.binding,
+            };
+          } else {
+            card = cardFor(cat, actors, pos, color, used);
+          }
+        } on FormatException catch (e) {
+          reason = e.message;
+        }
+        final tint = cardInk[color]!;
+        final selected =
+            old != null && cardColor(old) == color && (old['svt'] ?? -1) == pos;
+        return Expanded(
+          child: Tooltip(
+            message:
+                reason ??
+                '${pos < 0 ? '任意从者' : who(actors, pos)} · ${cardLabels[color]}',
+            child: Tile(
+              key: ValueKey('turn-pick-$pos-$color'),
+              tap: card == null ? null : () => Navigator.pop(ctx, card),
+              border: true,
+              selected: selected,
+              color: card == null
+                  ? sky
+                  : tint.withValues(alpha: selected ? .23 : .09),
+              padding: 4,
+              child: SizedBox(
+                height: 37,
+                child: Center(
+                  child: Text(
+                    cardLabels[color]!,
+                    style: strong.copyWith(
+                      color: card == null ? muted : tint,
+                      decoration: card == null
+                          ? TextDecoration.lineThrough
+                          : null,
+                    ),
+                  ),
                 ),
-            ],
+              ),
+            ),
           ),
-          if (warning != null) ...[
+        );
+      }
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('点击即选用。划线表示本回合没有剩余的这张卡。', style: caption),
+          for (final pos in [...slots, -1]) ...[
             gap,
-            Text(warning!, style: TextStyle(color: bad)),
-          ],
-          if (old != null) ...[
-            gap,
-            TextButton.icon(
-              icon: const Icon(Icons.clear_rounded),
-              label: const Text('移除这张卡，后续前移'),
-              onPressed: () => Navigator.pop(ctx, <String, dynamic>{}),
+            Row(
+              children: [
+                if (pos < 0)
+                  Icon(Icons.groups_outlined, color: muted, size: 30)
+                else
+                  Portrait(
+                    widget.model.workspace.api,
+                    actors[pos]!.id,
+                    size: 30,
+                  ),
+                space,
+                Expanded(
+                  child: Text(
+                    pos < 0 ? '任意从者' : actorLabel(cat, actors[pos]!, pos),
+                    style: strong,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (forced >= 0 && pos == owner)
+                  Text(
+                    '改色 · 第 ${forced + 1} 张',
+                    style: caption.copyWith(color: sea),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Row(
+              children: [
+                for (final color in [0, 2, 1, 3]) ...[
+                  if (color != 0) const SizedBox(width: 6),
+                  option(pos, color),
+                ],
+              ],
             ),
           ],
+          gap,
+          if (slots.isNotEmpty)
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text('技能改色 · 指定牌组位置', style: strong),
+              onExpansionChanged: (open) {
+                if (!open) update(() => forced = -1);
+              },
+              children: [
+                chooseField<int>(
+                  '出卡从者',
+                  owner,
+                  {for (final s in slots) s: who(actors, s)},
+                  (v) => update(() {
+                    owner = v;
+                    forced = -1;
+                  }),
+                ),
+                gap,
+                if (deck.length == 5)
+                  chooseField<int>('改色前的位置', forced, {
+                    -1: '自动匹配颜色',
+                    for (final (j, c) in deck.indexed)
+                      j: '第 ${j + 1} 张 · ${cardLabels[colorIndex(c)]}',
+                  }, (v) => update(() => forced = v))
+                else
+                  Text('本机没有该从者的完整牌组。', style: caption),
+                gap,
+                Text('指定位置后，点击上方对应从者改色后的颜色。', style: caption),
+              ],
+            ),
+          flow([
+            OutlinedButton(
+              onPressed: () =>
+                  Navigator.pop(ctx, <String, dynamic>{'isAuto': true}),
+              child: const Text('自动补牌'),
+            ),
+            if (old != null)
+              TextButton.icon(
+                icon: const Icon(Icons.clear_rounded),
+                label: const Text('移除这张卡，后续前移'),
+                onPressed: () => Navigator.pop(ctx, <String, dynamic>{}),
+              ),
+          ]),
         ],
-      ),
-    );
+      );
+    }, width: 510);
     if (result != null && mounted) {
       updateActions(
         (d) =>
@@ -346,6 +614,7 @@ class _TurnBoardState extends State<TurnBoard> {
     final action = doc['actions'][index] as Json;
     final actors = lineupAt(index);
     final pos = action['svt'], target = action['options']?['playerTarget'];
+    final enemy = action['options']?['enemyTarget'];
     final member = pos is int && pos >= 0
         ? actors.elementAtOrNull(pos)?.member
         : null;
@@ -357,7 +626,7 @@ class _TurnBoardState extends State<TurnBoard> {
     final label = retirement
         ? '退场'
         : pair != null
-        ? '换人   ${pair[0] + 1} → ${pair[1] % 3 + 4}'
+        ? '换人   ${pair[0] + 1} 号位 → ${cat.member(actors.elementAtOrNull(pair[1] % 3 + 3)?.member)}'
         : action['skill'] is int
         ? '技能 ${action['skill'] + 1}  ${cat.skill(member, action['skill'], master: pos == null ? masterId(doc) : null)?['name'] ?? ''}'
         : '保留动作';
@@ -379,6 +648,8 @@ class _TurnBoardState extends State<TurnBoard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (_changedActor(action, actors))
+                  Text('站位已变化，请点此重新核对执行者', style: caption.copyWith(color: bad)),
                 Text(
                   actor,
                   style: strong,
@@ -386,7 +657,13 @@ class _TurnBoardState extends State<TurnBoard> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 Text(
-                  '$label${target is int ? '  →  ${target + 1} 号位' : ''}',
+                  [
+                    label,
+                    if (target is int && target >= 0 && target < 3)
+                      who(actors, target),
+                    if (enemy is int && enemies.containsKey(enemy))
+                      '敌方 · ${enemies[enemy]}',
+                  ].join(' → '),
                   style: caption,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
@@ -422,6 +699,11 @@ class _TurnBoardState extends State<TurnBoard> {
               ],
             ),
           ),
+        ),
+        IconButton(
+          tooltip: '移除第 ${index - turn.start + 1} 个动作',
+          onPressed: () => updateActions((d) => deleteStep(d, index)),
+          icon: const Icon(Icons.remove_circle_outline, size: 18),
         ),
         PopupMenuButton<String>(
           tooltip: '调整动作',
@@ -526,8 +808,10 @@ class _TurnBoardState extends State<TurnBoard> {
                     final owner = v is int && v >= 0
                         ? actors.elementAtOrNull(v)?.member
                         : null;
-                    final color = colors[c] ?? muted;
+                    final changed = _changedActor(card, actors);
+                    final color = changed ? bad : cardInk[c] ?? muted;
                     return Tile(
+                      key: ValueKey('turn-slot-$i'),
                       tap: () => pickCard(turn, i),
                       border: true,
                       padding: 8,
@@ -536,7 +820,13 @@ class _TurnBoardState extends State<TurnBoard> {
                         children: [
                           Text('0${i + 1}', style: caption),
                           const SizedBox(height: 8),
-                          if (owner != null)
+                          if (changed)
+                            Icon(
+                              Icons.warning_amber_rounded,
+                              color: bad,
+                              size: 38,
+                            )
+                          else if (owner != null)
                             Portrait(
                               widget.model.workspace.api,
                               owner['svtId'],
@@ -559,7 +849,9 @@ class _TurnBoardState extends State<TurnBoard> {
                             textAlign: TextAlign.center,
                           ),
                           Text(
-                            c == -1
+                            changed
+                                ? '请重选'
+                                : c == -1
                                 ? '默认'
                                 : v == null
                                 ? '任意从者'
@@ -578,10 +870,9 @@ class _TurnBoardState extends State<TurnBoard> {
           ],
         ),
         gap,
-        chooseField<int>(
+        _enemyField(
           '攻击目标',
           attack['options']?['enemyTarget'] ?? -1,
-          enemies,
           (v) => updateActions((d) {
             final action = d['actions'][turn.end];
             final opts = action['options'] ??= <String, dynamic>{};
@@ -635,37 +926,11 @@ class _TurnBoardState extends State<TurnBoard> {
               ),
             ],
           ),
-          if (turn.start == turn.end)
-            const Blank('本回合直接出卡', icon: Icons.bolt_outlined),
+          if (turn.start == turn.end) Text('还没有技能，本回合直接出卡。', style: caption),
           for (int i = turn.start; i < turn.end; i++) ...[
             step(i, turn),
             const Divider(height: 15),
           ],
-          Text('出卡前的前排', style: caption),
-          const SizedBox(height: 8),
-          for (int s = 0; s < 3; s++)
-            if (actors[s] != null)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(
-                  children: [
-                    Portrait(
-                      widget.model.workspace.api,
-                      actors[s]!.id,
-                      size: 26,
-                    ),
-                    space,
-                    Expanded(
-                      child: Text(
-                        who(actors, s),
-                        style: strong,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
         ],
       ),
     );
@@ -807,6 +1072,30 @@ class _TurnBoardState extends State<TurnBoard> {
           ),
           Text('仅在主回合未清场时使用。后续主回合按跳过补刀时的队伍预览。', style: caption),
         ],
+        gap,
+        Panel(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '第 ${current + 1} 回合${extra < 0 ? '' : ' · 补刀 ${extra + 1}'} · 当前前排',
+                style: heading,
+              ),
+              const SizedBox(height: 4),
+              Text('点技能按顺序加入，点宝具填入第一个空卡位。已添加的技能会打勾。', style: caption),
+              gap,
+              TurnPad(
+                widget.model,
+                actors,
+                masterId(doc),
+                usedSkills(turn),
+                (s, n) => skill(turn, quickOwner: s, quickNumber: n),
+                turn.attack ? (s) => appendNp(turn, s) : null,
+              ),
+            ],
+          ),
+          padding: 14,
+        ),
         gap,
         LayoutBuilder(
           builder: (context, b) => b.maxWidth < 735

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'auto_farm.dart';
 import 'library.dart';
+import 'project_card.dart' show ProjectShortcut;
 import 'jobs.dart';
 import 'schema_form.dart';
 import 'workshop/panels.dart';
@@ -65,6 +66,7 @@ class _ConfigureState extends State<Configure> {
     final item = await pickProject(
       context,
       w,
+      initial: w.selected,
       purpose: draft.task == Task.formation ? '仅编队' : '同关周回',
     );
     if (item != null && mounted) {
@@ -217,20 +219,7 @@ class _ConfigureState extends State<Configure> {
               tap: choose,
               border: true,
               padding: 12,
-              child: Row(
-                children: [
-                  Faces(w.api, project),
-                  space,
-                  Expanded(
-                    child: Text(
-                      titleOf(project),
-                      style: strong,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const Icon(Icons.expand_more_rounded),
-                ],
-              ),
+              child: ProjectShortcut(w, project, Icons.expand_more_rounded),
             ),
             if (task == Task.battle) gap,
           ],

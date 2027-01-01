@@ -199,6 +199,7 @@ void main() {
     await click(t, '选择方案');
     expect(find.textContaining('选择方案  ·  同关周回'), findsOneWidget);
     await click(t, '甲');
+    await click(t, '确认选用');
     await t.enterText(find.byType(TextField).first, '17');
     await click(t, '预检任务');
     expect(a.log.last.$1, 'preview_job');

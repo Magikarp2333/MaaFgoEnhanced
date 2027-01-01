@@ -126,6 +126,30 @@ class MenuAgent extends Agent {
 }
 
 void main() {
+  testWidgets('Native battle picks a saved team only after confirmation', (
+    t,
+  ) async {
+    final agent = MenuAgent();
+    await start(t, agent);
+    await click(t, '自由本');
+    await click(t, '编队与战斗设置');
+    await click(t, '原生自动战斗使用Chaldea队伍');
+    await click(t, '选择已保存方案');
+    await click(t, '甲');
+    await click(t, '取消');
+    expect(find.text('选择已保存方案'), findsOneWidget);
+    await click(t, '选择已保存方案');
+    await click(t, '甲');
+    await click(t, '确认选用');
+    expect(find.text('甲.json'), findsOneWidget);
+    expect(agent.log.where((e) => e.$1 == 'preview_job'), isEmpty);
+    await click(t, '预检任务');
+    final step = agent.log.last.$2['options']['tasks'].single;
+    expect(step['options']['Chaldea导入手动输入'], '甲.json');
+    expect(step['options']['吃苹果'], 'none');
+    expect(agent.log.where((e) => e.$1 == 'start_job'), isEmpty);
+  });
+
   testWidgets(
     'A native run opens directly and previews only the chosen fruit',
     (t) async {

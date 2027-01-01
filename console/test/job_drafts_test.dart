@@ -189,6 +189,7 @@ void main() {
       await open(t, 'tower');
       await click(t, '选用方案（可选）');
       await click(t, '乙');
+      await click(t, '确认选用');
       await t.enterText(find.byType(TextField).first, '5');
       await close(t);
       await open(t, 'tower');

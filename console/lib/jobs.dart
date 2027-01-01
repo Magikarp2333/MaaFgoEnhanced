@@ -394,7 +394,12 @@ Future<Json?> configureJob(
                       : '选用方案（可选）'
                 : titleOf(project!),
             () async {
-              final p = await pickProject(ctx, w, purpose: dir.label(kind));
+              final p = await pickProject(
+                ctx,
+                w,
+                purpose: dir.label(kind),
+                initial: project,
+              );
               if (p != null && ctx.mounted) {
                 update(() {
                   if (_jobDraftKey(kind, quick, p) == draftKey()) return;

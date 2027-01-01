@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'project_card.dart';
 import 'session.dart';
 import 'tasks.dart';
 import 'widgets.dart';
@@ -17,10 +18,12 @@ class Library extends StatefulWidget {
     this.workspace,
     this.choose, {
     this.formation,
+    this.initial,
     this.edit,
     super.key,
   });
   final ValueChanged<Json>? formation, edit;
+  final Json? initial;
   final Workspace workspace;
   final ValueChanged<Json> choose;
   @override
@@ -32,6 +35,89 @@ class _LibraryState extends State<Library> {
   bool starred = false;
   String sort = 'modifiedAt';
   bool ascending = false;
+  final search = TextEditingController();
+  ProjectNames? names;
+  String? nameProblem;
+  bool loading = false;
+  bool get picker => widget.formation == null;
+  late final Object scope;
+  (String, String)? pending;
+
+  @override
+  void initState() {
+    super.initState();
+    scope = widget.workspace.draftScope;
+    final initial = widget.initial;
+    if (initial != null && validProject(initial) && initial['name'] != null) {
+      pending = (initial['name'], initial['hash']);
+    }
+    loadNames();
+  }
+
+  @override
+  void didUpdateWidget(Library oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.workspace != oldWidget.workspace) {
+      names = null;
+      loading = false;
+      nameProblem = null;
+    }
+    if (names == null && !loading && nameProblem == null) loadNames();
+  }
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  Future<void> loadNames({bool refresh = false}) async {
+    final w = widget.workspace;
+    if (!w.projects.any(hasLineup)) return;
+    loading = true;
+    nameProblem = null;
+    try {
+      final labels = await ProjectNames.load(w, refresh: refresh);
+      if (mounted && widget.workspace == w) {
+        setState(() {
+          names = labels;
+          loading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted && widget.workspace == w) {
+        setState(() {
+          loading = false;
+          nameProblem = '图鉴读取失败，请按方案名或编号查找';
+        });
+      }
+    }
+  }
+
+  void resetFilter() => setState(() {
+    search.clear();
+    query = '';
+    starred = false;
+  });
+
+  bool current(Json item) =>
+      validProject(item) && (item['name'], item['hash']) == pending;
+
+  void confirm() {
+    final w = widget.workspace;
+    if (w.draftScope != scope) {
+      Navigator.pop(context);
+      return;
+    }
+    final latest = w.projects.where(current).firstOrNull;
+    if (latest == null) {
+      setState(() => pending = null);
+      toast(context, '方案已变动，请重新选择');
+      return;
+    }
+    widget.choose(latest);
+  }
+
   Future<void> manage(Json item, String op) async {
     final w = widget.workspace;
     try {
@@ -85,7 +171,10 @@ class _LibraryState extends State<Library> {
         if (mounted) toast(context, r['libraryWarning'] ?? '已备份并删除方案');
       }
       await w.loadProjects();
-      if (mounted) setState(() {});
+      if (mounted && widget.workspace == w) {
+        if (op == 'refresh') loadNames(refresh: true);
+        setState(() {});
+      }
     } catch (e) {
       if (mounted) toast(context, message(e));
     }
@@ -94,12 +183,13 @@ class _LibraryState extends State<Library> {
   @override
   Widget build(BuildContext context) {
     final w = widget.workspace;
+    final words = query.isEmpty ? <String>[] : query.split(RegExp(r'\s+'));
     final projects =
         w.projects
             .where(
               (e) =>
                   (!starred || e['favorite'] == true) &&
-                  '${e['name']} ${e['title']}'.toLowerCase().contains(query),
+                  matchesProject(e, words, names),
             )
             .toList()
           ..sort(
@@ -109,14 +199,22 @@ class _LibraryState extends State<Library> {
                   (b[sort] ?? '').toString(),
                 ),
           );
+    final selected = picker ? projects.where(current).firstOrNull : null;
     return Column(
       children: [
         Row(
           children: [
             Expanded(
               child: FilterField(
-                '搜索方案名称或文件名',
+                '搜索方案、从者或礼装',
                 (s) => setState(() => query = s.trim().toLowerCase()),
+                controller: search,
+                onClear: query.isEmpty
+                    ? null
+                    : () => setState(() {
+                        query = '';
+                        search.clear();
+                      }),
               ),
             ),
             space,
@@ -159,155 +257,139 @@ class _LibraryState extends State<Library> {
             ),
           ],
         ),
-        gap,
+        if (nameProblem != null)
+          Text(nameProblem!, style: caption)
+        else if (loading)
+          const LinearProgressIndicator(minHeight: 2),
+        const SizedBox(height: 10),
         Expanded(
           child: projects.isEmpty
-              ? Blank(w.projects.isEmpty ? '还没有方案，可在编队工坊中新建' : '没有匹配的方案')
+              ? Center(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        Blank(
+                          w.projects.isEmpty
+                              ? '还没有方案，可在编队工坊新建或导入后保存'
+                              : loading && query.isNotEmpty
+                              ? '正在读取从者与礼装名称…'
+                              : starred && query.isEmpty
+                              ? '还没有收藏方案'
+                              : '没有匹配的方案',
+                        ),
+                        if (w.projects.isNotEmpty)
+                          TextButton(
+                            onPressed: resetFilter,
+                            child: const Text('显示全部方案'),
+                          ),
+                      ],
+                    ),
+                  ),
+                )
               : ListView.separated(
+                  key: ValueKey((query, starred, sort, ascending)),
                   itemCount: projects.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (context, i) {
-                    final item = projects[i],
-                        invalid = item['error'] != null || item['hash'] == null;
-                    final selected = item['name'] == w.draft.project;
-                    final picker = widget.formation == null;
-                    final summary = Row(
-                      children: [
-                        if (MediaQuery.sizeOf(context).width > 510) ...[
-                          Faces(w.api, item),
-                          space,
-                        ],
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                titleOf(item),
-                                style: strong,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                invalid
-                                    ? '文件异常，请在工坊检查'
-                                    : [
-                                        '${item['turnCount'] ?? 0} 回合',
-                                        if (item['title'] != titleOf(item))
-                                          item['title'],
-                                        if (item['modifiedAt'] != null)
-                                          '更新于 ${item['modifiedAt'].toString().split('T').first}',
-                                      ].join('   ·   '),
-                                style: caption.copyWith(
-                                  color: invalid ? bad : muted,
+                    final item = projects[i];
+                    final valid = validProject(item);
+                    return ProjectCard(
+                      w,
+                      item,
+                      key: ValueKey((item['name'], item['hash'])),
+                      names: names,
+                      selected: picker
+                          ? current(item)
+                          : valid && item['name'] == w.draft.project,
+                      onTap: picker && valid
+                          ? () => setState(
+                              () => pending = (item['name'], item['hash']),
+                            )
+                          : null,
+                      menu: valid && w.api is WorkshopGateway
+                          ? PopupMenuButton<String>(
+                              tooltip: '管理方案',
+                              onSelected: (op) => manage(item, op),
+                              itemBuilder: (_) => [
+                                if (!picker &&
+                                    w.device['layer'] == 'cn' &&
+                                    item['grandStage'] != null)
+                                  const PopupMenuItem(
+                                    value: 'androidGrand',
+                                    child: Text('导出安卓冠位方案'),
+                                  ),
+                                PopupMenuItem(
+                                  value: 'star',
+                                  child: Text(
+                                    item['favorite'] == true ? '取消收藏' : '收藏方案',
+                                  ),
                                 ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (item['favorite'] == true)
-                          const Icon(
-                            Icons.star_rounded,
-                            color: Color(0xffe2a438),
-                          ),
-                        if (!invalid && w.api is WorkshopGateway)
-                          PopupMenuButton<String>(
-                            tooltip: '管理方案',
-                            onSelected: (op) => manage(item, op),
-                            itemBuilder: (_) => [
-                              if (!picker &&
-                                  w.device['layer'] == 'cn' &&
-                                  item['grandStage'] != null)
                                 const PopupMenuItem(
-                                  value: 'androidGrand',
-                                  child: Text('导出安卓冠位方案'),
+                                  value: 'delete',
+                                  child: Text('备份并删除'),
                                 ),
-                              PopupMenuItem(
-                                value: 'star',
-                                child: Text(
-                                  item['favorite'] == true ? '取消收藏' : '收藏方案',
+                              ],
+                            )
+                          : null,
+                      actions: picker || !valid
+                          ? null
+                          : Wrap(
+                              spacing: 6,
+                              alignment: WrapAlignment.end,
+                              children: [
+                                if (widget.edit != null)
+                                  Tooltip(
+                                    message: '在工坊编辑',
+                                    child: TextButton.icon(
+                                      onPressed: () => widget.edit!(item),
+                                      icon: const Icon(
+                                        Icons.edit_outlined,
+                                        size: 16,
+                                      ),
+                                      label: const Text('编辑'),
+                                    ),
+                                  ),
+                                OutlinedButton(
+                                  onPressed: () => widget.formation!(item),
+                                  child: const Text('仅编队'),
                                 ),
-                              ),
-                              const PopupMenuItem(
-                                value: 'delete',
-                                child: Text('备份并删除'),
-                              ),
-                            ],
-                          ),
-                        if (picker &&
-                            !invalid &&
-                            MediaQuery.sizeOf(context).width >= 510) ...[
-                          space,
-                          Text(
-                            '选用',
-                            style: TextStyle(
-                              color: sea,
-                              fontWeight: FontWeight.w600,
+                                FilledButton.tonal(
+                                  onPressed: () => widget.choose(item),
+                                  child: const Text('用于周回'),
+                                ),
+                              ],
                             ),
-                          ),
-                          Icon(Icons.chevron_right_rounded, color: sea),
-                        ],
-                      ],
-                    );
-                    if (picker || invalid) {
-                      return Tile(
-                        border: true,
-                        selected: selected,
-                        color: selected ? foam : surface,
-                        tap: invalid ? null : () => widget.choose(item),
-                        child: summary,
-                      );
-                    }
-                    final actions = Wrap(
-                      spacing: 6,
-                      alignment: WrapAlignment.end,
-                      children: [
-                        if (widget.edit != null)
-                          Tooltip(
-                            message: '在工坊编辑',
-                            child: TextButton.icon(
-                              onPressed: () => widget.edit!(item),
-                              icon: const Icon(Icons.edit_outlined, size: 16),
-                              label: const Text('编辑'),
-                            ),
-                          ),
-                        OutlinedButton(
-                          onPressed: () => widget.formation!(item),
-                          child: const Text('仅编队'),
-                        ),
-                        FilledButton.tonal(
-                          onPressed: () => widget.choose(item),
-                          child: const Text('用于周回'),
-                        ),
-                      ],
-                    );
-                    return Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: selected ? foam : surface,
-                        border: Border.all(color: selected ? sea : edge),
-                        borderRadius: small,
-                      ),
-                      child: LayoutBuilder(
-                        builder: (_, size) => size.maxWidth >= 660
-                            ? Row(
-                                children: [
-                                  Expanded(child: summary),
-                                  space,
-                                  actions,
-                                ],
-                              )
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [summary, gap, actions],
-                              ),
-                      ),
                     );
                   },
                 ),
         ),
+        if (picker) ...[
+          const Divider(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  selected == null
+                      ? '共 ${projects.length} 个方案'
+                      : '已选 · ${titleOf(selected)}',
+                  style: selected == null
+                      ? caption
+                      : strong.copyWith(color: sea),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: selected == null ? null : confirm,
+                child: const Text('确认选用'),
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -317,35 +399,48 @@ Future<Json?> pickProject(
   BuildContext context,
   Workspace w, {
   required String purpose,
-}) => showDialog<Json>(
-  context: context,
-  builder: (context) => Dialog(
-    backgroundColor: surface,
-    insetPadding: const EdgeInsets.all(16),
-    child: Container(
-      constraints: const BoxConstraints(maxWidth: 680, maxHeight: 640),
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '选择方案  ·  $purpose  ·  ${w.name}',
-                  style: heading,
-                  overflow: TextOverflow.ellipsis,
+  Json? initial,
+}) {
+  final scope = w.draftScope;
+  return showDialog<Json>(
+    context: context,
+    builder: (context) => Dialog(
+      backgroundColor: surface,
+      insetPadding: const EdgeInsets.all(12),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 880, maxHeight: 800),
+        padding: EdgeInsets.all(
+          MediaQuery.sizeOf(context).width < 560 ? 10 : 18,
+        ),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '选择方案  ·  $purpose  ·  ${w.name}',
+                    style: heading,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
+                const CloseButton(),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: Library(
+                w,
+                (item) => Navigator.pop(context, item),
+                initial: initial,
               ),
-              CloseButton(onPressed: () => Navigator.pop(context)),
-            ],
-          ),
-          gap,
-          Expanded(child: Library(w, (item) => Navigator.pop(context, item))),
-        ],
+            ),
+          ],
+        ),
       ),
     ),
-  ),
-);
+  ).then((result) => scope == w.draftScope ? result : null);
+}
 
 class Archive extends StatefulWidget {
   const Archive(this.items, {super.key});

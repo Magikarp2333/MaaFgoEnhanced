@@ -357,7 +357,12 @@ class _UtilitiesState extends State<Utilities> {
     final id = 'tool-$name';
     final initial = w.forms[id] ?? initialValues(schema);
     if (name == 'inspect_tactics') {
-      final file = await pickProject(context, w, purpose: '战术检查');
+      final file = await pickProject(
+        context,
+        w,
+        purpose: '战术检查',
+        initial: initial,
+      );
       if (!mounted || file == null) return;
       initial.addAll({'name': file['name'], 'hash': file['hash']});
     }

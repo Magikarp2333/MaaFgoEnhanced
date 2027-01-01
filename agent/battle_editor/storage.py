@@ -9,14 +9,17 @@ import re
 import stat
 import threading
 import uuid
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 if __package__ and __package__.endswith(".battle_editor"):
+    from ..battle.data import chaldea_roster
     from ..core.paths import program_root, instance_root, worker_environment
     from ..core.storage import ProjectError as EditorError, atomic_write, utc_now, within, within_resolved as _within_resolved
 else:
+    from battle.data import chaldea_roster
     from core.paths import program_root, instance_root, worker_environment
     from core.storage import ProjectError as EditorError, atomic_write, utc_now, within, within_resolved as _within_resolved
 
@@ -114,6 +117,123 @@ def _grand_cost(data: dict) -> dict | None:
     return {key: meta["grandStage"][key] for key in ("ap", "stormPods")}
 
 
+def _empty_summary(title: str) -> dict:
+    return {"title": title, "servants": [], "lineup": [None] * 6,
+            "turnCount": 0, "extraTurnCount": 0, "skillCount": 0,
+            "npCount": 0, "swapCount": 0, "turnPreview": []}
+
+
+def _summary_member(member) -> dict | None:
+    if not isinstance(member, dict) or chaldea_roster.is_empty_member(member):
+        return None
+
+    def positive(value):
+        return value if type(value) is int and 0 < value < 2**53 else None
+
+    sid = positive(member.get("svtId"))
+    role = member.get("supportType")
+    if not isinstance(role, str) or role not in chaldea_roster.SUPPORT_TYPES:
+        role = "none"
+    # Support searches may specify an equip without naming a servant.
+    if sid is None and (role == "none" or member.get("svtId") not in (None, 0)):
+        return None
+    equips = []
+    for key in ("equip1", "equip2", "equip3"):
+        equip = member.get(key)
+        eid = equip.get("id") if isinstance(equip, dict) else None
+        # An explicit zero clears the CE and must not revive a legacy ceId.
+        if key == "equip1" and eid is None and (equip is None or isinstance(equip, dict)):
+            eid = member.get("ceId")
+        equips.append(positive(eid))
+    return {"svtId": sid, "supportType": role, "ceId": equips[0],
+            "ceIds": [eid for eid in equips if eid is not None]}
+
+
+def _summarize_actions(summary: dict, data: dict, team: dict) -> None:
+    """Project only the fixed main turns. Optional branches do not alter the main lineup."""
+    actions = data.get("actions")
+    if not isinstance(actions, list):
+        return
+    lineup = summary["lineup"]
+    ids = [m and m["svtId"] for m in lineup]
+    # Stored cards address the current front. The picker needs original team slots,
+    # including Laplace's promotion of reserves into empty front slots.
+    order = chaldea_roster.laplace_team_order(data, ids) or (range(3), range(3, 6))
+    initial = [*order[0], *order[1]]
+    positions = [i if lineup[index] else None for i, index in enumerate(initial)]
+    positions += [None] * (6 - len(positions))
+    mystic = team.get("mysticCode")
+    code = mystic.get("mysticCodeId") if isinstance(mystic, dict) else None
+    can_swap = type(code) is int and code in chaldea_roster.ORDER_CHANGE_IDS
+    delegate = data.get("delegate")
+    pairs = delegate.get("replaceMemberIndexes") if isinstance(delegate, dict) else None
+    pairs = iter(pairs) if isinstance(pairs, list) else iter(())
+
+    def slot(value):
+        return type(value) is int and 0 <= value < 3
+
+    def owner(action):
+        pos = action.get("svt")
+        if action.get("anyServant", False) is not False or not slot(pos) or positions[pos] is None:
+            return None
+        actor = action.get("actor")
+        index = initial[positions[pos]]
+        if actor is not None and (not isinstance(actor, dict) or type(actor.get("initialSlot")) is not int
+                                  or actor["initialSlot"] != positions[pos] or type(actor.get("svtId")) is not int
+                                  or actor["svtId"] != ids[index]):
+            return None
+        return index if ids[index] else None
+
+    def finish_turn(nps):
+        summary["npCount"] += len(nps)
+        summary["turnCount"] += 1
+        if len(summary["turnPreview"]) < 3:
+            summary["turnPreview"].append({"skills": skills, "nps": nps})
+
+    skills = 0
+    pending = False
+    for action in actions:
+        if not isinstance(action, dict):
+            continue
+        kind, pos = action.get("type"), action.get("svt")
+        if kind == "skill" and slot(action.get("skill")) and (pos is None or slot(pos)):
+            pending = True
+            skills += 1
+            summary["skillCount"] += 1
+            if pos is None and can_swap and action["skill"] == 2:
+                summary["swapCount"] += 1
+                pair = next(pairs, None)
+                if (isinstance(pair, list) and len(pair) == 2 and slot(pair[0])
+                        and type(pair[1]) is int and 0 <= pair[1] < 6):
+                    front, back = pair[0], 3 + pair[1] % 3
+                    positions[front], positions[back] = positions[back], positions[front]
+                else:
+                    # Lost the mapping. Do not attribute later NPs to the old front.
+                    positions = [None] * 6
+        elif kind == "retire":
+            pending = True
+            if owner(action) is None:
+                positions = [None] * 6
+                continue
+            backup = next((i for i in range(3, 6) if positions[i] is not None), None)
+            if backup is None:
+                positions[pos] = None
+            else:
+                positions[pos] = positions.pop(backup)
+                positions.append(None)
+        elif kind == "attack":
+            cards = action.get("attacks")
+            cards = cards[:3] if isinstance(cards, list) else []
+            finish_turn([owner(card) for card in cards if isinstance(card, dict)
+                         and card.get("isTD") is True and card.get("isAuto") is not True])
+            if isinstance(action.get("maaExtraTurns"), list):
+                summary["extraTurnCount"] += len(action["maaExtraTurns"])
+            skills, pending = 0, False
+    # The native interpreter finishes a trailing skill sequence with default cards.
+    if pending:
+        finish_turn([])
+
+
 def _battle_summary(data, stem: str) -> dict:
     if not isinstance(data, dict):
         raise EditorError("invalid_structure", "缺少 Chaldea team 对象")
@@ -131,21 +251,18 @@ def _battle_summary(data, stem: str) -> dict:
     if team.get("name") is not None and not isinstance(team["name"], str):
         raise EditorError("invalid_structure", "team.name 不是字符串，请修正原文件")
     front = team.get("onFieldSvts")
-    summary = {"title": team.get("name") or stem, "turnCount": 0,
-               "servants": [s.get("svtId") if isinstance(s, dict) else None
-                            for s in (front if isinstance(front, list) else [])]}
+    summary = _empty_summary(team.get("name") or stem)
+    if slots := chaldea_roster.formation_members(data):
+        summary["lineup"] = [_summary_member(slot) for slot in slots]
+    if isinstance(front, list):
+        summary["servants"] = [m and m["svtId"] for m in summary["lineup"][:min(3, len(front))]]
     # Keep general resource editing locked. Only the separate apple picker
     # can request a refill allowance for a verified Grand repeat.
     if "_maaFarm" in data or "_maaWeekly" in data:
         summary["naturalApOnly"] = True
         if stage := _grand_cost(data):
             summary.update(appleRefills=True, grandStage=stage)
-    actions = data.get("actions")
-    if isinstance(actions, list):
-        attacks = [a for a in actions if isinstance(a, dict) and a.get("type") == "attack"]
-        summary["turnCount"] = len(attacks)
-        summary["extraTurnCount"] = sum(len(a["maaExtraTurns"]) for a in attacks
-                                        if isinstance(a.get("maaExtraTurns"), list))
+    _summarize_actions(summary, data, team)
     return summary
 
 
@@ -288,8 +405,7 @@ class BattleStorage:
             changed = False
             first_seen_rows = []
             for file in sorted(directory.glob("*.json"), key=lambda p: p.name.casefold()):
-                row = {"name": file.name, "title": file.stem, "turnCount": 0, "servants": [],
-                       "favorite": False, "createdAt": None, "createdAtSource": "unknown"}
+                row = {"name": file.name, "favorite": False, "createdAt": None, "createdAtSource": "unknown"}
                 try:
                     battle_name(file.name)
                     path, info, key = _listing_file(file, directory, self._battle_summaries)
@@ -309,14 +425,11 @@ class BattleStorage:
                         row["hash"] = digest(raw)
                         data = decode_json(raw)
                         summary = _battle_summary(data, file.stem) | {"hash": row["hash"]}
-                    row.update(summary)
-                    if (key is not None and len(summaries) < _SUMMARY_LIMIT
-                            and all(sid is None or type(sid) is int for sid in summary["servants"])):
+                    if key is not None and len(summaries) < _SUMMARY_LIMIT:
                         summaries[key] = summary
-                        row["servants"] = summary["servants"].copy()
-                        if "grandStage" in summary:
-                            row["grandStage"] = summary["grandStage"].copy()
+                    row.update(deepcopy(summary))
                 except (EditorError, OSError) as exc:
+                    row.update(_empty_summary(file.stem))
                     row["error"] = str(exc)
                 rows.append(row)
             self._battle_summaries = summaries

@@ -160,7 +160,7 @@ class _ResourcesState extends State<Resources> {
   }
 
   Future<void> choose() async {
-    final row = await pickProject(context, w, purpose: '资源管理');
+    final row = await pickProject(context, w, purpose: '资源管理', initial: item);
     if (mounted && row != null) await load(row);
   }
 

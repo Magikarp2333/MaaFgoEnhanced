@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'library.dart' show pickProject;
 import 'project_schema.dart';
 import 'session.dart';
 import 'run_counter.dart';
@@ -338,26 +339,15 @@ class _ProjectEditorState extends State<_ProjectEditor> {
         '本机编队方案',
         value == null || value == '' ? '选择已保存方案' : '$value',
         () async {
-          final projects = [
-            for (final p in workspace.projects)
-              if (p['hash'] != null && p['error'] == null)
-                <String, dynamic>{
-                  'name': p['name'],
-                  'label': p['name'],
-                  'description': p['title'],
-                },
-          ];
-          if (projects.isEmpty) {
-            toast(context, '方案库中没有可用的本机方案，请先在工坊保存');
-            return;
-          }
-          final choice = await _choose(
+          final choice = await pickProject(
             context,
-            label,
-            projects,
-            ifNonempty(value),
+            workspace,
+            purpose: '本机编队方案',
+            initial: workspace.projects
+                .where((p) => p['name'] == value)
+                .firstOrNull,
           );
-          if (mounted && choice != null) setState(() => edit(choice.single));
+          if (mounted && choice != null) setState(() => edit(choice['name']));
         },
       );
     }

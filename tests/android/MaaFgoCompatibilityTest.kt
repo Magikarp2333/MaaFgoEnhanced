@@ -13,9 +13,85 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 /** 使用真正的安卓 PI 解析器和执行计划编译器检查生成资源。 */
 class MaaFgoCompatibilityTest {
+    @Test fun savedPlansAreSearchableByPartyAndShowTheActualTurnOrder() {
+        val pi = Files.createTempDirectory("picker").toFile()
+        try {
+            val catalogs = File(pi, "agent/custom").apply { mkdirs() }
+            File(catalogs, "servant_list.json").writeText("""{"servants":[{"id":"11","name":"从者甲"},{"id":12,"name":"从者乙"}]}""")
+            File(catalogs, "equip_list.json").writeText("""{"equips":[{"id":"22","name":"龙脉"}]}""")
+            File(catalogs, "mystic_code_data.json").writeText("""{"mysticCodes":[{"id":20,"name":"战斗服"}]}""")
+            val dir = File(pi, "config/Battle").apply { mkdirs() }
+            val file = File(dir, "opaque_abc.json")
+            val data = """{
+                "team":{"name":"QP 极级","mysticCode":{"mysticCodeId":20},
+                    "onFieldSvts":[{"svtId":11},null,{"svtId":11,"supportType":"friend","equip1":{"id":22,"limitBreak":true}}],
+                    "backupSvts":[{"svtId":12},null,{"svtId":678}]},
+                "delegate":{"replaceMemberIndexes":[[0,2]]},
+                "actions":[{"type":"skill","svt":0,"skill":1,"options":{"playerTarget":2,"enemyTarget":0}},
+                    {"type":"skill","svt":null,"skill":2},
+                    {"type":"attack","options":{"enemyTarget":5},"attacks":[{"isAuto":true,"svt":0},{"isTD":true,"svt":2},{"cardType":2,"anyServant":true}]},
+                    {"type":"attack","attacks":[]},
+                    {"type":"attack","options":{"enemyTarget":8},"attacks":[{"isTD":true,"anyServant":true}],"maaExtraTurns":[{"actions":[]}]}]
+            }"""
+            file.writeText("\uFEFF" + data)
+            file.setLastModified(5000)
+            File(dir, "other.json").writeText("""{"actions":[]}""")
+            val library = SavedPlanLibrary(pi)
+            val index = library.load("./config/Battle/opaque_abc", false)
+            assertEquals(2, index.plans.size)
+            val plan = index.plans.first()
+            assertTrue(plan.current)
+            assertEquals("QP 极级", plan.title)
+            assertEquals("从者甲 / — / 助战 从者甲", plan.front)
+            assertEquals("3 个固定回合", plan.mode)
+            assertEquals("自动战斗", index.plans.last().mode)
+            assertEquals(plan, index.matching("  qp    从者乙 龙脉  助战  ").single())
+            assertEquals(plan, index.matching("abc 678").single())
+            assertTrue(index.matching("QP 不存在").isEmpty())
+            val info = plan.details.joinToString()
+            for (text in listOf("龙脉（满破）", "后排 4  从者乙", "从者 #678", "战斗服", "1 号技能 2 → 3 号 → 敌方 第二排右",
+                "换人 1 号 ↔ 6 号", "集火 第一排左 · 自动补牌 → 3 号宝具 → 任意红卡", "第 2 回合  普通卡补齐",
+                "集火 奥尔加玛丽本体 · 任意宝具 → 自动补牌 → 自动补牌", "另有 1 个额外回合")) assertTrue(text, text in info)
+            assertTrue(library.unchanged(plan))
+            assertEquals("\uFEFF" + data, file.readText())
+            file.writeText(data.replace("QP", "XP"))
+            assertFalse(library.unchanged(plan))
+            assertTrue(file.delete())
+            assertFalse(library.unchanged(plan))
+        } finally {
+            pi.deleteRecursively()
+        }
+    }
+
+    @Test fun savedPlansSeparateGrandMetadataAndRejectAmbiguousOrEscapingFiles() {
+        val pi = Files.createTempDirectory("picker").toFile()
+        try {
+            val dir = File(pi, "config/Battle").apply { mkdirs() }
+            File(dir, "grand.json").writeText("""{"team":{},"_maaFarm":{"partyDigest":"hash","grandStage":{},"bondAliases":[]}}""")
+            File(dir, "invalid.json").writeText("""{"team":{},"_maaFarm":{"grandStage":{}}}""")
+            File(dir, "weekly.json").writeText("""{"team":{},"_maaWeekly":{}}""")
+            File(dir, "ordinary.json").writeText("""{"actions":[]}""")
+            File(dir, "broken.json").writeText("not a plan")
+            File(dir, "id=123.json").writeText("""{"team":{}}""")
+            val outside = File(pi, "outside.json").apply { writeText("""{"actions":[]}""") }
+            Files.createSymbolicLink(File(dir, "link.json").toPath(), outside.toPath())
+            val library = SavedPlanLibrary(pi)
+            val ordinary = library.load("", false)
+            assertEquals("ordinary.json", ordinary.plans.single().fileName)
+            assertEquals(3, ordinary.skipped)
+            val grand = library.load("", true)
+            assertEquals("grand.json", grand.plans.single().fileName)
+            assertEquals(4, grand.skipped)
+            assertFalse(library.unchanged(ordinary.plans.single().copy(fileName = "../../outside.json")))
+        } finally {
+            pi.deleteRecursively()
+        }
+    }
+
     @Test fun apkConfiguresMirrorChyanIndependentlyOfDesktopPi() {
         assertEquals("MaaFgo_exec", BuildConfig.MAFW_MIRRORCHYAN_RID)
     }

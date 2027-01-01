@@ -89,11 +89,27 @@ import com.aliothmoon.maafw.runner.validForSave""")
             } else if (valid) {""")
         edit(editor, "if (validateInputCandidate(field.pipelineType, field.verify, candidate)) {",
              "if (drafting || validateInputCandidate(field.pipelineType, field.verify, candidate)) {")
+    picker = """            if (field.name == "chaldea_import_source") {
+                com.aliothmoon.maafw.ui.options.SavedPlanPicker(
+                    value = text, enabled = !locked, grandOnly = option.name == "冠位固定队方案",
+                    overlay = OVERLAY, onSelected = setInput,
+                )
+            }
+"""
     edit("ui/options/OptionEditor.kt", "            OutlinedTextField(\n                value = text,",
-         """            if (field.name == "capture_ref") {
+         picker.replace("OVERLAY", "false") + """            if (field.name == "capture_ref") {
                 FarmCaptureButton(value = text, enabled = !locked, onImported = setInput)
             } else OutlinedTextField(
                 value = text,""")
+    overlay_editor = "overlay/OverlayOptionEditor.kt"
+    edit(overlay_editor, """            OverlayField(
+                value = text,
+                onValueChange = { candidate ->""", """            val setInput: (String) -> Unit = { candidate ->""")
+    edit(overlay_editor, """                },
+                hint = field.label,""", "            }\n" + picker.replace("OVERLAY", "true") + """            OverlayField(
+                value = text,
+                onValueChange = setInput,
+                hint = field.label,""")
     edit("runner/RunPlanBuilder.kt", "val raw = inputValues[field.name] ?: field.default",
          "val raw = batchInput(name, field.name, inputValues[field.name] ?: field.default)")
 
@@ -173,6 +189,7 @@ import androidx.compose.foundation.verticalScroll""")
 
     copies = [
         "project/FarmCapture.kt", "ui/options/FarmCaptureButton.kt",
+        "project/SavedPlanLibrary.kt", "ui/options/SavedPlanPicker.kt",
         "runner/TaskDrafts.kt", "runner/TaskAdmission.kt", "ui/tasks/TaskDraftBar.kt", "overlay/TaskOverlayReview.kt",
         "domain/FgoStatus.kt", "remote/internal/FgoStatusProbe.kt", "ui/tasks/FgoStatusRow.kt",
     ]

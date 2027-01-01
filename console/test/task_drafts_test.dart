@@ -45,6 +45,7 @@ void main() {
       await click(t, '5');
       await click(t, '选择方案');
       await click(t, '甲');
+      await click(t, '确认选用');
       expect(_runs(t), 5);
       await click(t, '日常本');
       await click(t, '已存方案');

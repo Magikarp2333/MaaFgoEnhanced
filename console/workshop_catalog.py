@@ -1,7 +1,9 @@
 """Small offline projection of the editor catalog for one local instance."""
 import json
+from functools import cache
 from pathlib import Path
 import sys
+from urllib.parse import unquote
 
 
 def select(item, fields):
@@ -16,6 +18,20 @@ def snapshot(root):
     from modules.workshop.validation import DEFAULTS
 
     source = build_initial_catalog(root)
+    @cache
+    def skill_icon(url):
+        if isinstance(url, str) and url.startswith(("/media/skill/", "/media/ui/")):
+            _, _, kind, name = url.split("/", 3)
+            path = resolve_media(root, kind, unquote(name))
+            if path:
+                return str(path)
+
+    def skill(item):
+        value = select(item, "id num name target targets detail coolDown")
+        if path := skill_icon(item.get("icon")):
+            value["icon"] = path
+        return value
+
     owned_servants = read_inventory(root)["servants"][1]
     # The chooser needs categories before the expensive support template scan.
     # Resolve only icons supplied by this instance's own media manifest.
@@ -63,9 +79,10 @@ def snapshot(root):
                 row["training"] = select(train, "level tdLv skillLvs appendLvs atkFou hpFou limitCount")
             if group != "equips":
                 for key in ("skills", "skillVariants"):
-                    row[key] = [select(s, "id num name target detail coolDown") for s in item.get(key, [])]
+                    row[key] = [skill(s) for s in item.get(key, [])]
                 row["tdId"] = (item.get("np") or {}).get("id")
                 row["np"] = (item.get("np") or {}).get("name")
+                row["npColor"] = (item.get("np") or {}).get("cardType")
             if group == "mysticCodes" and item.get("image"):
                 path = resolve_media(root, "mystic", item["image"].split("/")[-1])
                 if path:

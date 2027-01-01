@@ -47,6 +47,88 @@ class LibraryLoadingTests(unittest.TestCase):
             self.assertEqual(self.store.list_drafts()["drafts"][0]["title"], "甲")
             self.assertEqual([call.args[0].name for call in read.call_args_list], ["library.json"])
 
+    def test_picker_projects_six_slots_and_first_three_turns_without_exposing_raw_data(self):
+        data = {
+            "team": {"name": "换人", "mysticCode": {"mysticCodeId": 20},
+                     "onFieldSvts": [
+                         {"svtId": 101, "equip1": {"id": 71}, "ceId": 99, "grandSvt": True,
+                          "equip2": {"id": 72}, "equip3": {"id": 73}, "private": "hidden"},
+                         {"svtId": 102, "supportType": "friend", "ceId": 99}],
+                     "backupSvts": [{"svtId": 103, "equip1": {"id": 0}, "ceId": 99}, None, {"svtId": 104}]},
+            "delegate": {"replaceMemberIndexes": [[0, 0]]},
+            "actions": [
+                {"type": "skill", "svt": 1, "skill": 2},
+                {"type": "skill", "skill": 2},
+                {"type": "attack", "attacks": [{"isTD": True, "svt": 1}, {"isAuto": True},
+                                                {"isTD": True, "svt": 0, "actor": {"initialSlot": 3, "svtId": 103}}],
+                 "maaExtraTurns": [{"actions": [{"type": "skill", "skill": 2}, {"type": "attack"}]}]},
+                {"type": "attack", "attacks": []},
+                {"type": "retire", "svt": 1, "actor": {"initialSlot": 1, "svtId": 102}},
+                {"type": "attack", "attacks": [{"isTD": True, "svt": 1}, {"isTD": True, "anyServant": True}]},
+                {"type": "skill", "skill": 0},
+                {"type": "attack", "attacks": [{"isTD": True, "svt": 0}]},
+            ],
+        }
+        self.battle.write_bytes(encode_json(data))
+        row, = self.store.list_battles()["battles"]
+        self.assertEqual(row["servants"], [101, 102])
+        self.assertEqual(row["lineup"], [
+            dict(svtId=101, supportType="none", ceId=71, ceIds=[71, 72, 73]),
+            dict(svtId=102, supportType="friend", ceId=99, ceIds=[99]), None,
+            dict(svtId=103, supportType="none", ceId=None, ceIds=[]), None,
+            dict(svtId=104, supportType="none", ceId=None, ceIds=[])])
+        self.assertEqual((row["turnCount"], row["extraTurnCount"]), (4, 1))
+        self.assertEqual((row["skillCount"], row["npCount"], row["swapCount"]), (3, 5, 1))
+        self.assertEqual(row["turnPreview"], [dict(skills=2, nps=[1, 3]), dict(skills=0, nps=[]),
+                                              dict(skills=0, nps=[0, None])])
+        self.assertTrue({"team", "actions", "delegate", "data"}.isdisjoint(row))
+        self.assertNotIn("hidden", str(row))
+        row["lineup"][0]["ceIds"].clear()
+        row["turnPreview"][0]["nps"].clear()
+        with patch.object(self.store, "_read", wraps=self.store._read) as read:
+            again, = self.store.list_battles()["battles"]
+            self.assertEqual([call.args[0].name for call in read.call_args_list], ["library.json"])
+        self.assertEqual(again["lineup"][0]["ceIds"], [71, 72, 73])
+        self.assertEqual(again["turnPreview"][0]["nps"], [1, 3])
+        self.assertEqual(self.store.read_battle(self.battle.name)["data"], data)
+
+    def test_picker_uses_laplace_starting_slots_and_includes_implicit_final_turn(self):
+        data = {"appBuild": 10, "minBuild": 5,
+                "team": {"onFieldSvts": [None, {"svtId": 101}, {"svtId": 102}],
+                         "backupSvts": [{"svtId": 103}, {"svtId": 104}],
+                         "mysticCode": {"mysticCodeId": 440}},
+                "delegate": {"replaceMemberIndexes": [[1, 3]]},
+                "actions": [{"type": "skill", "skill": 2},
+                            {"type": "attack", "attacks": [{"isTD": True, "svt": i} for i in range(3)]},
+                            {"type": "skill", "svt": 1, "skill": 1}]}
+        self.battle.write_bytes(encode_json(data))
+        row, = self.store.list_battles()["battles"]
+        self.assertEqual(row["turnCount"], 2)
+        self.assertEqual(row["turnPreview"], [dict(skills=1, nps=[1, 4, 3]), dict(skills=1, nps=[])])
+
+    def test_picker_does_not_guess_missing_or_broken_entries(self):
+        (self.store.battle_dir / "bad.json").write_bytes(b"broken")
+        (self.store.battle_dir / "empty.json").write_bytes(encode_json({"team": {}}))
+        data = {"team": {"onFieldSvts": [{"svtId": 101, "equip1": []}, {"svtId": {"bad": "hidden"}},
+                                         {"supportType": "friend", "ceId": 91}],
+                         "mysticCode": {"mysticCodeId": 210}, "backupSvts": "bad"},
+                "delegate": {"replaceMemberIndexes": [["bad", 5]]},
+                "actions": [None, {"type": "skill", "skill": False}, {"type": "skill", "skill": 2},
+                            {"type": "attack", "attacks": [{"isTD": True, "svt": 0}, None, {"isTD": "no"}]},
+                            {"type": "attack", "attacks": 1}]}
+        self.battle.write_bytes(encode_json(data))
+        rows = {row["name"]: row for row in self.store.list_battles()["battles"]}
+        self.assertIn("error", rows["bad.json"])
+        for name in ("bad.json", "empty.json"):
+            self.assertEqual(rows[name]["lineup"], [None] * 6)
+            self.assertEqual(rows[name]["turnPreview"], [])
+            self.assertEqual(rows[name]["skillCount"], 0)
+        row = rows[self.battle.name]
+        self.assertEqual(row["servants"], [101, None, None])
+        self.assertEqual(row["lineup"][2], dict(svtId=None, supportType="friend", ceId=91, ceIds=[91]))
+        self.assertEqual(row["turnPreview"], [dict(skills=1, nps=[None]), dict(skills=0, nps=[])])
+        self.assertNotIn("hidden", str(row))
+
     def test_external_replacement_damage_repair_and_deletion(self):
         old = self.store.list_battles()["battles"][0]
         self.store.list_drafts()

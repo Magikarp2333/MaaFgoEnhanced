@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../library.dart';
+import '../project_card.dart' show ProjectShortcut, validProject;
 import '../session.dart';
 import '../tasks.dart';
 import '../widgets.dart';
@@ -164,7 +165,14 @@ class _WorkshopState extends State<Workshop> {
   }
 
   Future<void> open([Json? selection]) async {
-    final item = selection ?? await pickProject(context, w, purpose: '工坊编辑');
+    final item =
+        selection ??
+        await pickProject(
+          context,
+          w,
+          purpose: '工坊编辑',
+          initial: {'name': m.source, 'hash': m.hash},
+        );
     if (item == null || !mounted || !await replace()) return;
     await m.open(item['name']);
     if (mounted) section(0);
@@ -936,24 +944,13 @@ class _WorkshopState extends State<Workshop> {
                           Text('最近修改', style: heading),
                           const SizedBox(height: 8),
                           for (final item
-                              in w.projects
-                                  .where((e) => e['error'] == null)
-                                  .take(3))
+                              in w.projects.where(validProject).take(3))
                             Tile(
                               tap: () => run(() => open(item)),
-                              child: Row(
-                                children: [
-                                  Faces(w.api, item),
-                                  space,
-                                  Expanded(
-                                    child: Text(
-                                      titleOf(item),
-                                      style: strong,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  const Icon(Icons.chevron_right_rounded),
-                                ],
+                              child: ProjectShortcut(
+                                w,
+                                item,
+                                Icons.chevron_right_rounded,
                               ),
                             ),
                         ],

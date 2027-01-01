@@ -16,6 +16,10 @@ class WorkshopTests(unittest.TestCase):
         cat = snapshot(ROOT)
         self.assertTrue(any(s["id"] == 100100 and len(s["cards"]) == 5 for s in cat["servants"]))
         self.assertTrue(any(s["id"] == 210 and s["orderChange"] for s in cat["mysticCodes"]))
+        unit = next(s for s in cat["servants"] if s["id"] == 100100)
+        self.assertIn(unit["npColor"], (1, 2, 3))
+        self.assertTrue(all(Path(skill["icon"]).is_file() for skill in unit["skills"]))
+        self.assertTrue(any("enemy" in skill.get("targets", []) for s in cat["servants"] for skill in s["skills"]))
         self.assertTrue(any(ce["image"] for ce in cat["equips"]))
         self.assertNotIn("account", cat)
 

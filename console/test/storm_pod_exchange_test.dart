@@ -146,6 +146,7 @@ void main() {
       expect(find.text('自动清空风暴罐'), findsNothing);
       await click(t, '选择方案');
       await click(t, '甲');
+      await click(t, '确认选用');
       await click(t, '上限设为 1 个');
       for (final (away, back) in [
         ('当前关卡', '已存方案'),

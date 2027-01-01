@@ -233,6 +233,36 @@ class InstanceTests(unittest.TestCase):
             self._copy_program(self.temp / alias)
         self._assert_stdio_isolation(ROOT)
 
+    def test_console_projects_receives_picker_summary_without_loading_the_document(self):
+        root = self.temp / "a"
+        self._copy_program(root)
+        self.load(self.rows[:1])
+        folder = root / "config/Battle"
+        folder.mkdir(parents=True)
+        plan = {"team": {"onFieldSvts": [{"svtId": 101, "ceId": 73}]},
+                "actions": [{"type": "skill", "svt": 0, "skill": 2},
+                            {"type": "attack", "attacks": [{"isTD": True, "svt": 0}]}],
+                "private": "not-in-library"}
+        (folder / "plan.json").write_text(json.dumps(plan), "utf8")
+        requests = [("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": api.IDENTITY}),
+                    ("tools/call", {"name": "projects", "arguments": {"instance": "a"}})]
+        lines = [json.dumps({"jsonrpc": "2.0", "method": method, "params": params, "id": i})
+                 for i, (method, params) in enumerate(requests)]
+        lines.insert(1, json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        cmd = [sys.executable, "-B", "-X", "utf8", str(ROOT / "console/stdio_host.py"), "--instances", str(self.file)]
+        proc = subprocess.run(cmd, cwd=self.temp, input="\n".join(lines) + "\n",
+                              capture_output=True, encoding="utf8", timeout=45)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        reply = next(r for r in map(json.loads, proc.stdout.splitlines()) if r["id"] == 1)
+        self.assertNotIn("error", reply)
+        result = reply["result"]
+        self.assertFalse(result["isError"], result)
+        self.assertNotIn("not-in-library", proc.stdout)
+        row, = result["structuredContent"]["battles"]
+        self.assertEqual(row["lineup"][0], dict(svtId=101, supportType="none", ceId=73, ceIds=[73]))
+        self.assertEqual(row["turnPreview"], [dict(skills=1, nps=[0])])
+        self.assertEqual((row["skillCount"], row["npCount"], row["swapCount"]), (1, 1, 0))
+
     def shared_profiles(self):
         self.enterContext(patch.object(paths, "_INSTALL", self.temp))
         for row in self.rows:
