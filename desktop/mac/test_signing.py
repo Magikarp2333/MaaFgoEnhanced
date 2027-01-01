@@ -45,6 +45,9 @@ class SigningTests(unittest.TestCase):
         folder = self.work / "disposable"
         folder.mkdir()
         with (patch.object(signing.tempfile, "TemporaryDirectory") as temp,
+              patch.object(signing, "_import_copy", return_value=(b"data", "temporary")),
+              patch.object(signing, "_fingerprint", return_value="AA11"),
+              patch.object(signing.subprocess, "check_output", return_value="1) AA11 untrusted"),
               patch.object(signing.subprocess, "run") as run):
             temp.return_value.__enter__.return_value = str(folder)
             run.return_value.returncode = 0
@@ -56,6 +59,23 @@ class SigningTests(unittest.TestCase):
                     raise RuntimeError("fixture failure")
             self.assertTrue(all("fixture-password" not in str(call.args) for call in run.call_args_list))
             run.assert_called_with([signing.SECURITY, "delete-keychain", chain], check=True)
+
+    def test_hosted_search_list_is_restored_when_identity_is_absent(self):
+        os.environ["GITHUB_ACTIONS"] = "true"
+        previous = "/Users/runner/Library/Keychains/login keychain-db"
+        with (patch.object(signing, "_import_copy", return_value=(b"data", "temporary")),
+              patch.object(signing, "_fingerprint", return_value="AA11"),
+              patch.object(signing.subprocess, "check_output",
+                           side_effect=[f'    "{previous}"\n', "0 identities found"]),
+              patch.object(signing.subprocess, "run") as run):
+            run.return_value.returncode = 0
+            with self.assertRaisesRegex(ValueError, "lacks the expected"):
+                with signing.identity((b"encrypted", "fixture-password")):
+                    self.fail("must reject a missing identity")
+            commands = [c.args[0] for c in run.call_args_list]
+            self.assertTrue(all("fixture-password" not in cmd for cmd in commands))
+            self.assertEqual(commands[-2], [signing.SECURITY, "list-keychains", "-d", "user", "-s", previous])
+            self.assertEqual(commands[-1][1], "delete-keychain")
 
     def test_signed_build_signs_inside_out_before_finalizing_the_image(self):
         release = Release("0.1.22", 22, "c" * 40, "macos", "arm64")
