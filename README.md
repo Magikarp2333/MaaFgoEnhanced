@@ -6,7 +6,7 @@ MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化�
 
 [识别率与耗时](#识别率与耗时) · [快速开始](#快速开始) · [个人 BOX 与配队](#个人-box-与配队) · [满绊换人](#满绊换人) · [动态战术](#动态战术与战斗识别) · [接入 MCP](#接入-mcp) · [模块与验证](#模块与验证)
 
-> **[下载 Enhanced 自动构建包](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml)**　登录 GitHub，选择 `main` 最近一次成功的完整构建，在 **Artifacts** 中下载对应架构的压缩包。构建包供预览测试，安装说明见[快速开始](#快速开始)。
+> **[下载 Enhanced 正式版](https://github.com/Magikarp2333/MaaFgoEnhanced/releases/latest)**　Mac 从发布页下载 DMG。Windows 和 Android 另可从 [GitHub Actions](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 下载主分支预览包，安装说明见[快速开始](#快速开始)。
 
 下面是工坊用[模拟 BOX](tests/test_farm_flow.py)试算冬木「爆炸中心地」第 3 小节的结果。Archetype：Earth 担任打手，两名光之高扬斯卡娅中有一名是助战。每波列出「模拟伤害 / 敌人 HP」。这次离线回放用的是同关日服敌方样本，未在游戏中出击。
 
@@ -38,16 +38,16 @@ MaaFgo Enhanced 是 [MaaFgo](https://github.com/xlxyvergil/MaaFgo) 的模块化�
 
 ## 快速开始
 
-### 安装自动构建包
+### 下载安装包
 
-每次推送到 `main` 都会运行 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml)。若只有 Mac 因 GitHub 未分配运行器而失败，最新提交的 Mac 任务可自动重试最多三次。维护者也可选 **Run workflow**，指定分支并选择全部或单个平台。下载后先解压 GitHub 的压缩包。
+**macOS** 从 [Releases](https://github.com/Magikarp2333/MaaFgoEnhanced/releases/latest) 获取本机编译并签名的 DMG。**Windows 和 Android** 在推送 `main` 时由 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 自动构建。登录 GitHub 后选择成功的运行，在 Artifacts 下载以下压缩包并解压。
 
-| 系统 | Artifacts 中的名称 | 安装方式 |
+| 系统 | 下载项 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | `MaaFgoEnhanced-Windows-x64` | 运行其中的 `Setup.exe` 安装程序 |
 | Windows 11 ARM64 | `MaaFgoEnhanced-Windows-arm64` | 运行 ARM64 版安装程序，应用和 Python 均为原生 ARM64 |
 | Android ARM64 | `MaaFGO-android-arm64-v8a-release` | 仅从 `main` 下载，解压后安装同名 `.apk`。首次换签请先备份，详见 [Android 指南](Android/README.md#下载与设备要求) |
-| Apple Silicon Mac，macOS 15 及以上 | `MaaFgoEnhanced-macOS-arm64` | 打开 DMG，将 `MaaFgo Enhanced.app` 拖到「应用程序」。更新时退出并替换 App，配置和存档独立保存。旧版迁移详见 [Mac 使用指南](docs/macos.md) |
+| Apple Silicon Mac，macOS 15 及以上 | Releases 的 `*-macOS-arm64.dmg` | 打开 DMG，将 `MaaFgo Enhanced.app` 拖到「应用程序」。更新时退出并替换 App，配置和存档独立保存。旧版迁移详见 [Mac 使用指南](docs/macos.md) |
 
 桌面包内含 Flutter 控制台、Python 和 MaaFramework。连接模拟器需另备 ADB，[Laplace 回放引擎](docs/farm.md)按需安装。升级前请备份配置和存档。
 

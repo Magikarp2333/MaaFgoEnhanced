@@ -4,7 +4,7 @@
 
 ## 安装与打开
 
-**使用自动构建包**　Apple Silicon 和 macOS 15 及以上可在 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 选择本仓库 `main` 的构建，下载 `MaaFgoEnhanced-macOS-arm64`。解压后保留 DMG、`.sha256` 和 `.sig`，按[离线验签说明](desktop-updates.md#离线验签)核对签名和 SHA-256，再打开 DMG。
+**下载安装包**　Apple Silicon 和 macOS 15 及以上可从 [GitHub Releases](https://github.com/Magikarp2333/MaaFgoEnhanced/releases/latest) 下载 `*-macOS-arm64.dmg`。DMG 由维护者在本机编译和签名。请一并下载同名的 `.sha256` 和 `.sig`，按[离线验签说明](desktop-updates.md#离线验签)核对后再打开。
 
 1. 将左侧的 **MaaFgo Enhanced** 拖到右侧「应用程序」文件夹，等复制完成后推出 DMG。
 2. 从「应用程序」打开 **MaaFgo Enhanced**。App 已内置 Flutter、Python、MaaFramework、后台和资源。连接模拟器还需要 ADB。主分支使用固定的自签名证书签署 App、Flutter 框架和 DMG，未经 Apple 公证，首次打开可能出现系统提示。无需将证书设为「始终信任」。
@@ -15,6 +15,14 @@
 先退出旧版并备份。首次启动且上面的数据目录尚不存在时，新版会从旧版安装器的默认目录 `~/Applications/MaaFgo Enhanced/` 复制本地数据，保留旧目录。已有新版数据时直接使用，不会重新导入或合并。请核对连接、编队、账号和历史后再决定是否清理备份。
 
 旧版若安装在自选目录，可在**首次打开新版前**把完整旧目录复制到上述旧版默认位置，避免覆盖同名目录。若 `config/gui-instances.json` 记录了原安装位置的绝对路径，请在副本中将主目录改为 `..`，子实例改为 `../Instances/实例名`。外部独立工程请先将相应实例复制到旧目录的 `Instances/` 下并调整路径。发现外部实例、数据链接等异常时会停止迁移，保留原件。可选的 Laplace 引擎需重新安装。
+
+### 本机编译签名 DMG
+
+维护者在 Apple Silicon Mac 上准备下文的源码环境、GitHub CLI 和本机签名备份。首次运行前在项目根目录执行 `.venv/bin/python -m pip install ds-store==1.3.4 cryptography==51.0.1`。打包脚本从登录钥匙串读取密码，原生签名与更新签名分别使用本机加密的 `macos.p12` 和 `update.pem`，不需要导出私钥或在终端输入密码。
+
+发版时先推送 `main`，再在本机双击 [打包Mac.command](../打包Mac.command)，或在项目根目录执行 `./打包Mac.command`。默认用 `gh` 按完整提交号查询本次推送的 Enhanced installers 构建号。手动运行 Windows 构建或无法查询时，可用 `./打包Mac.command --build 42`，将 42 替换为同一提交的实际构建号。需要沿用 Flutter 缓存时追加 `--offline`，Python 依赖和 Laplace 自检仍可能联网。
+
+脚本仅打包干净的本机 `main`，在临时副本中编译 Flutter、Swift 与 Laplace 工具，签署 App、框架和磁盘映像，并从 DMG 复制安装副本进行验签、启动和更新器检查。成功后在仓库同级的 `安装包/<提交前八位>/` 生成 DMG、`.sha256` 和 `.sig`。再次运行会复核已有产物。如需重新打包，请用 `--output` 指定新目录。脚本不会安装、上传或发布。发布前请按[桌面版发布说明](desktop-updates.md#给发布者)核对版本。
 
 ### 从源码安装
 

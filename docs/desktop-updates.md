@@ -4,7 +4,7 @@
 
 如果「系统设置」里还没有「软件更新」，请先手动安装一次带更新功能的桌面版。等任务和队列全部结束，保存编辑内容，退出程序并备份下表中的数据。无需卸载旧版。
 
-从 [GitHub Releases](https://github.com/Magikarp2333/MaaFgoEnhanced/releases) 下载对应的安装包和同名 `.sha256`、`.sig` 文件。也可以从 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 下载本仓库 `main` 对应平台的 ZIP 并解压。**旧版客户端不会验证 `.sig`**，首次安装或从旧版升级时，建议先[离线验签](#离线验签)，通过后再安装。
+从 [GitHub Releases](https://github.com/Magikarp2333/MaaFgoEnhanced/releases) 下载对应的安装包和同名 `.sha256`、`.sig` 文件。Windows 也可以从 [Enhanced installers](https://github.com/Magikarp2333/MaaFgoEnhanced/actions/workflows/packages.yml) 下载本仓库 `main` 对应平台的 ZIP 并解压。**旧版客户端不会验证 `.sig`**，首次安装或从旧版升级时，建议先[离线验签](#离线验签)，通过后再安装。
 
 本仓库 `main` 使用固定的自签名证书签署 macOS App、Flutter 框架和 DMG，并使用固定的 Authenticode 自签名证书签署 Windows 主程序和安装程序。macOS 版未经 Apple 公证。系统仍可能提示无法验证发布者，无需将自签名证书加入系统信任列表。
 
@@ -37,9 +37,9 @@ python -m desktop.sign_updates --verify --platform macos --arch arm64 \
 
 ## 给发布者
 
-[Enhanced installers](../.github/workflows/packages.yml) 只构建安装包，不会自动创建 GitHub Release。版本号前两段来自 `console/pubspec.yaml`，末段和构建号使用该工作流的 `GITHUB_RUN_NUMBER`。每次新运行自动递增，同一次运行的各平台和重试共用版本号。
+[Enhanced installers](../.github/workflows/packages.yml) 在 GitHub 构建 Windows 和 Android。Mac 由维护者在本机使用 [打包Mac.command](../打包Mac.command) 生成，详见[本机打包说明](macos.md#本机编译签名-dmg)。两边都不会自动创建 GitHub Release。桌面版的前两段版本号来自 `console/pubspec.yaml`，末段使用同一提交对应的 Enhanced installers 构建号。重试同一次运行时构建号保持不变。
 
-稳定版请手动创建指向构建提交的 `enhanced-X.Y.Z` 标签并发布正式 Release。`v*` 标签会触发[上游发布流程](../.github/workflows/install.yml)。只使用本仓库 `main` 的签名产物，其他分支的开发构建不提供更新签名。解压 Actions 产物，按原名上传文件。例如版本 `0.1.42`、提交前八位为 `1234abcd` 时，安装包名如下。
+稳定版请手动创建指向构建提交的 `enhanced-X.Y.Z` 标签并发布正式 Release。`v*` 标签会触发[上游发布流程](../.github/workflows/install.yml)。只使用本仓库 `main` 的签名产物，其他分支的开发构建不提供更新签名。解压 Windows 的最终签名产物，和本机生成的 Mac 产物核对版本号及提交，按原名上传文件。例如版本 `0.1.42`、提交前八位为 `1234abcd` 时，安装包名如下。
 
 - `MaaFgoEnhanced-0.1.42-1234abcd-macOS-arm64.dmg`
 - `MaaFgoEnhanced-0.1.42-1234abcd-Windows-x64-Setup.exe`

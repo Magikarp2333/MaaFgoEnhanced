@@ -1,6 +1,6 @@
 # MaaFgo Enhanced 控制台
 
-推荐下载[自动构建的安装包](../README.md#安装自动构建包)。Windows 安装后从开始菜单打开 **MaaFgo Enhanced**。Apple Silicon Mac 打开 DMG，将 **`MaaFgo Enhanced.app`** 拖到「应用程序」。[Mac 使用指南](../docs/macos.md)介绍了更新和数据迁移。两端共用 `lib/` 下的 Flutter 界面，通过标准输入输出调用现有的 Enhanced MCP 服务，无需开放网络端口。
+推荐下载[正式版安装包](../README.md#下载安装包)。Windows 安装后从开始菜单打开 **MaaFgo Enhanced**。Apple Silicon Mac 打开 DMG，将 **`MaaFgo Enhanced.app`** 拖到「应用程序」。[Mac 使用指南](../docs/macos.md)介绍了更新和数据迁移。两端共用 `lib/` 下的 Flutter 界面，通过标准输入输出调用现有的 Enhanced MCP 服务，无需开放网络端口。
 
 ## 按需下载 Chaldea 与 Laplace
 
