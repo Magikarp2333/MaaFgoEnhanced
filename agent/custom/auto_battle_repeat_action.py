@@ -559,10 +559,11 @@ class AutoBattleRepeatAction(CustomAction):
                 }
             })
 
-        if (ok and is_android() and same_quest and not storm and not context.tasker.stopping
-                and success_count == 999):
+        if (ok and is_android() and os.environ.get("PI_MAAFGO_BATCH_ID")
+                and same_quest and not storm and not context.tasker.stopping
+                and 1 <= success_count <= 999):
             from core.android_session import acknowledge_batch
-            acknowledge_batch(instance_root())
+            acknowledge_batch(instance_root(), success_count)
         return CustomAction.RunResult(success=ok)
 
 

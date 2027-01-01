@@ -17,6 +17,39 @@ import java.nio.file.Files
 
 /** 使用真正的安卓 PI 解析器和执行计划编译器检查生成资源。 */
 class MaaFgoCompatibilityTest {
+    @Test fun reimportRepairsOnlyDamagedRegularSnapshots() {
+        val pi = Files.createTempDirectory("farm-box").toFile()
+        try {
+            val bytes = """{"version":1,"owner":"test"}""".toByteArray()
+            val key = FarmCapture.saveProjection(bytes, pi)
+            val file = File(pi, "config/Farm/Android/$key.json")
+            assertTrue(file.setLastModified(5000L))
+            assertEquals(key, FarmCapture.saveProjection(bytes, pi))
+            assertEquals(5000L, file.lastModified())
+            for (damage in listOf(byteArrayOf(), ByteArray(bytes.size))) {
+                file.writeBytes(damage)
+                assertTrue(runCatching { FarmCapture.readVerified(pi, key) }.isFailure)
+                assertEquals(key, FarmCapture.saveProjection(bytes, pi))
+                assertArrayEquals(bytes, FarmCapture.readVerified(pi, key).bytes)
+                assertEquals(listOf(file.name), file.parentFile!!.list()!!.toList())
+            }
+            assertTrue(file.delete())
+            val outside = File(pi, "outside.json").apply { writeText("untouched") }
+            Files.createSymbolicLink(file.toPath(), outside.toPath())
+            assertTrue(runCatching { FarmCapture.saveProjection(bytes, pi) }.isFailure)
+            assertEquals("untouched", outside.readText())
+            assertTrue(outside.delete())
+            assertTrue(runCatching { FarmCapture.saveProjection(bytes, pi) }.isFailure)
+            assertTrue(Files.isSymbolicLink(file.toPath()))
+            assertTrue(file.delete())
+            assertTrue(file.mkdir())
+            assertTrue(runCatching { FarmCapture.saveProjection(bytes, pi) }.isFailure)
+            assertTrue(file.isDirectory)
+        } finally {
+            pi.deleteRecursively()
+        }
+    }
+
     @Test fun savedPlansAreSearchableByPartyAndShowTheActualTurnOrder() {
         val pi = Files.createTempDirectory("picker").toFile()
         try {

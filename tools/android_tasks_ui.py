@@ -163,6 +163,7 @@ import com.aliothmoon.maafw.runner.validForSave""")
             approved.stop?.let { return it }""")
     edit(launch, "runnerPort.start(plan, ctx.executionId)", "runnerPort.start(approved.plan, ctx.executionId)")
     edit(launch, "            requestId?.let(::remember)", """            taskDrafts.clearProgress(approved.clearProgress)
+            approved.batch?.let(taskDrafts::submitted)
             requestId?.let(::remember)""")
     edit(launch, "awaitSettledThenFinalize(pending, label)", "awaitSettledThenFinalize(pending, label, approved.batch)")
     edit(launch, "awaitSettledThenFinalize(pending: List<Release>, label: String)",

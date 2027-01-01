@@ -95,6 +95,10 @@ class _Auto extends Live {
 }
 
 void main() {
+  final podLimit = find.byWidgetPredicate(
+    (w) => w is TextField && w.decoration?.labelText == '风暴罐上限',
+  );
+
   test('Auto farm never inherits ordinary or rotation form values', () {
     final w = Workspace(_Auto(), true, {'layer': 'cn', 'instance': 'mumu0'});
     final d = w.draft;
@@ -257,7 +261,7 @@ void main() {
     await click(t, '效率优先');
     await click(t, '3');
     await click(t, '上限设为 120 AP');
-    await t.enterText(find.byKey(const ValueKey(('pods', '94149831'))), '3');
+    await t.enterText(podLimit, '3');
     await t.pumpAndSettle();
     await click(t, '预检任务');
     expect(api.callsTo('preview_job').single['options'], {
@@ -279,6 +283,25 @@ void main() {
     expect(options['questId'], 94061640);
     expect(options, isNot(contains('phase')));
     expect(options, isNot(contains('maxStormPods')));
+  });
+
+  testWidgets('Reselecting a grand stage clears the visible pod approval', (
+    t,
+  ) async {
+    final api = _Auto();
+    await start(t, api);
+    await click(t, '全自动周回');
+    await click(t, '手动选关');
+    await click(t, grand['name']);
+    await t.enterText(podLimit, '3');
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(podLimit).controller!.text, '3');
+    await click(t, '手动选关');
+    await t.tap(find.widgetWithText(ListTile, grand['name']));
+    await t.pumpAndSettle();
+    final w = t.widget<AutoFarm>(find.byType(AutoFarm)).workspace;
+    expect(w.draft.autoFarm.pods, '0');
+    expect(t.widget<TextField>(podLimit).controller!.text, '0');
   });
 
   testWidgets(
@@ -338,6 +361,85 @@ void main() {
         expect(api.callsTo('start_job'), isEmpty);
       },
     );
+  }
+
+  testWidgets('Two handoff taps before the next frame only open one sheet', (
+    t,
+  ) async {
+    final api = _Auto()..recognized = current;
+    await start(t, api);
+    await click(t, '金苹果');
+    await click(t, '全自动周回');
+    final transfer = t.widget<AutoFarm>(find.byType(AutoFarm)).onCurrent!;
+    transfer();
+    transfer();
+    await t.pumpAndSettle();
+    await click(t, '取消');
+    expect(find.text('切换到普通周回'), findsNothing);
+    expect(find.byType(AutoFarm), findsOneWidget);
+    expect(api.callsTo('preview_job'), isEmpty);
+  });
+
+  for (final mode in ['custom', 'limited', 'missing']) {
+    testWidgets('Event handoff resolves untouched refill priorities ($mode)', (
+      t,
+    ) async {
+      final api = _Auto()..recognized = current;
+      final limited = mode == 'limited';
+      const group = '本次苹果使用上限';
+      const order = ['silver', 'blue', 'copper', 'gold'];
+      final fields = api.menu.fields;
+      fields['吃苹果']!['cases'].add({
+        'name': limited ? 'limited' : 'custom',
+        'label': limited ? '按使用上限补体' : '自定义顺序',
+        'option': [if (limited) group, for (var i = 1; i <= 4; i++) '苹果优先级$i'],
+      });
+      for (var i = 1; i <= 4; i++) {
+        fields['苹果优先级$i'] = {
+          'default': order[i - 1],
+          'cases': [
+            for (final key in order) {'name': key},
+          ],
+        };
+      }
+      fields[group] = {
+        'type': 'input',
+        'default': {for (final key in order) 'limit_$key': '0'},
+        'cases': [
+          for (final key in order)
+            {'name': 'limit_$key', 'label': '额度$key', 'pipeline_type': 'int'},
+        ],
+      };
+      await start(t, api, 360);
+      await click(t, limited ? '按使用上限补体' : '自定义顺序');
+      if (limited) {
+        final gold = find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.labelText == '额度gold',
+        );
+        await t.ensureVisible(gold);
+        await t.enterText(gold, '4');
+      }
+      await click(t, '全自动周回');
+      if (mode == 'missing') fields['苹果优先级2']!['default'] = null;
+      await click(t, '转到普通周回 · 当前关卡');
+      expect(find.textContaining('不用苹果'), findsNothing);
+      expect(api.callsTo('preview_job'), isEmpty);
+      if (mode == 'missing') {
+        expect(find.textContaining('暂存设置未能完整解析'), findsOneWidget);
+        await click(t, '取消');
+        expect(find.byType(AutoFarm), findsOneWidget);
+        return;
+      }
+      final expected = limited ? '金苹果最多 4 个' : '银苹果 → 蓝苹果 → 铜苹果 → 金苹果';
+      expect(find.textContaining('最多 1 场  ·  $expected'), findsOneWidget);
+      await click(t, '沿用暂存并核对');
+      await click(t, '预检任务');
+      final step = api.callsTo('preview_job').single['options']['tasks'].single;
+      expect(step['options']['吃苹果'], mode);
+      expect(step['options'], isNot(contains('苹果优先级1')));
+      if (limited) expect(step['options'][group]['limit_gold'], '4');
+      expect(api.callsTo('start_job'), isEmpty);
+    });
   }
 
   testWidgets('Daily only supports native and an AP shortfall blocks preview', (

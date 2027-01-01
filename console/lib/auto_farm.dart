@@ -245,7 +245,7 @@ class _AutoFarmState extends State<AutoFarm> {
             '风暴罐上限',
             farm.pods,
             (s) => farm.pods = s,
-            key: ValueKey(('pods', farm.quest)),
+            key: ValueKey(('pods', farm.approvalRevision)),
           ),
           Text(
             farm.grand && stage?['stormPods'] == 1 && draft.target.valid

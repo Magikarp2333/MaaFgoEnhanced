@@ -156,19 +156,39 @@ class _TaskHubState extends State<TaskHub> {
     }
   }
 
+  // Drafts store edits only. Resolve active defaults without adding them to
+  // the draft, so an untouched priority slot matches the ordinary run form.
+  Future<String?> savedRunSummary(Json previous) async {
+    final saved = ProjectForm(
+      catalog,
+      available[_current]!,
+      initial: previous,
+      batchRuns: true,
+    );
+    await saved.resolve();
+    return repeatSummary({
+      'name': _current,
+      'options': <String, dynamic>{
+        for (final field in saved.fields) field.key: saved.value(field),
+      },
+    });
+  }
+
   // Moving from the natural-AP-only task is not a normal tab switch.
   // Let the player see the old spending choices before restoring them.
   Future<void> handoff() async {
+    if (widget.disabled ||
+        w.draft.task != Task.autoFarm ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     final source = w, scope = w.draftScope;
     final previous = w.taskInputs[_current];
     final stage = w.draft.autoFarm.stage;
     if (stage?['kind'] != 'event') return;
     bool fresh = true;
     if (previous != null) {
-      final summary = repeatSummary({
-        'name': _current,
-        'options': <String, dynamic>{'原生自动战斗次数': 1, ...previous},
-      });
+      Future<String?>? summary;
       final choice = await sheet<bool>(
         context,
         '切换到普通周回',
@@ -181,10 +201,23 @@ class _TaskHubState extends State<TaskHub> {
           ),
           const Divider(),
           Text('之前的普通周回暂存', style: caption),
-          Text(summary ?? '请重新核对场数和补体设置', style: strong.copyWith(color: amber)),
-          OutlinedButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('沿用暂存并核对'),
+          FutureBuilder<String?>(
+            future: summary ??= savedRunSummary(previous),
+            builder: (_, result) {
+              if (result.connectionState != ConnectionState.done) {
+                return const LinearProgressIndicator();
+              }
+              return stack([
+                Text(
+                  result.data ?? '暂存设置未能完整解析，请重新核对场数和补体设置。',
+                  style: strong.copyWith(color: amber),
+                ),
+                OutlinedButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('沿用暂存并核对'),
+                ),
+              ]);
+            },
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx),

@@ -29,12 +29,14 @@ def _directory(root, name):
     return folder
 
 
-def acknowledge_batch(root):
+def acknowledge_batch(root, count):
     key = os.environ.pop("PI_MAAFGO_BATCH_ID", None)
     if key and is_android():
+        if type(count) is not int or not 1 <= count <= 999:
+            raise ValueError("无效的本批完成场数")
         target = _directory(root, "log") / f"maafgo-batch-{_uuid(key)}.ok"
         with target.open("x", encoding="ascii") as output:
-            output.write("999")
+            output.write(str(count))
 
 
 def _consume(root, name, digest, limit, apples):

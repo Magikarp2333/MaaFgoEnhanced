@@ -6,6 +6,10 @@ import com.aliothmoon.maafw.project.BattlePlanImport.Companion.readLimited
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -31,8 +35,8 @@ internal object FarmCapture {
     internal fun readVerified(pi: File, key: String): Snapshot {
         require(key.matches(Regex("[a-f0-9]{64}")))
         val path = File(pi.canonicalFile, "config/Farm/Android/$key.json")
-        require(path.canonicalFile == path.absoluteFile && path.isFile)
-        val raw = path.inputStream().use { it.readLimited(MAX_BATTLE_PLAN_BYTES) }
+        require(path.canonicalFile == path.absoluteFile && Files.isRegularFile(path.toPath(), NOFOLLOW_LINKS))
+        val raw = Files.newInputStream(path.toPath(), NOFOLLOW_LINKS).use { it.readLimited(MAX_BATTLE_PLAN_BYTES) }
         require(digest(raw) == key)
         val token = digest(("MaaFgo/SnapshotLabel/v1/" + key).toByteArray()).take(8).uppercase()
         val imported = path.lastModified().takeIf { it > 0 }?.let {
@@ -159,23 +163,29 @@ internal object FarmCapture {
         }.toString().toByteArray().also { require(it.size <= 4 * 1024 * 1024) }
     }
 
-    fun save(input: InputStream, pi: File): String {
-        val bytes = project(input)
+    fun save(input: InputStream, pi: File): String = saveProjection(project(input), pi)
+
+    /** Keep the original import time for an intact snapshot. Repair damaged files by atomic replacement. */
+    internal fun saveProjection(bytes: ByteArray, pi: File): String {
+        require(bytes.isNotEmpty() && bytes.size <= MAX_BATTLE_PLAN_BYTES)
         val key = digest(bytes)
         val folder = File(pi.canonicalFile, "config/Farm/Android")
         require(folder.canonicalFile == folder.absoluteFile && (folder.mkdirs() || folder.isDirectory))
         val path = File(folder, "$key.json")
         require(path.canonicalFile == path.absoluteFile)
-        if (path.exists()) {
-            require(path.length() == bytes.size.toLong() && path.readBytes().contentEquals(bytes))
-        } else {
-            val temp = File.createTempFile("box-", ".tmp", folder)
-            try {
-                temp.writeBytes(bytes)
-                require(temp.renameTo(path))
-            } finally {
-                temp.delete()
-            }
+        val target = path.toPath()
+        if (Files.exists(target, NOFOLLOW_LINKS)) {
+            require(Files.isRegularFile(target, NOFOLLOW_LINKS))
+            if (path.length() == bytes.size.toLong() && Files.newInputStream(target, NOFOLLOW_LINKS).use {
+                    it.readLimited(MAX_BATTLE_PLAN_BYTES).contentEquals(bytes)
+                }) return key
+        }
+        val temp = File.createTempFile("box-", ".tmp", folder)
+        try {
+            temp.writeBytes(bytes)
+            Files.move(temp.toPath(), target, ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            temp.delete()
         }
         return key
     }

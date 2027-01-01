@@ -88,10 +88,17 @@ internal data class Batch(
     val task: ConfiguredTask,
     val receipt: String,
     val total: String = requireNotNull(task.largeGoal()),
+    val previousReceipt: String? = null,
+    val unverified: Boolean = false,
 ) {
-    val remaining: String = (BigInteger(requireNotNull(task.largeGoal())) - BigInteger.valueOf(999)).toString()
+    private val goal = BigInteger((task.optionValues.getValue(GOAL) as OptionValue.Inputs).values.getValue(COUNT))
+    val runCount: String = goal.min(BigInteger.valueOf(999)).toString()
+    val remaining: String = (goal - BigInteger(runCount)).toString()
     val completed: String = (BigInteger(total) - BigInteger(remaining)).toString()
-    val progress: String get() = "总目标 $total 场，已完成 $completed 场，剩余 $remaining 场。"
+    val progress: String get() = if (unverified)
+        "总目标 $total 场，已确认完成 $completed 场。$retryNotice"
+    else "总目标 $total 场，已完成 $completed 场，剩余 $remaining 场。"
+    val retryNotice: String get() = "续批结果尚未核实，未扣除可能已完成的场次。请对照游戏记录调整次数，避免重复出击。"
 
     // Only refill controls may change between batches. Never reuse approvals or spending limits.
     private fun ConfiguredTask.target() = copy(optionValues = optionValues - refillOptions)
@@ -168,8 +175,25 @@ internal class TaskDrafts {
         if (keys.isNotEmpty()) changes.update { it.copy(batches = it.batches - keys, filled = it.filled - keys) }
     }
 
+    // Until the new receipt is verified, keep the last confirmed checkpoint.
+    fun submitted(batch: Batch) {
+        if (batch.previousReceipt == null) return
+        changes.update { state ->
+            val last = state.batches[batch.key] ?: return@update state
+            if (last.receipt != batch.previousReceipt) return@update state
+            state.copy(batches = state.batches + (batch.key to last.copy(unverified = true)))
+        }
+    }
+
     fun completed(batch: Batch) {
-        changes.update { it.copy(batches = it.batches + (batch.key to batch), filled = it.filled - batch.key) }
+        changes.update { state ->
+            if (batch.previousReceipt != null && batch.previousReceipt != state.batches[batch.key]?.receipt) {
+                return@update state
+            }
+            val next = if (batch.remaining == "0") state.batches - batch.key
+                else state.batches + (batch.key to batch)
+            state.copy(batches = next, filled = state.filled - batch.key)
+        }
     }
 
     fun fillRemaining(source: UserConfiguration, key: TaskKey) {

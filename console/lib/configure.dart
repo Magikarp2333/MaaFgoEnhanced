@@ -467,10 +467,13 @@ String? repeatSummary(Json step) {
     final ordered = <String>{};
     for (var i = 1; i <= 4; i++) {
       final key = o['苹果优先级$i'];
-      if (key == 'none' || !fruit.containsKey(key)) continue;
+      if (key == 'none') continue;
+      // Missing metadata is not an explicit decision to skip this slot.
+      if (!fruit.containsKey(key)) return null;
       if (apple == 'limited') {
         final raw = o['本次苹果使用上限']?['limit_$key'];
-        final n = int.tryParse('$raw') ?? 0;
+        final n = int.tryParse('$raw', radix: 10);
+        if (n == null || n < 0) return null;
         if (n > 0) ordered.add('${fruit[key]}最多 $n 个');
       } else {
         ordered.add(fruit[key]!);

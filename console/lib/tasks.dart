@@ -86,9 +86,11 @@ class AutoFarmDraft {
 
   Json? stage;
   bool recognize = true;
+  int approvalRevision = 0;
   int? get phase => stage?['phase'] ?? int.tryParse(phaseText, radix: 10);
 
   void clearApprovals() {
+    approvalRevision++;
     pods = '0';
     enemyHash = null;
   }

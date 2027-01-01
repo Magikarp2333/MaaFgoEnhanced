@@ -192,10 +192,15 @@ class AndroidFixedPartyTests(unittest.TestCase):
                 mobile._payload(source)
 
     def test_batch_receipt_is_scoped_and_single_use(self):
-        key = str(uuid4())
-        os.environ["PI_MAAFGO_BATCH_ID"] = key
-        android_session.acknowledge_batch(self.root)
-        path = self.root / "log" / f"maafgo-batch-{key}.ok"
-        self.assertEqual(path.read_bytes(), b"999")
-        android_session.acknowledge_batch(self.root)
-        self.assertNotIn("PI_MAAFGO_BATCH_ID", os.environ)
+        for count in (999, 201, 1):
+            key = str(uuid4())
+            os.environ["PI_MAAFGO_BATCH_ID"] = key
+            android_session.acknowledge_batch(self.root, count)
+            path = self.root / "log" / f"maafgo-batch-{key}.ok"
+            self.assertEqual(path.read_bytes(), str(count).encode("ascii"))
+            android_session.acknowledge_batch(self.root, 1)
+            self.assertNotIn("PI_MAAFGO_BATCH_ID", os.environ)
+        for count in (0, 1000, False):
+            os.environ["PI_MAAFGO_BATCH_ID"] = str(uuid4())
+            with self.assertRaises(ValueError):
+                android_session.acknowledge_batch(self.root, count)

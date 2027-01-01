@@ -107,7 +107,7 @@ internal class TaskAdmission(private val drafts: TaskDrafts = TaskDrafts(), priv
         val resumed = previous.entries.firstOrNull { (candidate, batch) ->
             batch.key in history.filled && batch.continued(candidate)
         }?.value
-        val clear = previous.values.map { it.key }.toSet()
+        val clear = previous.values.map { it.key }.filterNot { it == resumed?.key }.toSet()
         if (!fixed && !big && !autoFarm && resumed == null) {
             return if (returning) reject("任务已变更，请重新核对。") else Admission(plan, clearProgress = clear)
         }
@@ -193,14 +193,14 @@ internal class TaskAdmission(private val drafts: TaskDrafts = TaskDrafts(), priv
                 put("apples", buildJsonObject { apples.forEach { (kind, count) -> put(kind, count) } })
             }
         } else null
-        val batch = if (big) {
-            if (task.attach("原生自动战斗_多次入口")[COUNT] != JsonPrimitive(999)) {
+        val batch = if (big || resumed != null) {
+            if (big && task.attach("原生自动战斗_多次入口")[COUNT] != JsonPrimitive(999)) {
                 return reject("没有核实本批场次，请检查周回设置。")
             }
             Batch(config.taskKey(plan.runConfigurationId, entry.instanceId), entry, UUID.randomUUID().toString(),
-                resumed?.total ?: requireNotNull(entry.largeGoal()))
+                resumed?.total ?: requireNotNull(entry.largeGoal()), previousReceipt = resumed?.receipt)
         } else null
-        if (batch != null || grant != null || returning || autoFarm || resumed != null) {
+        if (batch != null || grant != null || returning || autoFarm) {
             val review = Review(plan, entry, digest, trigger, previous[entry]?.receipt)
             if (returning) {
                 if (old == null || old.token !in acknowledged || old.review != review ||
@@ -211,11 +211,12 @@ internal class TaskAdmission(private val drafts: TaskDrafts = TaskDrafts(), priv
                 pending = Pending(review, token, System.nanoTime())
                 val prompt = buildString {
                     appendLine(task.label)
-                    if (batch != null || resumed != null) {
-                        appendLine("本批最多 $count 场，总目标 " + (batch?.total ?: resumed?.total) + " 场。")
+                    if (batch != null) {
+                        if (resumed?.unverified == true) appendLine(resumed.retryNotice)
+                        appendLine("本批最多 $count 场，总目标 ${batch.total} 场。")
                         appendLine("已完成 " + (resumed?.completed ?: "0") + " 场，本批全部完成后剩余 " +
-                            (batch?.remaining ?: "0") + " 场。")
-                        if (batch != null) appendLine("下一批需要重新确认。")
+                            batch.remaining + " 场。")
+                        if (batch.remaining != "0") appendLine("下一批需要重新确认。")
                     }
                     if (exchange) {
                         appendLine("本次最多兑换 $limit 个风暴罐，将消耗最多 ${limit * 10} 个绿方块。")
@@ -250,7 +251,7 @@ internal class TaskAdmission(private val drafts: TaskDrafts = TaskDrafts(), priv
     suspend fun completed(batch: Batch, result: ExecutionResult): Boolean = withContext(Dispatchers.IO) {
         try {
             val file = File(piRoot(), "log/maafgo-batch-${batch.receipt}.ok")
-            val full = file.isFile && file.length() == 3L && file.readText() == "999"
+            val full = file.isFile && file.length() == batch.runCount.length.toLong() && file.readText() == batch.runCount
             file.delete()
             full && result is ExecutionResult.Completed && result.taskResults.singleOrNull()?.success == true
         } catch (cancel: CancellationException) {
