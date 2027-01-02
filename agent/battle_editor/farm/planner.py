@@ -8,7 +8,7 @@ from itertools import chain, islice
 from pathlib import Path
 
 from ..bond_forecast import forecast_bond
-from ..bond_optimizer import BondPlanner
+from ..bond_optimizer import DEFAULT_OPTIONS, BondPlanner
 from ..catalog import build_catalog
 from ..common_teams import grand_quest_class
 from ..storage import EditorError
@@ -18,9 +18,11 @@ from .grand import GrandQuest, preset_blocker, stage_info
 from .laplace import GrandLaplace, Laplace, PublicData, REVISION, Rejected
 
 if __package__ and __package__.endswith(".battle_editor.farm"):
-    from ...modules.farm import team as rules
+    from ...modules.farm import quest_match, team as rules
+    from ...modules.farm.lottery import is_lottery_quest
 else:
-    from modules.farm import team as rules
+    from modules.farm import quest_match, team as rules
+    from modules.farm.lottery import is_lottery_quest
 
 LIMITS = rules.LIMITS
 _data = rules.team_document
@@ -134,13 +136,18 @@ def _optimize(planner, box, core, base, options):
     capped = planner._max_bond_servants() | {sid for sid, m in box["servants"].items() if m.get("remaining") == 0}
     ignore = [i for i, m in enumerate(core) if m["supportType"] != "friend" and m["svtId"] in capped]
     config = dict(costLimit=options["costLimit"], bondBase=max(1, base), modifyEquips=False,
-                  preferFullEquips=True, confirmedMlbOnly=True, ownedServantsOnly=True, ownedEquipsOnly=True,
+                  preferFullEquips=True, ownedServantsOnly=True, ownedEquipsOnly=True,
                   excludeServantIds=sorted(exclusions), excludeBondSlots=ignore)
     if group := options.get("grandClass"):
         config["allowedClassKeys"] = sorted(rules.GRAND_CLASSES[group])
     if options.get("_grandId"):
         config["preferOwnerBond"] = False
-    optimized = planner.optimize(_data(core), config)
+    # Preserve the shooter's required CE, the borrowed CE and all registered Grand slots.
+    # Only fill ordinary empty slots, using effects the account can actually supply.
+    states = {} if options.get("_lottery") else {
+        eid: ce["limitBreak"] for eid, ce in box["equips"].items() if "limitBreak" not in ce["uncertain"]
+    }
+    optimized = planner.optimize(_data(core), config, equip_limit_breaks=states, require_full_team=True)
     party = optimized["data"]["team"]
     chosen = party["onFieldSvts"] + party["backupSvts"]
     if len(chosen) != 6 or not all(chosen):
@@ -344,7 +351,11 @@ def weekly_team(root, stage, options, rotation, *, box=None):
     mc = opts.get("mysticCodeId") or max(box["mysticCodes"], key=box["mysticCodes"].get)
     if mc not in box["mysticCodes"]:
         raise Rejected("未登记指定御主礼装")
-    team, _, _ = _optimize(planner, box, _party_member(planner, box, core, opts), 1, opts)
+    # Native jobs have no simulated phase. A missing table entry uses the editor's
+    # comparison base only, never a claimed reward or a fabricated forecast.
+    base = quest_match.bond_base(stage) or DEFAULT_OPTIONS["bondBase"]
+    opts["_lottery"] = is_lottery_quest(stage)
+    team, _, _ = _optimize(planner, box, _party_member(planner, box, core, opts), base, opts)
     _verify_identity(team, opts)
     data = _data(team)
     title = "通用挂机" if farming else "自动周常"
@@ -375,6 +386,7 @@ def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None, rot
     public = PublicData(root, offline=opts["offline"])
     engine = None if is_grand else Laplace(public)
     quest, source = public.quest(quest_id, phase, opts.get("jpEnemyHash"), allow_preview=is_grand)
+    opts["_lottery"] = is_lottery_quest(quest)
     grand_stage, entry = stage_info(quest) if is_grand else (None, {})
     if rotation is not None and is_grand:
         if not grand_stage or grand_stage != rotation["stage"]:
@@ -391,6 +403,8 @@ def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None, rot
     box = rules.class_pool(box, planner.public, group)
     _profile(planner, box)
     warnings = list(box["warnings"])
+    if opts["_lottery"]:
+        warnings.append("已识别无限池活动，保留战斗必需礼装，不自动补羁绊礼装。掉落加成请使用指定作业。")
     if source == "JP":
         warnings.append("敌方编成取自日服同关同小节，关卡规则、消耗和我方数据仍取自国服。")
     trials, passed, reasons = 0, [], Counter()
@@ -481,7 +495,7 @@ def plan(root, layer, quest_id, phase, options, *, notify=lambda **kw: None, rot
             message += "最常见的原因是" + reasons.most_common(1)[0][0]
         raise EditorError("farm_no_solution", message, details=stats)
     speed = rotation is not None and rotation.get("autoStrategy") == "speed"
-    passed.sort(key=lambda item: _rank(item, speed=speed))
+    passed.sort(key=lambda item: _rank(item, speed=speed, lottery=opts["_lottery"]))
     best = passed[0]
     data = best["data"]
     data["team"]["name"] = f"CN {quest['name']} · {best['label']}"[:96]

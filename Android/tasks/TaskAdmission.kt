@@ -236,6 +236,7 @@ internal class TaskAdmission(private val drafts: TaskDrafts = TaskDrafts(), priv
                         appendLine("${options["stage_label"]?.jsonPrimitive?.content}，共 $count 场。")
                         appendLine("只用自然 AP。" + requireNotNull(budget).message)
                         appendLine("配队来源 · $source")
+                        appendLine("满足通关条件后，在 COST 上限内优先为自有从者配备羁绊加成礼装。")
                         appendLine(when {
                             costLimit == 0 && captureCost != null -> "队伍 COST 上限 · 自动 $captureCost"
                             costLimit == 0 -> "队伍 COST 上限 · 自动匹配账号或终端御主等级，均未知时使用 117。"

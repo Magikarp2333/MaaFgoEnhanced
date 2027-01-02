@@ -49,8 +49,25 @@ def list_level(image, point, read):
     x, y = point
     if not 57 <= x <= 1201 or not 244 <= y <= 614:
         return None
-    pair = unicodedata.normalize("NFKC", read(image, (x+4, y-81, 75, 32)) or "")
-    match = re.fullmatch(r"([1-9][0-9]{0,2})/([1-9][0-9]{0,2})", pair)
+    def line(left):
+        return unicodedata.normalize("NFKC", read(image, (x+left, y-81, 79-left, 32)) or "")
+
+    pattern = r"([1-9][0-9]{0,2})/([1-9][0-9]{0,2})"
+    pair = line(4)
+    match = re.fullmatch(pattern, pair)
+    if not match or len(match[1]) < len(match[2]) == 3:
+        # On six-column cards the short crop can turn 120/120 into a
+        # plausible 20/120. Require a complete labelled value and a matching
+        # independent digit crop. Never infer the missing digit from the plan.
+        labelled = re.fullmatch("等级" + pattern, line(-45))
+        if not labelled:
+            return None
+        full = labelled[1] + "/" + labelled[2]
+        if match and not full.endswith(pair):
+            return None
+        if full != pair and line(-13) != full:
+            return None
+        match = labelled
     if not match or not int(match[1]) <= int(match[2]) <= 120:
         return None
     return int(match[1]), int(match[2])

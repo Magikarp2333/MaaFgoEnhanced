@@ -212,7 +212,8 @@ class BondPlanner:
                 existing = _with_bond_source(existing, slot, key, limit_break)
             yield key, stored, eid, existing, contributes
 
-    def optimize(self, data, supplied=None):
+    def optimize(self, data, supplied=None, *, equip_limit_breaks=None, require_full_team=False):
+        """Automatic jobs supply confirmed CE states. The editor can still plan hypothetical MLBs."""
         if not isinstance(supplied, dict) or set(supplied) - set(DEFAULT_OPTIONS):
             raise EditorError('bond_option_invalid', '羁绊选项格式无效')
         options = copy.deepcopy(DEFAULT_OPTIONS) | supplied
@@ -398,16 +399,27 @@ class BondPlanner:
         if current_cost > options['costLimit']:
             raise EditorError('bond_cost_exceeded', f'保留编队COST为{current_cost}，已超过上限{options["costLimit"]}，无法继续补齐。请减少已选从者或礼装的COST，或提高弹窗内“队伍COST上限”后重试。')
 
-        equip_candidates = [item for eid,item in sorted(self.equips.items())
-                            if eid not in locked_equip_ids and eid not in personal_cards
-                            and matcher.equip_is_permanent_bond(item) and self._templates(item,'equip')
-                            and (not options['ownedEquipsOnly'] or eid in self.owned_equips)
-                            and (not options['confirmedMlbOnly'] or not _requires_mlb(item)
-                                 or (self.owned_equips.get(eid,{}).get('limit_break_known') is True
-                                     and self.owned_equips[eid].get('limit_break') is True))]
-        if not equip_candidates:
+        equip_candidates = []
+        for eid, item in sorted(self.equips.items()):
+            if (eid in locked_equip_ids or eid in personal_cards
+                    or (options['ownedEquipsOnly'] and eid not in self.owned_equips)
+                    or not matcher.equip_is_permanent_bond(item)):
+                continue
+            if equip_limit_breaks is not None:
+                if eid not in equip_limit_breaks:
+                    continue
+                item = matcher.bond_equip_effects(item, limit_break=equip_limit_breaks[eid])
+                if not matcher.equip_is_permanent_bond(item):
+                    continue
+            elif options['confirmedMlbOnly'] and _requires_mlb(item):
+                inventory = self.owned_equips.get(eid, {})
+                if inventory.get('limit_break_known') is not True or inventory.get('limit_break') is not True:
+                    continue
+            if self._templates(item, 'equip'):
+                equip_candidates.append(item)
+        if not equip_candidates and equip_limit_breaks != {}:
             warnings.append('当前范围没有可用的常驻羁绊礼装候选；若库存已过时，请重新构建或明确取消仅持有限制；礼装仍限工程可识别范围。')
-        if any(_requires_mlb(e) for e in equip_candidates):
+        if equip_limit_breaks is None and any(_requires_mlb(e) for e in equip_candidates):
             warnings.append('新增羁绊礼装按满破效果规划，并写入满破要求；库存未知满破状态时需在游戏中确认。')
         fill_slots = [i for i,m in enumerate(roster) if i != reserved and (not m or not m.get('svtId'))]
         owned_ids = {identity(sid) for sid in self.owned_servants}
@@ -438,7 +450,7 @@ class BondPlanner:
             selected, plan = matcher.optimize_formation(
                 recipients, fixed, equip_candidates, len(equip_slots), options['costLimit'] - current_cost,
                 options['bondBase'], options['preferredRarity'], [(slot, eligible, None) for slot in fill_slots],
-                front_supports=front_supports)
+                required_slots=fill_slots if require_full_team else (), front_supports=front_supports)
             chosen_by_slot = {row['slot']: row for row in selected}
         added = 0
         for slot in fill_slots:
@@ -482,7 +494,8 @@ class BondPlanner:
                                            front_supports=front_supports)
         planned_equips = list(fixed)
         for slot,row in zip(equip_slots,plan.equips):
-            limit_break = _requires_mlb(row)
+            limit_break = (_requires_mlb(row) if equip_limit_breaks is None
+                           else equip_limit_breaks[int(row['id'])])
             roster[slot]['equip1'] = {**equip_extras.get(slot,{}),'id':int(row['id']), 'limitBreak':limit_break}
             planned_equips.append(_with_bond_source(row, slot, 'equip1', limit_break))
         current_cost += plan.cost

@@ -34,7 +34,7 @@ ENHANCED_MODULES = (
         "__init__", "config", "fallback", "models", "opencode", "orchestrator", "parser", "prompts", "provider", "trigger",
     )),
     "custom/story_bond.py",
-    "custom/farm_route_action.py", "battle_editor/farm/routes.py", "battle_editor/farm/automation.py",
+    "custom/farm_route_action.py", "custom/farm_relogin.py", "battle_editor/farm/routes.py", "battle_editor/farm/automation.py",
     "battle_editor/data_import.py", "battle_editor/stat_import.py", "battle_editor/farm/login.py",
     "battle_editor/weekly_progress.py",
     "battle_editor/current_quest.py", "battle_editor/current_quest_screen.py", "utils/line_ocr.py",

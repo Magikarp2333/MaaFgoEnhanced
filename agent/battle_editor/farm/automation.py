@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 from ..box_accounts import current
@@ -14,9 +15,11 @@ from . import planner, repair
 from .routes import available, cn_day, daily_stages, grand_stage, navigation
 
 if __package__.endswith(".battle_editor.farm"):
+    from ...modules.farm.support_recovery import confirmed_rejection, verify_resources
     from ...mission_solver.data_loader import weekly_entry
     from ...mission_solver.live import next_battle, objective, validate_reading
 else:
+    from modules.farm.support_recovery import confirmed_rejection, verify_resources
     from mission_solver.data_loader import weekly_entry
     from mission_solver.live import next_battle, objective, validate_reading
 
@@ -254,21 +257,29 @@ class Route:
         if cn_day() != self.preview["date"]:
             raise ValueError("国服日期变化，请重新读取任务和当日关卡")
 
-    def post(self, entry, overrides):
+    def post(self, entry, overrides, *, battle=False):
         self.guard()
         with self.runner.lock:
             if self.runner.stop.is_set():
                 raise RuntimeError("已停止")
             job = self.tasker.post_task(entry, [self.base, *overrides])
-        if not job.wait().succeeded or self.runner.stop.is_set():
+        result = job.wait()
+        if self.runner.stop.is_set():
+            raise RuntimeError("已停止")
+        if not result.succeeded:
+            path = self.folder / "progress.json"
+            if (battle and result.failed and path.is_file() and not path.is_symlink()
+                    and confirmed_rejection(json.loads(path.read_bytes()))):
+                return False
             raise RuntimeError(f"未确认「{entry}」成功，未重试")
+        return True
 
     def screen(self, step, stage=None, *, missing=None):
         token = uuid4().hex
         attach = dict(step=step, nonce=token, day=self.preview["date"], weekId=self.preview["weekId"] or 0)
         if missing is not None:
             attach["missionIds"] = sorted(missing)
-        if step == "home" and self.preview.get("stage", {}).get("warId") == 401 and self.done < self.plan.count:
+        if step == "home" and self.preview.get("stage", {}).get("stormPods") and self.done < self.plan.count:
             attach["readPods"] = True
         if step == "box":
             attach.update(tag=self.cfg["tag"], requestDigest=self.cfg["requestDigest"],
@@ -371,18 +382,41 @@ class Route:
         child = build_job(self.runner, args, project, weekly_native=native)
         if child.blockers:
             raise ValueError("，".join(child.blockers))
+        started = monotonic()
         home = self.screen("home")
         balance = home.get("apCurrent")
         if stage.get("warId") == 401:
             stock = home.get("podsCurrent")
             if type(stock) is not int or not 1 <= stock <= 9:
                 raise ValueError("未核实可用的库存风暴罐，未进入关卡，未兑换。")
+        elif pods and home.get("podsCurrent") == 0:
+            raise ValueError("当前无可用风暴罐，已停止，未兑换。")
         if balance is not None:
             self.update(apCurrent=balance)
             if balance < stage["ap"]:
                 raise ValueError(f'当前仅剩 {balance} AP，本关每场需 {stage["ap"]} AP。已停止，未补体。')
+        if not self._attempt(stage, child, data, native, retry=False):
+            self.update(stepName="助战失效，正在重新登录并核对账号和资源")
+            self.screen("relogin")
+            if self.screen("account").get("tag") != self.cfg["tag"]:
+                raise RuntimeError("重登录后账号不一致，已停止")
+            after = self.screen("home")
+            verify_resources(stage, home, after, monotonic() - started)
+            self.update(apCurrent=after["apCurrent"], stepName="已确认未扣资源，正在重新选择助战")
+            if not self._attempt(stage, child, data, native, retry=True):
+                raise RuntimeError("重新选择的助战再次失效，已停止，不再重试")
+        self._settle(data)
+
+    def _attempt(self, stage, child, data, native, *, retry):
+        # Enter from the terminal again to fetch a new list, then recheck the
+        # original project and run the same strict support and CE filters.
+        pods = stage.get("stormPods", 0)
         self.screen("support", stage)
         self.guard()
+        if stage.get("warId") == 401 and pods == 1:
+            # Only the budgeted, inventory-checked Ordeal Call route proves
+            # the mandatory entry fee. A saved party alone is insufficient.
+            child.override["原生战斗-风暴罐配置"]["attach"]["ordeal_entry_pod"] = True
         if native:
             if _digest(self.root) != self.cfg["box"]:
                 raise ValueError("BOX 与预览不一致")
@@ -395,14 +429,20 @@ class Route:
         with self.runner.lock:
             if self.runner.stop.is_set():
                 raise RuntimeError("已停止")
+            progress = self.folder / "progress.json"
+            if retry and (progress.is_symlink() or not confirmed_rejection(json.loads(progress.read_bytes()))):
+                raise RuntimeError("重新选择助战时战斗进度已变化，已停止")
             weekly_progress.record(self.root, self.cfg["tag"], spent=True)
-            (self.folder / "progress.json").unlink(missing_ok=True)
+            progress.unlink(missing_ok=True)
             self.runner.info["route"].pop("stopReason", None)
             write_policy(self.folder, child.snapshot)
-            self.ap += stage["ap"]
-            self.pods += pods
+            if not retry:
+                self.ap += stage["ap"]
+                self.pods += pods
             self.update(stage="battle", battle=self.done+1, stepName=child.name)
-        self.post(child.entry, [child.override])
+        return self.post(child.entry, [child.override], battle=True)
+
+    def _settle(self, data):
         # A login recorded while the battle was in flight cannot prove its outcome.
         weekly_progress.record(self.root, self.cfg["tag"], spent=True)
         receipt = json.loads((self.folder / "progress.json").read_text("utf8"))

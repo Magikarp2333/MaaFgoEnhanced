@@ -82,6 +82,7 @@ class MaaFgoTaskAdmissionTest {
         assertTrue("4 AP × 2 场 = 8 AP" in text && "自动按本批所需" in text)
         assertTrue("队伍 COST 上限 · 自动 111" in text && "御主等级 130" in text)
         assertTrue("登录快照" in text && "首次导入" in text)
+        assertTrue("自有从者" in text && "羁绊加成礼装" in text)
         assertFalse(key.take(8) in text || "owner" in text || ".json" in text)
         val accepted = guard.prepare(plan, config, null, RunTrigger.Overlay, setOf(confirmation.token))
         assertNull(accepted.stop)

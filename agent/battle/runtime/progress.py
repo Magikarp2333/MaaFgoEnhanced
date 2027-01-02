@@ -106,7 +106,7 @@ def publish(**changes):
         if "npPercent" in changes:
             changes["evidenceAt"] = now if any(changes.get(k) for k in ("npPercent", "readiness", "statuses")) else None
         data = {**previous, **changes, "sampledAt": now}
-        if "stopReason" in changes:
+        if changes.get("stopReason"):
             from battle_editor.run_history import count_raid_victory
             count_raid_victory(data, data.get("requested"))
         temp.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), "utf-8")

@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../session.dart';
-import '../tasks.dart' show FarmSuggestion;
+import '../tasks.dart' show FarmSuggestion, farmBondHint;
 import '../collection.dart';
 import '../widgets.dart';
 import 'box_skills.dart';
@@ -645,6 +645,7 @@ Future<Json?> automation(
           style: caption,
         ),
       ],
+      Text(farmBondHint, style: caption),
       chooseField('满绊处理', rotation, const {
         'reserve': '保留战斗核心，核心满绊即停',
         'replan': '允许重新选择战斗核心',

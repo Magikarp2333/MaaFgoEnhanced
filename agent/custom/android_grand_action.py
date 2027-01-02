@@ -3,6 +3,7 @@ import base64
 import hashlib
 import html
 import json
+import time
 import zlib
 from types import SimpleNamespace
 
@@ -89,7 +90,17 @@ def _identify(context, root):
     scanner.context, scanner.controller = context, context.tasker.controller
     if scanner._init_scale() is None or abs(scanner.sx / scanner.sy - 1) > .02:
         raise ValueError("冠位固定队需要横屏 16:9 游戏截图")
-    FriendCheck(scanner, root, "identify").identify(home_only=True)
+    tour = FriendCheck(scanner, root, "identify")
+    home, account = tour.identify(home_only=True)
+    return tour, home, account
+
+
+def _resources(tour, stage):
+    from modules.farm.storm_stock import read_home_ap, read_home_stock
+    values = {"apCurrent": read_home_ap(tour)}
+    if stage.get("stormPods"):
+        values["podsCurrent"] = read_home_stock(tour)
+    return values
 
 
 def enter_fixed(context, policy, stage, count):
@@ -122,16 +133,21 @@ def _execute(context):
         raise ValueError("请在安卓国服终端首页单独启动固定冠位任务")
     from auto_battle_repeat_action import AutoBattleRepeatAction
     from battle_editor.storage import BattleStorage
-    from battle_editor.farm.android_grand import prepare_grand
+    from battle_editor.farm.android_grand import get_android_quest, prepare_grand
+    from battle_editor.farm.routes import cn_day
+    from core.accounts import current
+    from modules.farm.support_recovery import confirmed_rejection, verify_resources
 
     root = instance_root()
-    name, payload, count, limit, stock = _selection(context)
+    selection = _selection(context)
+    name, payload, count, limit, stock = selection
     digest = _read(root, name, payload)
     budget = limited_policy(context)
     apples = budget.apples.copy() if budget else {}
     task_id = context.get_task_job().job_id
     with android_session.job(root, task_id, name, digest, count, limit, apples) as folder:
-        _identify(context, root)
+        tour, home, account = _identify(context, root)
+        day = cn_day()
         plan = prepare_grand(root, name, count, limit=limit, apples=apples, max_pods=stock)
         project = BattleStorage(root).read_battle(name)
         if (project["hash"] != digest or plan.entry != _NODE_REPEAT or context.tasker.stopping
@@ -139,23 +155,63 @@ def _execute(context):
             raise ValueError("当前任务或方案已变化，停止出击")
         stage = project["data"]["_maaFarm"]["grandStage"]
         android_session.install(plan, stage)
-        ctx = context.clone()
-        if not ctx.override_pipeline(plan.override):
-            raise ValueError("无法应用已验证的冠位队伍")
         source = plan.override[plan.entry]["action"]["param"]["custom_action_param"]
-        # Keep the root job ID and the same battle session throughout every
-        # re-entry. Do not let a navigation task re-run the purchase action.
         args = SimpleNamespace(node_name=plan.entry, custom_action_param=source)
+
+        def run_once():
+            ctx = context.clone()
+            if not ctx.override_pipeline(plan.override):
+                raise ValueError("无法应用已验证的冠位队伍")
+            return AutoBattleRepeatAction().run(ctx, args)
+
+        # A repeat receipt covers the whole batch. Only a standalone sortie
+        # without refill or exchange authority may be replayed.
+        eligible = count == 1 and limit is None and not apples
+        started = time.monotonic()
+        before = _resources(tour, stage) if eligible else None
+        path = folder / "progress.json"
         mfaalog.progress(f"已核对「{stage['name']}」和固定队。"
                          + (f"本次最多兑换 {limit} 个风暴罐。" if limit else f"本批 {count} 场，不兑换。"))
-        result = AutoBattleRepeatAction().run(ctx, args)
+        result = run_once()
         if limit is not None:
-            path = folder / "progress.json"
             if not path.is_file():
                 raise ValueError("清罐状态未核实，请先检查游戏库存和商店余量")
             progress = json.loads(path.read_bytes())
             _report(progress)
-        return result
+        if (not eligible or result.success is not False or context.tasker.stopping
+                or not path.is_file() or path.is_symlink()):
+            return result
+        receipt = path.read_bytes()
+        if not confirmed_rejection(json.loads(receipt)):
+            return result
+
+        def check_retry():
+            if (context.tasker.stopping or context.get_task_job().job_id != task_id or instance_root() != root
+                    or _selection(context) != selection or current(root)[0] != home or cn_day() != day
+                    or resolve_resource_package(context, caller=ENTRY) != "cn"
+                    or BattleStorage(root).read_battle(name)["hash"] != digest):
+                raise ValueError("恢复助战时任务、账号、日期或方案发生变化，已停止")
+            android_session.verify_snapshot(root / "config/Battle" / name, plan.snapshot)
+
+        from farm_relogin import recover_terminal
+        check_retry()
+        if any(value is None for value in before.values()):
+            raise RuntimeError("未能核实出击前的 AP 和风暴罐库存，助战失效后已停止")
+        mfaalog.progress("助战已失效，正在重新登录并核对账号和资源。")
+        recover_terminal(tour)
+        check_retry()
+        verified, bound = tour.identify(home_only=True, verify_only=True)
+        if verified != home or bound["tag"] != account["tag"]:
+            raise ValueError("重登录后账号不一致，已停止")
+        after = _resources(tour, stage)
+        verify_resources(stage, before, after, time.monotonic() - started)
+        get_android_quest(root, name, stage)
+        check_retry()
+        if path.is_symlink() or path.read_bytes() != receipt:
+            raise ValueError("重登录时战斗进度已变化，已停止")
+        path.unlink()
+        mfaalog.progress(f"已核对账号和消耗，重新进入「{stage['name']}」选择助战，仅重试一次。")
+        return run_once()
 
 
 def _report(progress):

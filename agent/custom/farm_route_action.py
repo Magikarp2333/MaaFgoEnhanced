@@ -42,9 +42,10 @@ class LogTour(Tour):
         rec = self.s.context.run_recognition_direct("OCR", JOCR(roi=roi, threshold=.40, only_rec=line), im)
         return _ocr_items(rec)
 
-    def open_grand_card(self, target, day, *, words=None):
+    def open_grand_card(self, target, day):
         from battle_editor.farm.laplace import PublicData
         from battle_editor.farm.routes import grand_card, grand_stage, grand_target
+        from storm_navigation import _card_words
 
         stage = grand_target(target)
         if target != stage or any(self.s.context.get_hit_count(node) != 1 for node in (
@@ -61,7 +62,8 @@ class LogTour(Tour):
         if grand_stage(quest, day) != stage:
             raise ValueError("冠位关卡的开放条件或入场消耗与预览不一致")
 
-        words = words or self._grand_words
+        def words(im, roi, *, line=False):
+            return _card_words(im, self._grand_words(im, roi, line=line))
 
         def card(im):
             if self.s._marker("戴冠战-确定弹窗有打开", im) or self.s._marker("冠位戴冠战-助战确认", im):
@@ -82,6 +84,8 @@ class LogTour(Tour):
 
     def grand_select(self, target, day):
         from battle_editor.farm.routes import grand_dialog, grand_stage
+        from core.paths import program_root
+        from storm_navigation import _dialog
 
         stage, quest = self.open_grand_card(target, day)
         words = self._grand_words
@@ -98,7 +102,8 @@ class LogTour(Tour):
             start = self.s.context.run_recognition("进本-点击任务开始", im)
             if not start or not start.hit or start.box is None:
                 return None
-            if not grand_dialog(words(im, (174, 53, 932, 425)), stage, lambda roi: words(im, roi, line=True)):
+            if not grand_dialog(words(im, (174, 53, 932, 425)), stage, lambda roi: words(im, roi, line=True),
+                                check_header=lambda: _dialog(im, program_root(self.root), stage, None)):
                 return None
             x, y, w, h = start.box
             return x + w // 2, y + h // 2
@@ -284,6 +289,9 @@ class FarmCheckpoint(ScanBox):
             if step == "account":
                 _, info = FriendCheck(self, ROOT, "identify").identify(home_only=True, verify_only=True)
                 response["tag"] = info["tag"]
+            elif step == "relogin":
+                from farm_relogin import recover_terminal
+                recover_terminal(tour)
             elif step == "box":
                 response.update(self.repair(cmd))
             elif step == "weekly":

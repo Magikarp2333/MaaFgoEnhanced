@@ -392,7 +392,7 @@ def rank_servants(
 
 
 def _equip_first_layout(current, fixed, candidates, slots, equips, empty_slots, budget,
-                        bond_base, front_supports, rank, incumbent):
+                        bond_base, front_supports, rank, incumbent, *, require_all=False):
     """候选池相同的空槽可按礼装反查从者，补充从者优先搜索漏掉的特性组合。"""
     by_price = {}
     for row in candidates:
@@ -436,7 +436,7 @@ def _equip_first_layout(current, fixed, candidates, slots, equips, empty_slots, 
     patterns = []
     for counts in product(*limits):
         count = sum(counts)
-        if count <= max_new:
+        if count <= max_new and (not require_all or count == max_new):
             cost = sum(n * price for n, price in zip(counts, by_price))
             if cost <= budget:
                 patterns.append((cost, count, counts))
@@ -686,12 +686,15 @@ def optimize_formation(
         if best_key is None or key < best_key:
             best_key = key
             best = picks, plan
-    if not exhaustive and all(old is None for _, _, old in slot_pools) and not required_slots:
+    require_all = all(slot in required_slots for slot, _, _ in slot_pools)
+    if (not exhaustive and all(old is None for _, _, old in slot_pools)
+            and (not required_slots or require_all)):
         all_slots = (1 << len(slot_pools)) - 1
         if all(mask == all_slots for mask in eligibility.values()):
             complement = _equip_first_layout(
                 current_servants, fixed, slot_pools[0][1], [slot for slot, _, _ in slot_pools],
                 equips, empty_equip_slots, cost_budget, bond_base, front_supports, rank, best[1],
+                require_all=require_all,
             )
             if complement is not None and complement[0] < best_key:
                 return complement[1], complement[2]

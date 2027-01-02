@@ -93,6 +93,7 @@ def add_task(data, cn, assets):
         "name": ENTRY, "label": "⚔️ " + ENTRY, "entry": ENTRY, "resource": cn,
         "controller": anchor["controller"], "group": anchor["group"],
         "description": "从国服终端首页单独启动。按当前账号的 BOX 配队，导航选关、选助战并替换游戏当前编队。"
+                       "满足通关条件后，在 COST 上限内优先为自有从者配备羁绊加成礼装。"
                        "原生自动使用技能、宝具和指令卡，不保证三回合。只用自然 AP，白纸化地球每场另需 1 个库存风暴罐。满绊或核验失败即停。",
         "option": [CAPTURE, TARGET, "原生自动战斗次数", LIMITS],
     })

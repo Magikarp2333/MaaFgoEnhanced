@@ -66,7 +66,7 @@ class MxuMcpPackageTests(unittest.TestCase):
             "battle_editor/ai_team/*.py", "battle_editor/ai_team/knowledge/*.py",
             "battle_editor/data/*.json", "battle/core/special_skills.py", "battle/data/chaldea_roster.py",
             "core/*.py", "modules/__init__.py", "modules/bond/*.py", "modules/box/*.py", "modules/box/box_cn.json",
-            "modules/farm/*.py", "modules/farm/current_quests_cn.json",
+            "modules/farm/*.py", "modules/farm/current_quests_cn.json", "modules/farm/quest_bond_cn.json",
             "modules/workshop/__init__.py", "modules/workshop/skill_catalog.py", "modules/workshop/special_choices.py",
             "custom/bond_matcher.py", "custom/servant_list.json", "custom/bond_completion_costs.json",
             "custom/equip_list.json", "custom/mystic_code_data.json", "chaldea/bbc_servant_ids.json",

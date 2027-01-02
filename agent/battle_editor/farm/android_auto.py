@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import json
 import re
+from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -195,6 +196,7 @@ def run(context, settings, count, root):
     from core import android_session
     from modules.battle.repeat import _NODE_REPEAT
     from modules.farm.storm_stock import read_home_ap, read_home_stock
+    from modules.farm.support_recovery import confirmed_rejection, verify_resources
     import mfaalog
 
     root = Path(root).resolve()
@@ -222,33 +224,63 @@ def run(context, settings, count, root):
                         or routes.cn_day() != day or BattleStorage(root).read_battle(name)["hash"] != plan.hash):
                     raise ValueError("本次任务、账号、日期或方案发生变化，已停止")
 
+            def attempt(*, retry=False):
+                check()
+                enter(context, scanner, tour, root, stage)
+                check()
+                if stage.get("warId") == 401 and stage.get("stormPods") == 1:
+                    # The mandatory pod was checked at entry. The party screen
+                    # may offer only the teapot, which must still be off.
+                    plan.override["原生战斗-风暴罐配置"]["attach"]["ordeal_entry_pod"] = True
+                ctx = context.clone()
+                if not ctx.override_pipeline(plan.override):
+                    raise ValueError("无法应用自动编队")
+                if retry and (result_path.is_symlink() or not confirmed_rejection(json.loads(result_path.read_bytes()))):
+                    raise ValueError("重新选择助战时战斗进度已变化，已停止")
+                result_path.unlink(missing_ok=True)
+                weekly_progress.record(root, account["tag"], spent=True)
+                result = AutoBattleRepeatAction().run(ctx, args)
+                receipt = json.loads(result_path.read_bytes()) if result_path.is_file() else {}
+                return result.success, receipt
+
             for i in range(count):
                 check()
                 if i:
                     tour.identify(home_only=True, verify_only=True)
+                started = monotonic()
                 balance = read_home_ap(tour)
+                before = dict(apCurrent=balance)
                 if balance is not None and balance < stage["ap"]:
                     raise ValueError(f'已完成 {i}/{count} 场，当前仅剩 {balance} AP，本关每场需要 {stage["ap"]} AP。')
                 energy = f"当前 {balance} AP，" if balance is not None else ""
                 if stage.get("stormPods"):
                     stock = read_home_stock(tour)
+                    before["podsCurrent"] = stock
                     if stock is None or stock < stage["stormPods"]:
                         reason = "未能确认风暴罐库存" if stock is None else "风暴罐库存不足"
                         raise ValueError(f"已完成 {i}/{count} 场，{reason}。已停止，不会兑换风暴罐。")
                     energy += f"风暴罐库存 {stock} 个，本场消耗 {stage['stormPods']} 个，"
                 mfaalog.progress(f'已核对{account["label"]}，{energy}每场 {stage["ap"]} AP，'
                                  f'正在进入「{stage["name"]}」第 {i+1}/{count} 场。')
-                check()
-                enter(context, scanner, tour, root, stage)
-                check()
-                ctx = context.clone()
-                if not ctx.override_pipeline(plan.override):
-                    raise ValueError("无法应用自动编队")
-                result_path.unlink(missing_ok=True)
-                weekly_progress.record(root, account["tag"], spent=True)
-                result = AutoBattleRepeatAction().run(ctx, args)
-                receipt = json.loads(result_path.read_bytes()) if result_path.is_file() else {}
-                if (not result.success or type(receipt.get("completed")) is not int or receipt["completed"] != 1
+                success, receipt = attempt()
+                if success is False and not result_path.is_symlink() and confirmed_rejection(receipt):
+                    from farm_relogin import recover_terminal
+                    check()
+                    mfaalog.progress("助战已失效，正在重新登录并核对账号和资源。")
+                    recover_terminal(tour)
+                    check()
+                    verified, bound = tour.identify(home_only=True, verify_only=True)
+                    if verified != home or bound["tag"] != account["tag"]:
+                        raise ValueError("重登录后账号不一致，已停止")
+                    after = dict(apCurrent=read_home_ap(tour))
+                    if stage.get("stormPods"):
+                        after["podsCurrent"] = read_home_stock(tour)
+                    verify_resources(stage, before, after, monotonic() - started)
+                    mfaalog.progress("已核实本场未扣资源，重新进入原关卡选择助战。")
+                    success, receipt = attempt(retry=True)
+                    if not success and confirmed_rejection(receipt):
+                        raise ValueError("重新选择的助战再次失效，已停止，不再重试")
+                if (not success or type(receipt.get("completed")) is not int or receipt["completed"] != 1
                         or receipt.get("battleResult") != "victory" or receipt.get("stopReason") not in (None, "bond_max")):
                     raise ValueError(f"已确认 {i}/{count} 场。未确认本场胜利和结算，停止且不重试")
                 if receipt.get("stopReason") == "bond_max":

@@ -126,10 +126,7 @@ def enter(tour, stage, day, policy, expected_stock=None, *, fixed_count=None):
         raise RuntimeError("未能从国服终端进入目标冠位列表")
     verify()
 
-    def words(im, roi, *, line=False):
-        return _card_words(im, tour._grand_words(im, roi, line=line))
-
-    selected, quest = tour.open_grand_card(target, day, words=words)
+    selected, quest = tour.open_grand_card(target, day)
     if selected != stage:
         raise ValueError("冠位导航目标与原关卡不一致")
 

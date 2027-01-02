@@ -99,6 +99,29 @@ void main() {
     (w) => w is TextField && w.decoration?.labelText == '风暴罐上限',
   );
 
+  test(
+    'Stage defaults preserve explicit strategies across restricted stages',
+    () {
+      final farm = AutoFarmDraft()..chooseStage(grand);
+      expect(farm.strategy, 'bond');
+      farm.select(null, typed: '93000002');
+      expect(farm.strategy, 'native');
+      farm.chooseStage(grand);
+      farm.chooseStage(free);
+      expect(farm.strategy, 'native');
+      farm.strategy = 'speed';
+      farm.chooseStage(daily);
+      expect(farm.strategy, 'native');
+      farm.chooseStage(grand);
+      expect(farm.strategy, 'speed');
+      farm.strategy = 'bond';
+      farm.chooseStage({'warId': 401});
+      expect(farm.strategy, 'native');
+      farm.chooseStage(free);
+      expect(farm.strategy, 'bond');
+    },
+  );
+
   test('Auto farm never inherits ordinary or rotation form values', () {
     final w = Workspace(_Auto(), true, {'layer': 'cn', 'instance': 'mumu0'});
     final d = w.draft;
@@ -218,6 +241,7 @@ void main() {
       expect(find.text('选择方案'), findsNothing);
       expect(find.text('爆炸中心地'), findsOneWidget);
       expect(find.textContaining('无需安装 Laplace'), findsOneWidget);
+      expect(find.textContaining('羁绊加成礼装'), findsOneWidget);
       await click(t, '预检任务');
       expect(api.callsTo('preview_job').single, {
         'instance': 'mumu0',
@@ -257,7 +281,9 @@ void main() {
     expect(find.text(daily['name']), findsNothing);
     await click(t, grand['name']);
     expect(api.callsTo('farmStages'), hasLength(1));
-    expect(find.textContaining('冠位本请选择'), findsOneWidget);
+    expect(find.textContaining('冠位本默认羁绊优先'), findsOneWidget);
+    final bond = find.widgetWithText(ChoiceChip, '羁绊优先');
+    expect(t.widget<ChoiceChip>(bond).selected, isTrue);
     await click(t, '效率优先');
     await click(t, '3');
     expect(find.text('40 AP × 3 场 = 120 AP'), findsOneWidget);
@@ -321,6 +347,7 @@ void main() {
       await t.tap(find.byTooltip('重新识别当前关卡'));
       await t.pumpAndSettle();
       expect(find.textContaining('此活动本无法自动导航'), findsOneWidget);
+      expect(find.textContaining('活动加成礼装'), findsOneWidget);
       expect(find.text('按此关卡自动配队'), findsOneWidget);
       expect(find.text('预检任务'), findsNothing);
       await click(t, '转到普通周回 · 当前关卡');

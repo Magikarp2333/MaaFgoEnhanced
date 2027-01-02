@@ -95,6 +95,7 @@ test('Automatic preflight omits unresolved limits and keeps mandatory item appro
    return JSON.parse(json.replaceAll('&quot;','"'));
  };
  const weekly=renderToStaticMarkup(<FarmAutomation disabled={false}/>);
+ assert.match(weekly,/自有从者.*羁绊加成礼装/);
  assert.deepEqual(preview(weekly),{kind:'weekly',options:{count:1,weeklyStrategy:'native',rotation:'reserve'}});
  const noPods={ap:40,stormPods:0};
  const free=renderToStaticMarkup(<FarmAutomation disabled={false} farm={farm} grand={noPods}/>);

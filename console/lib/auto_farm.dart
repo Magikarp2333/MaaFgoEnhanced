@@ -342,11 +342,11 @@ class _AutoFarmState extends State<AutoFarm> {
         else if (farm.daily)
           Text('日常本仅支持通用挂机。', style: caption)
         else if (farm.grand)
-          Text('冠位本请选择效率优先或羁绊优先，需要 Laplace 回放。', style: caption),
+          Text('冠位本默认羁绊优先，保留已登记的冠位和三槽礼装。', style: caption),
         Text(switch (farm.strategy) {
-          'speed' => '用 Laplace 试算，优先选择换人和操作少的队伍。支持自由本、冠位本。',
-          'bond' => '用 Laplace 试算，优先提高本批的有效羁绊收益。支持自由本、冠位本。',
-          _ => '按 BOX 组队并使用原生战斗，无需安装 Laplace。支持自由本、白纸化地球和日常本。',
+          'speed' => '用 Laplace 回放验证通关，优先选择换人和操作少的队伍。',
+          'bond' => '用 Laplace 回放验证通关，优先选择本批有效羁绊收益高的阵容和礼装。',
+          _ => '按 BOX 组队并使用原生战斗，无需安装 Laplace。$farmBondHint',
         }, style: caption),
         RunCounter(
           target: draft.target,

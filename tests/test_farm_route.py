@@ -134,24 +134,34 @@ class Readings(unittest.TestCase):
         self.assertEqual(auto.capped(data, dict(stopReason="bond_max", bondSlots=[4, 6], bondColumns=[3, 5])), {4, 6})
 
 
+REJECTED = dict(failed=True, stopReason="support_unavailable", battle=1, requested=1,
+                completed=0, settledTurns=0, state=None, battleResult=None)
+
+
 class MemoryTasker:
     def __init__(self, runner, tag, readings, results):
         self.runner, self.tag = runner, tag
         self.readings, self.results = iter(readings), iter(results)
         self.entries, self.lineups, self.policies = [], [], []
         self.mission_requests = []
+        self.steps = []
 
     def post_task(self, entry, overrides):
+        failed = False
         self.entries.append(entry)
         folder = Path(self.runner.temp.name)
         if auto.CHECK in overrides[-1]:
             cmd = overrides[-1][auto.CHECK]["attach"]
+            self.steps.append(cmd["step"])
             response = {"nonce": cmd["nonce"]}
             if cmd["step"] == "account":
-                response["tag"] = self.tag
+                response["tag"] = (getattr(self.runner, "test_relogin_tag", self.tag)
+                                   if "relogin" in self.steps else self.tag)
             if cmd.get("readPods"):
                 response.update(podsCurrent=getattr(self.runner, "test_pods", 7),
                                 apCurrent=getattr(self.runner, "test_ap", 150))
+            if cmd["step"] == "home" and "relogin" in self.steps:
+                response.update(getattr(self.runner, "test_after", {}))
             if cmd["step"] == "weekly":
                 self.mission_requests.append(cmd["missionIds"])
                 response["remaining"] = next(self.readings)
@@ -172,18 +182,21 @@ class MemoryTasker:
             team = data["team"]
             self.lineups.append([m["svtId"] for m in team["onFieldSvts"]+team["backupSvts"]])
             assert overrides[-1]["执行自动编队"]["attach"]["farm_strict"]
+            pod = overrides[-1]["原生战斗-风暴罐配置"]["attach"]
+            assert pod["use_storm_pod"] is False
+            meta = data.get("_maaWeekly") or data["_maaFarm"]
+            assert pod.get("ordeal_entry_pod", False) is (meta["questId"] == 94137201)
             if any(row.get("grandSvt") for row in team["onFieldSvts"]+team["backupSvts"]):
                 for node in ("执行自动编队", "Chaldea助战action"):
                     assert overrides[-1][node]["attach"]["farm_grand"]
-                pod = overrides[-1]["原生战斗-风暴罐配置"]["attach"]
-                assert pod["use_storm_pod"] is False
                 assert pod.get("grand_entry_pod", False) is (data["_maaFarm"]["grandStage"]["stormPods"] == 1)
             assert overrides[-1]["结算-羁绊满停止"]["enabled"]
             assert not overrides[-1][entry]["attach"]["bond_flame_enabled"]
             receipt = dict(completed=1, battleResult="victory")
             receipt.update(next(self.results))
+            failed = receipt.pop("failed", False)
             (folder / "progress.json").write_text(json.dumps(receipt), "utf8")
-        return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=True))
+        return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=not failed, failed=failed))
 
 
 class AutomationTests(unittest.TestCase):
@@ -258,6 +271,46 @@ class AutomationTests(unittest.TestCase):
                 self.assertEqual(device.entries.count("章节导航"), expected)
                 self.assertEqual(status["status"], "completed" if expected else "failed", status)
 
+    def rejected(self, *results):
+        return self.simulate([], list(results), kind="farm_rotate", questId=94137201, count=1,
+                             maxStormPods=1, autoStrategy="native")
+
+    def test_support_rejection_rechecks_account_resources_and_same_quest_once(self):
+        self.runner.test_ap = 88
+        self.runner.test_after = dict(apCurrent=89)
+        device, status = self.rejected(REJECTED, {})
+        self.assertEqual(status["status"], "completed", status)
+        self.assertEqual(device.steps, ["account", "home", "support", "relogin", "account", "home", "support", "home"])
+        self.assertEqual(device.entries.count("章节导航"), 2)
+        self.assertEqual(device.lineups[0], device.lineups[1])
+        progress = status["progress"]
+        self.assertEqual((progress["completed"], progress["apReserved"], progress["stormPodsReserved"]), (1, 40, 1))
+
+    def test_support_rejection_does_not_replay_after_payment_or_uncertain_ocr(self):
+        for changes in (dict(apCurrent=110), dict(podsCurrent=6), dict(apCurrent=None), dict(podsCurrent=None)):
+            with self.subTest(changes=changes):
+                self.runner.test_after = changes
+                device, status = self.rejected(REJECTED)
+                self.assertEqual(status["status"], "failed", status)
+                self.assertEqual(device.steps[-3:], ["relogin", "account", "home"])
+                self.assertEqual(len(device.lineups), 1)
+        self.runner.test_relogin_tag = "other"
+        device, status = self.rejected(REJECTED)
+        self.assertEqual(device.steps[-2:], ["relogin", "account"])
+        self.assertIn("账号", status["reason"])
+
+    def test_repeated_refusal_stops_and_other_failures_never_relogin(self):
+        device, status = self.rejected(REJECTED, REJECTED)
+        self.assertIn("再次失效", status["reason"])
+        self.assertEqual(device.steps.count("relogin"), 1)
+        for changes in (dict(stopReason=None), dict(battleResult="defeat"), dict(completed=1),
+                        dict(settledTurns=1), dict(state={"scene": "battle"}), dict(failed=False)):
+            with self.subTest(changes=changes):
+                device, status = self.rejected(dict(REJECTED, **changes))
+                self.assertEqual(status["status"], "failed", status)
+                self.assertNotIn("relogin", device.steps)
+                self.assertEqual(len(device.lineups), 1)
+
     def test_auto_budget_follows_unique_half_price_read_on_current_card(self):
         from battle_editor import current_quest_screen as ocr
         card = dict(screen="detail", lines=["爆炸中心地", "AP2"])
@@ -309,6 +362,18 @@ class AutomationTests(unittest.TestCase):
         self.enterContext(patch.object(auto, "cn_day", side_effect=routes.cn_day))
         return dict(questId=94149831, phase=1, jpEnemyHashes={"94149831": "1_0613_f3050c0"},
                     attacker=400300, count=2, maxAP=80, offline=True, maxTrials=1, maxStormPods=2)
+
+    @unittest.skipUnless(os.environ.get("MAAFGO_TEST_GRAND_PUBLIC"), "local Grand Laplace and public cache")
+    def test_grand_rejected_support_reenters_same_difficulty_once(self):
+        opts = dict(self.grand_options(), count=1, maxAP=40, maxStormPods=1)
+        self.runner.test_ap, self.runner.test_pods = 88, 5
+        self.runner.test_after = dict(apCurrent=90)
+        with patch.object(auto, "monotonic", side_effect=[0, 370]):
+            device, status = self.simulate([], [REJECTED, {}], kind="farm_rotate", **opts)
+        self.assertEqual(status["status"], "completed", status)
+        self.assertEqual(device.entries.count("冠位戴冠战-开始"), 2)
+        self.assertEqual(device.lineups[0], device.lineups[1])
+        self.assertEqual(status["progress"]["stormPodsReserved"], 1)
 
     @unittest.skipUnless(os.environ.get("MAAFGO_TEST_GRAND_PUBLIC"), "local Grand Laplace and public cache")
     def test_grand_rotation_replays_new_reserve_preserves_owner_and_support(self):

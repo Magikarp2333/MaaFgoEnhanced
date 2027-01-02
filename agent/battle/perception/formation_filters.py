@@ -101,6 +101,12 @@ def verify_grand_effect(image, icons, mode):
             # pixels have to be removed from the resized mask as well.
             badge = cv2.resize(icon, (29, 29), interpolation=cv2.INTER_CUBIC)
             opaque = cv2.resize(mask, (29, 29), interpolation=cv2.INTER_LINEAR) == 255
+            if key == "np50":
+                # The support crop includes a sliver of the original CE on
+                # both sides and at the base. On the owner's card those
+                # pixels belong to a different illustration.
+                opaque[:, :2] = opaque[:, -2:] = False
+                opaque[-1, :] = False
             variants.append((image[256:316, 533:604], badge, opaque.astype(np.uint8)))
         for region, pattern, alpha in variants:
             scores = cv2.matchTemplate(region, pattern, cv2.TM_CCOEFF_NORMED, mask=alpha)

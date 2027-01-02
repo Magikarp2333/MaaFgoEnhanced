@@ -149,6 +149,18 @@ class BondMatcherTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in picks], ["2"])
         self.assertEqual(plan.score, 219)
 
+    def test_large_pool_equip_search_respects_all_required_slots(self):
+        own = [servant("101", 0), servant("102", 1)]
+        candidates = [servant(str(i), 3, cost=7 + i % 4) for i in range(12)]
+        selectable = [equip("9400970", "flat_per_servant", 50, cost=5)]
+        slots = [(slot, candidates, None) for slot in (3, 4, 5)]
+        # A four-servant party with the portrait out-scores five without it,
+        # but an automatic battle requires the fifth owned servant.
+        picks, plan = optimize_formation(own, [], selectable, 2, 21, 25, 5, slots,
+                                         required_slots=(3, 4, 5))
+        self.assertEqual({m["slot"] for m in picks}, {3, 4, 5})
+        self.assertFalse(plan.equips)
+
     def test_equal_bond_layout_prioritizes_the_preferred_rarity_order(self):
         own = [servant("101", 1, "a", "c")]
         candidates = [{**servant(str(i), 9, *tags, cost=cost), "rarity": rarity}

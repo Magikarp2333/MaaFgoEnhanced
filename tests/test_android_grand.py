@@ -6,8 +6,9 @@ from shutil import copyfile
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tools"), str(ROOT / "agent")]
@@ -220,6 +221,147 @@ assert again.snapshot['policy'] is None
                 prepare_grand(self.root, self.name, 49, limit=limit)
         with self.assertRaises(EditorError):
             prepare_grand(self.root, "../bad.json", 1, max_pods=1)
+
+
+class AndroidGrandRecoveryTests(unittest.TestCase):
+    """Run the real mobile admission, session, repeat loop and progress writer without a device."""
+
+    def setUp(self):
+        from test_android_fixed_party import Phone, android_refills, mobile, repeat, progress
+        from box_friend import FriendCheck
+        from box_scan_action import ScanBox
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        copy_agent(ROOT / "agent", self.root / "agent")
+        prepare_grand_runtime(ROOT, self.root)
+        self.ctx = Phone("原冠位队.json", mobile_plan())
+        self.ctx.options.update(grand_mode="repeat", max_pods=1)
+        self.ctx.nodes[repeat._NODE_REPEAT]["attach"]["battle_count"] = 1
+        self.ctx.nodes["全局-苹果接续-执行"]["attach"]["limit_gold"] = 0
+        self.addCleanup(android_refills.finish, self.ctx.job.job_id)
+        self.enterContext(patch.dict(os.environ, {"MAAFGO_PLATFORM": "android"}))
+        for mod in (mobile, repeat, progress):
+            self.enterContext(patch.object(mod, "instance_root", return_value=self.root))
+        self.enterContext(patch.object(mobile, "resolve_resource_package", return_value="cn"))
+        self.enterContext(patch.object(mobile.mfaalog, "error"))
+        self.enterContext(patch.object(mobile.mfaalog, "progress"))
+        loader = repeat.run_policy.load_policy
+        self.enterContext(patch.object(repeat.run_policy, "load_policy", side_effect=lambda p: loader(p, self.root)))
+        self.enterContext(patch.object(repeat, "_configure_rotation", return_value=False))
+
+        def scale(scanner):
+            scanner.sx = scanner.sy = 1
+            return True
+
+        self.enterContext(patch.object(ScanBox, "_init_scale", scale))
+        self.identify = self.enterContext(patch.object(FriendCheck, "identify",
+                                          side_effect=lambda **_: bind(self.root, ACCOUNT)))
+        self.ap = self.enterContext(patch("modules.farm.storm_stock.read_home_ap", return_value=140))
+        self.pods = self.enterContext(patch("modules.farm.storm_stock.read_home_stock", return_value=4))
+        self.enter = self.enterContext(patch.object(mobile, "enter_fixed"))
+        self.relogin = self.enterContext(patch("farm_relogin.recover_terminal"))
+        self.execute = lambda: mobile._execute(self.ctx)
+        self.success = False
+
+        def play(entry, pipeline_override):
+            if self.success:
+                progress.publish(battleResult="victory")
+            else:
+                self.ctx.hits[repeat._SUPPORT_UNAVAILABLE] += 1
+            return SimpleNamespace(entry=entry, status=SimpleNamespace(succeeded=self.success, failed=not self.success),
+                                   nodes=[SimpleNamespace(name=repeat._SUPPORT_UNAVAILABLE, completed=True)])
+
+        self.ctx.run_task = Mock(side_effect=play)
+
+    def test_refusal_reenters_the_same_verified_party_once(self):
+        def recover(tour):
+            self.success = True
+
+        self.relogin.side_effect = recover
+        self.assertTrue(self.execute().success)
+        self.relogin.assert_called_once()
+        self.identify.assert_called_with(home_only=True, verify_only=True)
+        self.assertEqual(self.ctx.run_task.call_count, 2)
+        first, second = self.enter.call_args_list
+        self.assertEqual(first.args[1].digest, second.args[1].digest)
+        self.assertEqual(first.args[2:], second.args[2:])
+        self.assertEqual((self.ap.call_count, self.pods.call_count), (2, 2))
+
+    def test_second_refusal_is_final(self):
+        self.assertFalse(self.execute().success)
+        self.relogin.assert_called_once()
+        self.assertEqual(self.ctx.run_task.call_count, 2)
+
+    def test_no_entry_after_resource_change(self):
+        self.pods.side_effect = [4, 3]
+        with self.assertRaisesRegex(RuntimeError, "风暴罐"):
+            self.execute()
+        self.enter.assert_called_once()
+
+    def test_no_entry_after_ap_loss(self):
+        self.ap.side_effect = [140, 100]
+        with self.assertRaisesRegex(RuntimeError, "AP"):
+            self.execute()
+        self.enter.assert_called_once()
+
+    def test_no_entry_after_plan_change(self):
+        def changed(tour):
+            file = self.root / "config/Battle" / self.ctx.options["grand_plan"]
+            file.write_bytes(file.read_bytes() + b"\n")
+
+        self.relogin.side_effect = changed
+        with self.assertRaisesRegex(ValueError, "方案"):
+            self.execute()
+        self.enter.assert_called_once()
+
+    def test_no_entry_after_progress_change(self):
+        def changed(tour):
+            file = Path(os.environ["MAAFGO_PROGRESS_DIR"]) / "progress.json"
+            file.write_bytes(b'{"battleResult":"victory"}')
+
+        self.relogin.side_effect = changed
+        with self.assertRaisesRegex(ValueError, "进度"):
+            self.execute()
+        self.enter.assert_called_once()
+
+    def test_no_entry_after_account_change(self):
+        self.identify.side_effect = lambda **kw: bind(self.root, "000012345678" if kw.get("verify_only") else ACCOUNT)
+        with self.assertRaisesRegex(ValueError, "账号"):
+            self.execute()
+        self.enter.assert_called_once()
+
+    def test_missing_baseline_does_not_initiate_login(self):
+        self.ap.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "出击前"):
+            self.execute()
+        self.enter.assert_called_once()
+        self.relogin.assert_not_called()
+
+    def test_apple_authority_disables_retry(self):
+        self.ctx.nodes["全局-苹果接续-执行"]["attach"]["limit_gold"] = 1
+        self.assertFalse(self.execute().success)
+        self.enter.assert_called_once()
+        self.relogin.assert_not_called()
+        self.ap.assert_not_called()
+
+    def test_unverified_failure_does_not_initiate_login(self):
+        self.ctx.run_task.side_effect = None
+        self.ctx.run_task.return_value = None
+        self.assertFalse(self.execute().success)
+        self.enter.assert_called_once()
+        self.relogin.assert_not_called()
+
+    def test_multi_sortie_receipt_does_not_initiate_login(self):
+        self.ctx.options.update(max_pods=2)
+        self.ctx.nodes["原生自动战斗_多次入口"]["attach"]["battle_count"] = 2
+        self.assertFalse(self.execute().success)
+        self.enter.assert_called_once()
+        self.relogin.assert_not_called()
+
+    def test_normal_victory_does_not_initiate_login(self):
+        self.success = True
+        self.assertTrue(self.execute().success)
+        self.enter.assert_called_once()
+        self.relogin.assert_not_called()
 
 
 if __name__ == "__main__":

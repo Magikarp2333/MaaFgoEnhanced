@@ -35,7 +35,9 @@ def read_stock(image) -> int | None:
     """Read one normalized frame. The caller verifies the scene and repeats the read."""
     # An isolated 0 often resembles a letter. Keep the slash and capacity in
     # both crops and never guess a quantity from a partial or conflicting read.
-    pair = _read_pair(image, (349, 664, 36, 20), (348, 663, 39, 22))
+    # Keep the top of the slash in view and avoid the changing portrait
+    # under the counter. Verify at two widths with the same left margin.
+    pair = _read_pair(image, (347, 662, 40, 21), (347, 662, 38, 21))
     if not pair:
         return None
     (text, score), (other, confidence) = pair

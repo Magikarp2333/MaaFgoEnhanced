@@ -32,6 +32,9 @@ class StormStockTests(unittest.TestCase):
                 (("0/9", .87), ("0/9", .96), 0),
                 (("0/9", .87), ("0/9", .88), None),
                 (("0/9", .98), ("6/9", .99), None),
+                (("719", .99), ("7/9", .99), None),
+                (("719", .99), ("719", .99), None),
+                (("7/9", .92), ("7/9", .94), 7),
                 (("1/9", .96), ("1/9", .87), None),
                 (("9/9", .96), ("9/9", float("nan")), None),
                 (("3/9", .98), ("3/9", .99), 3),
@@ -41,7 +44,11 @@ class StormStockTests(unittest.TestCase):
                     self.assertEqual(storm_stock.read_stock(self.frame), expected)
             # The reader only receives the two small quantities, never the full UI.
             self.assertEqual([c.args[0].shape for c in read.call_args_list[-2:]],
-                             [(20, 36, 3), (22, 39, 3)])
+                             [(21, 40, 3), (21, 38, 3)])
+            views = [c.args[0] for c in read.call_args_list[-2:]]
+            for view, right in zip(views, (387, 385)):
+                self.assertTrue(np.shares_memory(view, self.frame[662:663, 347:348]))
+                self.assertTrue(np.shares_memory(view, self.frame[682:683, right-1:right]))
 
     def test_invalid_frame_or_unavailable_reader_never_means_zero(self):
         with patch.object(storm_stock, "load_reader", side_effect=RuntimeError) as load:

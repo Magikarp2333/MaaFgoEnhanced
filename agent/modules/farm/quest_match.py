@@ -1,6 +1,7 @@
 """Read-only CN quest-card resolver shared by the Android agent and desktop console.
 
 Build the shipped current_quests_cn.json via python -m agent.battle_editor.current_quest --write-bundled.
+Refresh the corresponding phase rewards with python tools/build_farm_bond.py <Chaldea dist>.
 """
 import json
 from pathlib import Path
@@ -15,6 +16,19 @@ CACHE_LIMIT = 1024 * 1024
 
 def _positive(value):
     return type(value) is int and 0 < value <= 2**53 - 1
+
+
+def bond_base(stage):
+    """Use the replayable phase's reward, independent of AP discounts."""
+    value = stage.get("bond")
+    if _positive(value) and value <= 1_000_000:
+        return value
+    try:
+        table = json.loads(BUNDLED.with_name("quest_bond_cn.json").read_bytes())
+        value = table[f"{stage['questId']}:{stage['phase']}"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return value if _positive(value) and value <= 1_000_000 else None
 
 
 def validate_index(doc):

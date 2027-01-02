@@ -69,6 +69,7 @@ const bonds = {
 };
 const rotations = {'reserve': '优先调整后排', 'replan': '重新搜索队伍'};
 const farmStrategies = {'native': '通用挂机', 'speed': '效率优先', 'bond': '羁绊优先'};
+const farmBondHint = '满足通关条件后，在 COST 上限内优先为自有从者配备羁绊加成礼装。';
 
 typedef FarmSuggestion = ({Json stage, int count, Object scope});
 
@@ -76,12 +77,13 @@ typedef FarmSuggestion = ({Json stage, int count, Object scope});
 /// everything inferred from the old card, including its storm pod allowance.
 class AutoFarmDraft {
   String _strategy = 'native', quest = '', pods = '0';
+  String _preferredStrategy = 'native';
   String cost = '', trials = '24', phaseText = '';
   String? enemyHash;
   String get strategy => _strategy;
   set strategy(String value) {
     if (value != _strategy) enemyHash = null;
-    _strategy = value;
+    _preferredStrategy = _strategy = value;
   }
 
   Json? stage;
@@ -97,6 +99,7 @@ class AutoFarmDraft {
 
   void select(Json? value, {String? typed}) {
     stage = value;
+    _strategy = _preferredStrategy;
     quest = typed ?? value?['questId']?.toString() ?? '';
     phaseText = '';
     clearApprovals();
@@ -109,7 +112,8 @@ class AutoFarmDraft {
 
   void chooseStage(Json? value) {
     select(value);
-    if (!supports(strategy)) strategy = daily || ordeal ? 'native' : 'speed';
+    // A stage-specific fallback must not replace the user's last choice.
+    if (!supports(strategy)) _strategy = grand ? 'bond' : 'native';
   }
 
   bool get canUsePods =>
@@ -118,7 +122,7 @@ class AutoFarmDraft {
   String? get issue {
     if ((int.tryParse(quest, radix: 10) ?? 0) < 1) return '请先选择关卡或输入关卡 ID。';
     if (stage?['kind'] == 'event') {
-      return '此活动本无法自动导航。请在游戏内进入助战页，再用「普通周回 → 当前关卡」接手。';
+      return '此活动本无法自动导航。请在游戏内进入助战页，再用「普通周回 → 当前关卡」接手。无限池请选用配好活动加成礼装的方案。';
     }
     if (!farmStrategies.containsKey(strategy)) return '请选择周回策略。';
     if (grand && strategy == 'native') return '冠位本请选择效率优先或羁绊优先。';

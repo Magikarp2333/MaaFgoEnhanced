@@ -2029,14 +2029,18 @@ class AutoFormationFromChaldea(CustomAction):
             if first is not None and hit[1:3] != first[1:3]:
                 return False
             first = hit
-        _, point, face, _ = hit
+        _, point, _, _ = hit
         index = servant["copy_slot"]
         if self.context.tasker.stopping or not self.controller.post_click(*point).wait().succeeded:
             raise ValueError("换人点击未确认，不重复选择")
         if not self._wait_for_selected_servant_return():
             raise ValueError("选人后未确认已回到编队编辑页")
         mfaalog.info(f"[自动编队] 第{index+1}位 {servant['name']} 唯一持有，列表双帧确认后直接换入")
-        self._review_edit_member(index, self.expected[index], limits=servant["replacement_limits"], face=face)
+        # The six-column list and team can use different ascension artwork.
+        # This path already proved sole ownership and excludes pinned faces
+        # and duplicate candidates. Bind the two stable editor observations
+        # to the servant ID and training, then retain the editor portrait.
+        self._review_edit_member(index, self.expected[index], limits=servant["replacement_limits"])
         servant["replacement_verified"] = True
         return True
 

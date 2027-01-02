@@ -115,6 +115,7 @@ class AndroidSkillCatalogTests(unittest.TestCase):
             android.copy_agent(source, target)
             self.assertFalse((target / "battle_editor").exists())
             for module in ("custom/storm_exchange", "custom/storm_shop", "custom/storm_navigation",
+                           "custom/farm_relogin", "modules/farm/support_recovery",
                            "modules/farm/storm_pods", "modules/farm/storm_stock"):
                 self.assertTrue((target / f"{module}.py").is_file(), module)
             for action in ("teapot", "support", "formation", "apple_refill", "auto_battle_repeat"):
@@ -999,7 +1000,10 @@ class AndroidInterfaceTests(unittest.TestCase):
 
     def test_auto_farm_paths_preserve_chapter_keys_and_isolate_ordeal_limits(self):
         assets = ROOT / "assets"
-        opts = android.adapt_interface(android.load_interface(assets), assets)["option"]
+        converted = android.adapt_interface(android.load_interface(assets), assets)
+        task = next(t for t in converted["task"] if t["name"] == "国服全自动周回")
+        self.assertIn("羁绊加成礼装", task["description"])
+        opts = converted["option"]
         groups = {case["name"]: case for case in opts["全自动周回章节"]["cases"]}
         self.assertTrue(groups["冬木"]["label"].startswith("主线 1 › "))
         self.assertIn("主线 1.5 › ", groups["新宿"]["label"])

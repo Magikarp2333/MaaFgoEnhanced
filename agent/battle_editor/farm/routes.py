@@ -235,7 +235,7 @@ def grand_card(words, stage, read_title=None):
     return hit or ((-1, -1) if seen else None)
 
 
-def grand_dialog(words, stage, read_title=None):
+def grand_dialog(words, stage, read_title=None, *, check_header=None):
     """An exact second title check catches mis-taps and different EX elements."""
     lines = list(_grand_lines(words, read_title))
     titles = [text for x, y, right, text, score in lines
@@ -247,7 +247,16 @@ def grand_dialog(words, stage, read_title=None):
             counts = re.findall(r"风暴罐[×X*]([0-9]+)", text)
             if not stage["stormPods"] or any(n != str(stage["stormPods"]) for n in counts):
                 return False
-    return titles == [_grand_text(stage["name"])] and all(value == str(stage["ap"]) for value in costs)
+    if any(value != str(stage["ap"]) for value in costs):
+        return False
+    wanted = _grand_text(stage["name"])
+    if titles == [wanted]:
+        return True
+    # The detector can omit an isolated I/II/III in both OCR passes. Only
+    # recover a missing rank, never replace a conflicting class, rank or fee.
+    rank = _grand_text(stage["name"].split()[-1])
+    return bool(check_header and rank in ("I", "II", "III")
+                and titles == [wanted.removesuffix(rank)] and check_header())
 
 
 def available(root, day, allow=None, max_war=0):

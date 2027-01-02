@@ -64,6 +64,28 @@ from modules.battle.repeat import (
     build_battle_override as _build_battle_override,
 )
 
+_SUPPORT_UNAVAILABLE = "全局-支援不存在"
+_BATTLE_STARTED = {
+    "原生自动战斗_首场已在战斗", "进本-战斗主界面已出现", "连续出击-首个助战后进入战斗",
+    "执行原生自动战斗", "原生自动战斗入口", "执行战斗结束_连续出击继续",
+    "执行战斗结束_不回主界面", "连续出击_继续",
+}
+
+
+def _support_rejected(context, detail, entry, hits_before):
+    """失败出口本身被禁用。末节点必须是本场成功点击的支援错误弹窗。"""
+    try:
+        if (detail.entry != entry or type(hits_before) is not int
+                or context.get_hit_count(_SUPPORT_UNAVAILABLE) != hits_before + 1):
+            return False
+        # 仅在弹窗新命中时通过 IPC 读取本次 run_task 的节点，排除已进入战斗的任务。
+        nodes = detail.nodes
+        return bool(nodes and nodes[-1].name == _SUPPORT_UNAVAILABLE and nodes[-1].completed is True
+                    and not any(node.name in _BATTLE_STARTED for node in nodes))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        # 框架未保留本次节点明细时，仍按普通失败停止。
+        return False
+
 
 @AgentServer.custom_recognition("inventory_full_text")
 class InventoryFullText(CustomRecognition):
@@ -249,6 +271,7 @@ class AutoBattleRepeatAction(CustomAction):
         success_count = 0
         last_refresh_at = 0
         last_error = ""
+        support_rejected = False
 
         resumed = False
         retry_entry = False
@@ -281,7 +304,8 @@ class AutoBattleRepeatAction(CustomAction):
                     return CustomAction.RunResult(success=True)
                 batch_start, batch_end = i, i + amount
             publish(battle=i+1, requested=battle_count, completed=i, state=None, wave=None,
-                    npPercent={}, readiness={}, statuses={}, settledTurns=0, planIndex=None)
+                    npPercent={}, readiness={}, statuses={}, settledTurns=0, planIndex=None,
+                    stopReason=None, stopMessage=None)
             if not retry_entry:
                 sessions.battle_started(root, token, current)
                 bond_stops.battle_started(root, current, keep_formation=True,
@@ -377,6 +401,7 @@ class AutoBattleRepeatAction(CustomAction):
                 if refresh_due:
                     _schedule_support_refresh(context, round_override, support_entry)
                 continued = context.get_hit_count("连续出击_继续")
+                rejected_before = context.get_hit_count(_SUPPORT_UNAVAILABLE) if same_quest else None
                 refreshes_before = context.get_hit_count(_REFRESH_COMPLETE) if refresh_interval else 0
                 detail = context.run_task(entry, pipeline_override=round_override)
                 if raid_guard:
@@ -444,6 +469,12 @@ class AutoBattleRepeatAction(CustomAction):
 
             full = cleanup and context.get_hit_count(finale_inventory.HANDOFF) == 1
             if detail.status.failed and not full:
+                support_rejected = _support_rejected(context, detail, entry, rejected_before)
+                if support_rejected:
+                    last_error = "游戏提示「该支援角色不存在」，请返回关卡重新选择助战。"
+                    publish(completed=success_count, stopReason="support_unavailable", stopMessage=last_error)
+                    mfaalog.error(last_error)
+                    break
                 failure = f"pipeline 状态 failed (entry={detail.entry})"
                 if rotation is not None and rotation.pending:
                     # 结算返回、重进关卡和调整编队都可能中断，具体原因由失败节点提示。
@@ -528,7 +559,8 @@ class AutoBattleRepeatAction(CustomAction):
         )
 
         # 通过 pipeline_override 输出结果信息到 GUI
-        if not ok and last_error not in _REFILL_STOPS and policy and policy.recovery and not context.tasker.stopping:
+        if (not ok and not support_rejected and last_error not in _REFILL_STOPS and policy
+                and policy.recovery and not context.tasker.stopping):
             from battle.runtime.recovery import recover
             policy.verify()
             if recover(context, policy.recovery):

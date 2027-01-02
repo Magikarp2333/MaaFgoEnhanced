@@ -132,11 +132,12 @@ def read_confirmation_limits(reader, image):
     """Read the four foreground counters after the caller confirms a quest dialog."""
     if not _frame(image):
         return {}
-    fee = _labelled(reader, image, "AP消耗", (478, 255, 801, 303), (704, 260, 795, 302))
-    ap = _labelled(reader, image, "AP当前", (478, 303, 801, 338), (635, 302, 795, 336))
+    # Keep the digit crop clear of map markers on the translucent dialog.
+    fee = _labelled(reader, image, "AP消耗", (478, 255, 801, 303), (713, 263, 786, 300))
+    ap = _labelled(reader, image, "AP当前", (478, 301, 801, 341), (635, 302, 795, 336))
     result = read_limits(["AP消耗" + fee, "AP当前" + ap])
     pod = _labelled(reader, image, "风暴罐消耗", (578, 355, 839, 391), (788, 357, 840, 393))
-    held = _labelled(reader, image, "风暴罐持有", (578, 393, 839, 428), (788, 393, 840, 424))
+    held = _labelled(reader, image, "风暴罐持有", (578, 391, 848, 430), (788, 393, 840, 424))
     if pod == "1":
         result["podsCost"] = 1
     if re.fullmatch("[0-9]", held):

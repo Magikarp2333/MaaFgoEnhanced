@@ -56,6 +56,22 @@ class FastServantChangeTests(unittest.TestCase):
         a._run_pipeline = Mock(return_value=True)
         a._wait_for_selected_servant_return = Mock(return_value=True)
 
+    def test_three_digit_list_level_checks_whole_label_before_accepting_suffix(self):
+        from battle.perception.formation_training import list_level
+        for narrow, full, digits, expected in (
+            ("20/120", "等级120/120", "120/120", (120, 120)),
+            ("00/100", "等级100/100", "100/100", (100, 100)),
+            ("", "等级110/110", "110/110", (110, 110)),
+            ("20/120", "等级20/120", "", (20, 120)),
+            ("20/120", "等级120/120", "110/120", None),
+            ("20/120", "等级119/120", "119/120", None),
+            ("20/120", "", "120/120", None),
+            ("20/120", "等级120/120", "", None),
+        ):
+            with self.subTest(narrow=narrow, label=full, digits=digits):
+                values = {180: narrow, 131: full, 163: digits}
+                self.assertEqual(list_level(None, (176, 285), lambda _, roi: values.get(roi[0])), expected)
+
     def test_unique_page_and_training_confirm_without_details(self):
         a = self.a
         self.assertTrue(a._replace_local_servants(indices=[2]))
@@ -67,6 +83,28 @@ class FastServantChangeTests(unittest.TestCase):
         self.layout[2]["template"] = "f_3032001.png"
         with self.assertRaisesRegex(ValueError, "头像"):
             a._verify_copy_layout(self.layout)
+
+    def test_unique_owner_can_use_distinct_list_and_team_artwork(self):
+        a = self.a
+        self.layout[2]["template"] = "f_3032001.png"
+        # This member has no CE. A flat-colour frame is deliberately rejected
+        # as unreadable, so model the empty slot's low-contrast grey gradient.
+        x, y, w, h = f.EQUIP_TEAM_ROIS[2]
+        a._shot.return_value[y:y+h, x:x+w] = np.linspace(190, 210, w, dtype=np.uint8)[:, None]
+        self.assertTrue(a._replace_local_servants(indices=[2]))
+        self.assertEqual(a._overview_members, {2: "f_3032001.png"})
+        a._verify_copy_layout(self.layout)
+        self.layout[2]["template"] = FACE
+        with self.assertRaisesRegex(ValueError, "头像"):
+            a._verify_copy_layout(self.layout)
+
+    def test_editor_portrait_change_cannot_be_confirmed_as_stable(self):
+        changing = deepcopy(self.layout)
+        changing[2]["template"] = "f_3032001.png"
+        self.a._detect_slots.side_effect = [self.layout, changing] * 5
+        with self.assertRaisesRegex(ValueError, "身份"):
+            self.a._replace_local_servants(indices=[2])
+        self.assertFalse(self.a._overview_members)
 
     def test_filter_before_preparing_or_resetting_list(self):
         self.match.side_effect = [None, HIT, HIT]

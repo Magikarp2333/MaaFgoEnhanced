@@ -100,6 +100,20 @@ class FarmGrandFormationTests(unittest.TestCase):
                 other = "bond" if key == "np50" else "np50"
                 self.action._verify_farm_grand_frame(image, dict(self.preset, bondMode=other))
 
+    def test_owner_np_badge_ignores_support_card_border_but_requires_the_emblem(self):
+        image = self.popup(effects=())
+        icon, mask = self.action._grand_effects["np50"]
+        opaque = cv2.resize(mask, (29, 29)) == 255
+        badge = cv2.resize(icon, (29, 29), interpolation=cv2.INTER_CUBIC)
+        area = image[273:302, 551:580]
+        area[:] = (30, 24, 12)
+        area[opaque] = badge[opaque]
+        area[:, :2] = area[:, -2:] = area[-1, :] = (30, 24, 12)
+        self.action._verify_farm_grand_frame(image, self.preset)
+        area[:] = (30, 24, 12)
+        with self.assertRaisesRegex(ValueError, "羁绊效果"):
+            self.action._verify_farm_grand_frame(image, self.preset)
+
     def test_popup_never_toggles_or_saves_on_second_frame_mismatch(self):
         a = self.action
         a.controller = Mock()

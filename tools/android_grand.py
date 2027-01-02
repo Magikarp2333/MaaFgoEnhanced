@@ -24,10 +24,11 @@ _FILES = (
 )
 _RUNTIME = (
     "agent/core/android_session.py", "agent/modules/rewards/android_refills.py",
-    "agent/modules/farm/storm_pods.py", "agent/modules/farm/storm_stock.py",
+    "agent/modules/farm/storm_pods.py", "agent/modules/farm/storm_stock.py", "agent/modules/farm/support_recovery.py",
+    "agent/modules/farm/lottery.py", "agent/modules/farm/quest_bond_cn.json",
     *(f"agent/custom/{name}.py" for name in (
         "android_grand_action", "auto_battle_repeat_action", "storm_exchange", "storm_navigation",
-        "storm_shop", "farm_route_action",
+        "storm_shop", "farm_route_action", "farm_relogin",
     )),
 )
 

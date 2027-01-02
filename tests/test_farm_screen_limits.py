@@ -101,6 +101,16 @@ class ScreenLimitTests(unittest.TestCase):
                                                        for v in ("等级" + level, level, "190")]
                 self.assertEqual(read_home_level(tour), expected)
 
+    def test_confirmation_does_not_guess_pods_from_low_confidence_label_or_stray_marks(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        reader = Mock()
+        for label, digit, expected in ((("风暴罐持有：7", .96), "7", {"podsCurrent": 7}),
+                                       (("风暴罐持有：7", .946), "7", {}),
+                                       (("风暴罐持有：7", .99), "1", {})):
+            reader.read.side_effect = [("AP 消耗：40", .98), (".40", .99), ("", 1), ("", 1),
+                                       label, (digit, .99)]
+            self.assertEqual(read_confirmation_limits(reader, frame), expected)
+
     def test_only_current_master_level_from_hud(self):
         frame = np.zeros((720, 1280, 3), np.uint8)
         reader = Mock()

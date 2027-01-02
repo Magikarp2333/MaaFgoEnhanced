@@ -298,6 +298,7 @@ class _ConfigureState extends State<Configure> {
         ],
         if (task.hasBudget) ...[
           gap,
+          Text(farmBondHint, style: caption),
           if (task == Task.rotate) ...[
             if (w.api is WorkshopGateway)
               flow([

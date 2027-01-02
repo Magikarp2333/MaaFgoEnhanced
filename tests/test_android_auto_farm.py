@@ -48,6 +48,7 @@ class FarmingPhone(Phone):
         self.receipts = []
         self.hits = Counter()
         self.victory = True
+        self.rejections = 0
 
     def run_task(self, entry, pipeline_override=None):
         if entry == "章节导航":
@@ -62,10 +63,21 @@ class FarmingPhone(Phone):
         elif entry == "原生自动战斗调度":
             policy = repeat.run_policy.ACTIVE[self.job.job_id]
             assert not policy.apples and not policy.seals and not policy.recovery
+            pod = self.nodes["原生战斗-风暴罐配置"]["attach"]
+            assert pod["use_storm_pod"] is False
+            assert self.nodes["原生战斗-茶壶配置"]["attach"]["use_teapot"] is False
+            assert "grand_entry_pod" not in pod
+            ordeal = self.nodes[ui.ENTRY]["attach"]["target"] == "94137201"
+            assert pod.get("ordeal_entry_pod", False) is ordeal
             for name in ("执行自动编队", "Chaldea助战action"):
                 assert self.nodes[name]["attach"]["farm_strict"]
                 assert self.nodes[name]["attach"]["weekly_native"]
             self.receipts.append(policy.project)
+            if self.rejections:
+                self.rejections -= 1
+                self.hits["全局-支援不存在"] += 1
+                return NS(entry=entry, status=NS(succeeded=False, failed=True),
+                          nodes=[NS(name="全局-支援不存在", completed=True)])
             if self.victory:
                 progress.publish(battleResult="victory")
         elif entry != "回主界面":
@@ -126,6 +138,19 @@ class AndroidAutoFarmTests(unittest.TestCase):
         self.assertFalse(list((self.root / "config/Battle").glob("*.json")))
         self.assertFalse(accounts.current(self.root)[1])
         self.assertNotIn("MAAFGO_PROGRESS_DIR", os.environ)
+
+    def test_capture_equips_reach_android_battle_project(self):
+        capture = sample()
+        ids = [9401970, 9403520, 9403990, 9404180, 9404360]
+        capture["tables"]["userSvt"].extend(
+            dict(id=100 + n, svtId=eid, lv=20, limitCount=4) for n, eid in enumerate(ids))
+        self.settings.update(capture_ref=self.save(capture))
+        with patch.object(auto, "project", wraps=auto.project) as project:
+            self.assertTrue(self.execute(), (self.messages.call_args_list, self.errors.call_args_list))
+        team = project.call_args.args[2]["team"]
+        equips = [m["equip1"] for m in team["onFieldSvts"] + team["backupSvts"] if m["supportType"] == "none"]
+        self.assertCountEqual([e["id"] for e in equips], ids)
+        self.assertTrue(all(e["limitBreak"] and e["lv"] == 20 for e in equips))
 
     def test_automatic_limits_resolve_from_selected_stage_and_master_data(self):
         self.settings.update(max_ap=0, cost_limit=0)
@@ -206,6 +231,37 @@ class AndroidAutoFarmTests(unittest.TestCase):
         self.assertTrue(self.execute(), self.messages.call_args_list)
         self.assertEqual(self.energy.call_count, 2)
         self.assertEqual(len(self.context.receipts), 2)
+
+    def test_support_rejection_recovers_one_attempt_without_counting_it(self):
+        self.context.rejections = 1
+        self.energy.return_value = (88, 150)
+        with patch("farm_relogin.recover_terminal") as login:
+            self.assertTrue(self.execute(), (self.messages.call_args_list, self.errors.call_args_list))
+            login.assert_called_once()
+        self.assertEqual(len(self.context.receipts), 3)
+        self.assertEqual(self.identify.call_count, 3)
+        self.assertEqual(len(set(self.context.receipts)), 1)
+
+    def test_rejection_with_debit_or_second_refusal_is_not_replayed(self):
+        self.settings.update(target="94137201", stage_label="赏金猎人数光年 · 40 AP", max_ap=0,
+                             cost_limit=0, storm_pods=1, max_pods=2)
+        for ap, pods, attempts in ((48, 5, 1), (88, 4, 1), (88, None, 1), (88, 5, 2)):
+            self.context = FarmingPhone(self.settings)
+            self.context.rejections = 2
+            self.energy.side_effect = [(88, 150)] * 2 + [(ap, 150)] * 2
+            with self.subTest(ap=ap, pods=pods), patch("farm_relogin.recover_terminal") as login, \
+                    patch("modules.farm.storm_stock.read_stock", side_effect=[5, 5, pods, pods]):
+                self.assertFalse(self.execute())
+                login.assert_called_once()
+                self.assertEqual(len(self.context.receipts), attempts, self.messages.call_args_list)
+
+    def test_recovery_aborts_if_late_combat_evidence_arrives(self):
+        self.context.rejections = 1
+        self.energy.return_value = (88, 150)
+        with patch("farm_relogin.recover_terminal", side_effect=lambda _: progress.publish(battleResult="victory")):
+            self.assertFalse(self.execute())
+        self.assertEqual(len(self.context.receipts), 1)
+        self.assertIn("进度已变化", self.messages.call_args.args[0])
 
     def test_missing_victory_never_retries_even_if_maa_reports_success(self):
         self.context.victory = False

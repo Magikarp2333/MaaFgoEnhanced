@@ -108,6 +108,19 @@ class GrandRoute(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "多个"):
             routes.grand_card([*CARD, word(TITLE, 300), word("AP40", 376)], self.stage)
 
+    def test_missing_rank_needs_independent_confirmation_and_never_overrides_a_conflict(self):
+        check = Mock(return_value=True)
+        missing = word(TITLE[:-1], x=460)
+        for items in ([word(OTHER, x=460)], [word("冠位钻研战〔骑兵〕", x=460)],
+                      [missing, word("AP20", 301)], [missing, word("风暴罐×2", 301)]):
+            self.assertFalse(routes.grand_dialog(items, self.stage, check_header=check))
+        check.assert_not_called()
+        self.assertFalse(routes.grand_dialog([missing], self.stage))
+        self.assertTrue(routes.grand_dialog([missing], self.stage, check_header=check))
+        check.assert_called_once_with()
+        check.return_value = False
+        self.assertFalse(routes.grand_dialog([missing], self.stage, check_header=check))
+
     def test_extra_group_element_and_rank_must_match_again_in_dialog(self):
         name = "冠位钻研战〔额外职阶Ⅰ〕 火Ⅰ"
         target = routes.grand_stage(quest(id=94148931, warId=8402, name=name), self.day)
